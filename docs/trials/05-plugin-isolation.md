@@ -102,7 +102,7 @@ Same sandbox as Extism, with full control of what a plugin sees. Calls are about
 
 ## Fallback
 
-If Wasmtime's component model falls short, Extism with WASI on and `netguard` as its only HTTP is the fallback. It passed the same checks except the clock, so it would need plugins built without WASI, or a server that accepts plugins reading the real time.
+If Wasmtime's component model falls short, Extism with `netguard` as its only HTTP is the fallback, in one of two forms. With WASI off, plugins have no real clock and no WASI sleep, but they lose the parts of Rust's standard library that need WASI. With WASI on, the server accepts that plugins read the real time, and still needs its own way to bound a WASI sleep, since Extism builds the WASI setup itself and the async fix above is Wasmtime's.
 
 ## Not tested
 
