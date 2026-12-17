@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- Trial 8 outside check: the phone opens this on mobile data; it calls /ping and shows the server's answer. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outside check</title>
+<style>
+  body { font: 20px/1.4 system-ui, sans-serif; margin: 0 auto; padding: 16px; max-width: 600px; }
+  #result { font-size: 28px; font-weight: 600; margin: 24px 0; }
+  button, a { font: inherit; min-height: 44px; display: inline-block; }
+</style>
+</head>
+<body>
+<h1>Outside check</h1>
+<p>Turn off Wi-Fi on this phone first, so it uses mobile data.</p>
+<div id="result">Checking…</div>
+<button id="again">Check again</button>
+<p><a href="/">Then play the test stream for a minute</a></p>
+<script>
+const token = new URLSearchParams(location.search).get("token") || "";
+async function check() {
+  const out = document.getElementById("result");
+  out.textContent = "Checking…";
+  try {
+    const r = await fetch(`/ping?token=${encodeURIComponent(token)}`);
+    if (r.status === 403) return (out.textContent = "This link has been used or is wrong. Start a new check on the server.");
+    const j = await r.json();
+    out.textContent = (j.outside ? "PASS: " : "Not yet: ") + j.message;
+  } catch (e) {
+    out.textContent = `Could not reach the server (${e}).`;
+  }
+}
+document.getElementById("again").onclick = check;
+check();
+</script>
+</body>
+</html>
