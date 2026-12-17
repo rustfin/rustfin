@@ -54,6 +54,10 @@ export interface PlayResult {
   framesShown?: number;
   framesDropped?: number;
   hdrOut?: boolean; // the page reached an HDR-capable output path
+  // Keeping up: wall time from first frame to the end of playback, against media time played. A
+  // route that keeps up spends about as long as the media it played.
+  playWallMs?: number;
+  stalls?: number; // <video> "waiting" events after the first frame, or late audio buffers (webcodecs)
   notes: string[];
 }
 
@@ -117,7 +121,9 @@ async function watchVideoElement(v: Vid, route: Route, o: PlayOptions, t0: numbe
     v.requestVideoFrameCallback(onFrame);
   }
   let elementError: string | undefined;
+  let stalls = 0;
   v.addEventListener("error", () => (elementError = `MediaError ${v.error?.code}: ${v.error?.message ?? ""}`));
+  v.addEventListener("waiting", () => firstFrameMs !== undefined && stalls++);
   try {
     await v.play();
   } catch (e) {
@@ -137,6 +143,7 @@ async function watchVideoElement(v: Vid, route: Route, o: PlayOptions, t0: numbe
     }
     await sleep(50);
   }
+  const endMs = performance.now() - t0;
   v.pause();
   const q = v.getVideoPlaybackQuality?.();
   // Each engine exposes "did audio decode" differently; none is standard.
@@ -160,6 +167,8 @@ async function watchVideoElement(v: Vid, route: Route, o: PlayOptions, t0: numbe
     framesShown: q ? q.totalVideoFrames - q.droppedVideoFrames : frames,
     framesDropped: q?.droppedVideoFrames,
     hdrOut: o.hasVideo ? matchMedia("(video-dynamic-range: high)").matches : undefined,
+    playWallMs: firstFrameMs === undefined ? undefined : endMs - firstFrameMs,
+    stalls,
     notes,
   };
 }
@@ -310,6 +319,7 @@ async function playWebCodecs(url: string, host: HTMLElement, o: PlayOptions): Pr
   let framesShown = 0;
   let framesDropped = 0;
   let audioOk = false;
+  let lateAudio = 0; // buffers that arrived after their play time: a gap in the sound
   let stop = false;
   let mediaEnd = 0; // end of the last scheduled audio or drawn frame
   start = clock() + 0.3; // small lead so the first buffers are scheduled in time
@@ -321,6 +331,7 @@ async function playWebCodecs(url: string, host: HTMLElement, o: PlayOptions): Pr
       const node = ac.createBufferSource();
       node.buffer = buffer;
       node.connect(out);
+      if (start + timestamp < ac.currentTime && timestamp > 0) lateAudio++;
       node.start(Math.max(start + timestamp, ac.currentTime));
       audioOk = true;
       mediaEnd = Math.max(mediaEnd, timestamp + buffer.duration);
@@ -363,6 +374,7 @@ async function playWebCodecs(url: string, host: HTMLElement, o: PlayOptions): Pr
     if (settled) await sleep(50);
   }
   const played = Math.min(now(), o.maxSeconds);
+  const endMs = performance.now() - t0;
   stop = true;
   if (ac !== sharedAudio) await ac?.close();
   return {
@@ -376,6 +388,9 @@ async function playWebCodecs(url: string, host: HTMLElement, o: PlayOptions): Pr
     framesShown,
     framesDropped,
     hdrOut: vt ? false : undefined,
+    // The audio clock never waits, so falling behind shows up as dropped frames and late audio.
+    playWallMs: firstFrameMs === undefined ? undefined : endMs - firstFrameMs,
+    stalls: lateAudio,
     notes,
   };
 }
@@ -425,6 +440,7 @@ async function playLibmedia(url: string, host: HTMLElement, o: PlayOptions): Pro
     mediaTime = Math.max(mediaTime, Number(p.currentTime) / 1000); // int64 milliseconds
     await sleep(100);
   }
+  const endMs = performance.now() - t0;
   const s = p.getStats() as Record<string, unknown>;
   const n = (k: string) => (typeof s[k] === "bigint" ? Number(s[k]) : typeof s[k] === "number" ? (s[k] as number) : undefined);
   const shown = n("videoFrameRenderCount");
@@ -442,6 +458,8 @@ async function playLibmedia(url: string, host: HTMLElement, o: PlayOptions): Pro
     playedSeconds: mediaTime,
     framesShown: shown,
     framesDropped: decoded !== undefined && shown !== undefined ? Math.max(0, decoded - shown) : undefined,
+    playWallMs: firstFrameMs === undefined ? undefined : endMs - firstFrameMs,
+    stalls: n("videoStutter"),
     notes,
   };
 }

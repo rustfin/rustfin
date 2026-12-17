@@ -1,0 +1,1703 @@
+{
+  "browser": "chromium",
+  "version": "160.0.8195.19",
+  "headless": true,
+  "throttle": {
+    "phone": "low",
+    "cpuRate": 15.72,
+    "calibration": {
+      "actualScore": 4125,
+      "low": 15.72,
+      "mid": 4.21
+    },
+    "net": "code",
+    "network": {
+      "latency": 562.5,
+      "downloadThroughput": 180000,
+      "uploadThroughput": 84375
+    },
+    "screen": {
+      "viewport": {
+        "width": 412,
+        "height": 915
+      },
+      "deviceScaleFactor": 2.625,
+      "isMobile": true,
+      "hasTouch": true
+    }
+  },
+  "deviceTest": {
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/160.0.8195.19 Safari/537.36",
+    "hdrScreen": false,
+    "hdrVideoPlane": false,
+    "crossOriginIsolated": true,
+    "seconds": 40.034,
+    "capabilities": {
+      "native": {
+        "h264@mp4": true,
+        "h264@mkv": true,
+        "hevc8@mp4": false,
+        "hevc10@mp4": false,
+        "hevc10@mkv": false,
+        "av1@mp4": true,
+        "av1@mkv": true,
+        "vp9@webm": true,
+        "aac@mp4": true,
+        "opus@webm": true,
+        "opus@mkv": true,
+        "ac3@mp4": false,
+        "ac3@mkv": false,
+        "eac3@mp4": false,
+        "dts@mp4": false,
+        "dts@mkv": false
+      },
+      "remux": {
+        "h264": true,
+        "hevc8": false,
+        "hevc10": false,
+        "av1": true,
+        "vp9": true,
+        "aac": true,
+        "opus": true,
+        "ac3": true,
+        "eac3": true,
+        "dts": true
+      },
+      "webcodecs": {
+        "h264": true,
+        "hevc8": false,
+        "hevc10": false,
+        "av1": true,
+        "vp9": true,
+        "aac": true,
+        "opus": true,
+        "ac3": true,
+        "eac3": true,
+        "dts": true
+      },
+      "hdrScreen": false
+    },
+    "plan": {
+      "clips/mkv-h264-dts.mkv": {
+        "route": "remux",
+        "why": "video copied into MP4 for the browser's decoder"
+      },
+      "clips/mkv-hevc10-hdr10-ac3.mkv": {
+        "route": "server",
+        "why": "no browser route passed the device test"
+      },
+      "clips/mkv-av1-opus.mkv": {
+        "route": "native",
+        "why": "browser plays the file as is"
+      },
+      "clips/mp4-h264-aac.mp4": {
+        "route": "native",
+        "why": "browser plays the file as is"
+      }
+    },
+    "mismatches": [],
+    "probes": [
+      {
+        "file": "clips/probe/v-h264.mp4",
+        "container": "mp4",
+        "video": "h264",
+        "codec": "avc1.64001e",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported",
+          "mediaCapabilities_mse_mp4": "supported",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 146.67500001192093,
+            "playedSeconds": 0.6401,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 638.2549999952316,
+            "stalls": 0,
+            "notes": [
+              "took 789 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 163.65499997138977,
+            "playedSeconds": 0.6306,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 629.710000038147,
+            "stalls": 0,
+            "notes": [
+              "MSE type video/mp4; codecs=\"avc1.64001e\"",
+              "took 798 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 331.2999999523163,
+            "playedSeconds": 0.6,
+            "framesShown": 19,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 659.7450000047684,
+            "stalls": 0,
+            "notes": [
+              "took 997 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/v-h264.mkv",
+        "container": "mkv",
+        "video": "h264",
+        "codec": "avc1.64001e",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported",
+          "mediaCapabilities_mse_mp4": "supported",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 51.44999998807907,
+            "playedSeconds": 0.6216,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 615.035000026226,
+            "stalls": 0,
+            "notes": [
+              "took 670 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 99.4200000166893,
+            "playedSeconds": 0.6355,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 626.7900000214577,
+            "stalls": 0,
+            "notes": [
+              "MSE type video/mp4; codecs=\"avc1.64001e\"",
+              "took 728 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 326.19999998807907,
+            "playedSeconds": 0.6,
+            "framesShown": 19,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 655.5550000071526,
+            "stalls": 0,
+            "notes": [
+              "took 982 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/v-hevc8.mp4",
+        "container": "mp4",
+        "video": "hevc8",
+        "codec": "hvc1.1.6.L63.90",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "MediaError 4: PipelineStatus::DEMUXER_ERROR_NO_SUPPORTED_STREAMS: FFmpegDemuxer: no supported streams",
+            "playedSeconds": 0,
+            "framesShown": 0,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "stalls": 0,
+            "notes": [
+              "took 42 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "Error: MSE rejects video/mp4; codecs=\"hvc1.1.6.L63.90\"",
+            "playedSeconds": 0,
+            "notes": [
+              "took 56 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "Error: cannot decode video hevc",
+            "playedSeconds": 0,
+            "notes": [
+              "took 15 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/v-hevc10-hdr.mp4",
+        "container": "mp4",
+        "video": "hevc10",
+        "hdr": true,
+        "codec": "hvc1.2.4.L63.90",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "MediaError 4: PipelineStatus::DEMUXER_ERROR_NO_SUPPORTED_STREAMS: FFmpegDemuxer: no supported streams",
+            "playedSeconds": 0,
+            "framesShown": 0,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "stalls": 0,
+            "notes": [
+              "took 34 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "Error: MSE rejects video/mp4; codecs=\"hvc1.2.4.L63.90\"",
+            "playedSeconds": 0,
+            "notes": [
+              "took 53 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "Error: cannot decode video hevc",
+            "playedSeconds": 0,
+            "notes": [
+              "took 15 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/v-hevc10-hdr.mkv",
+        "container": "mkv",
+        "video": "hevc10",
+        "hdr": true,
+        "codec": "hev1.2.4.L63.90",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "MediaError 4: PipelineStatus::DEMUXER_ERROR_NO_SUPPORTED_STREAMS: FFmpegDemuxer: no supported streams",
+            "playedSeconds": 0,
+            "framesShown": 0,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "stalls": 0,
+            "notes": [
+              "took 39 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "Error: MSE rejects video/mp4; codecs=\"hev1.2.4.L63.90\"",
+            "playedSeconds": 0,
+            "notes": [
+              "took 47 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": false,
+            "video": false,
+            "audio": null,
+            "error": "Error: cannot decode video hevc",
+            "playedSeconds": 0,
+            "notes": [
+              "took 12 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/v-av1.mp4",
+        "container": "mp4",
+        "video": "av1",
+        "codec": "av01.0.01M.08",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported",
+          "mediaCapabilities_mse_mp4": "supported",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 38.814999997615814,
+            "playedSeconds": 0.6306,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 619.5199999809265,
+            "stalls": 0,
+            "notes": [
+              "took 662 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 61.57000005245209,
+            "playedSeconds": 0.6276,
+            "framesShown": 24,
+            "framesDropped": 1,
+            "hdrOut": false,
+            "playWallMs": 627.7199999690056,
+            "stalls": 1,
+            "notes": [
+              "MSE type video/mp4; codecs=\"av01.0.01M.08\"",
+              "took 689 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 326.4950000047684,
+            "playedSeconds": 0.6,
+            "framesShown": 19,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 653.7650000452995,
+            "stalls": 0,
+            "notes": [
+              "took 980 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/v-av1.mkv",
+        "container": "mkv",
+        "video": "av1",
+        "codec": "av01.0.01M.08",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported",
+          "mediaCapabilities_mse_mp4": "supported",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 57.5900000333786,
+            "playedSeconds": 0.6045,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 585,
+            "stalls": 0,
+            "notes": [
+              "took 647 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 75.64999997615814,
+            "playedSeconds": 0.621,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 608.5700000524521,
+            "stalls": 0,
+            "notes": [
+              "MSE type video/mp4; codecs=\"av01.0.01M.08\"",
+              "took 688 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 328.0199999809265,
+            "playedSeconds": 0.6,
+            "framesShown": 19,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 652.960000038147,
+            "stalls": 0,
+            "notes": [
+              "took 981 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/v-vp9.webm",
+        "container": "webm",
+        "video": "vp9",
+        "codec": "vp09.00.21.08.01.02.02.02.00",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported",
+          "mediaCapabilities_mse_mp4": "supported",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 56.06999999284744,
+            "playedSeconds": 0.6379,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 630.3600000143051,
+            "stalls": 0,
+            "notes": [
+              "took 690 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 64.10000002384186,
+            "playedSeconds": 0.6426,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 640.1800000071526,
+            "stalls": 0,
+            "notes": [
+              "MSE type video/mp4; codecs=\"vp09.00.21.08.01.02.02.02.00\"",
+              "took 704 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": null,
+            "firstFrameMs": 330.3949999809265,
+            "playedSeconds": 0.6,
+            "framesShown": 19,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 657.7900000214577,
+            "stalls": 0,
+            "notes": [
+              "took 988 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-aac.mp4",
+        "container": "mp4",
+        "audio": "aac",
+        "codec": "mp4a.40.2",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported+efficient",
+          "mediaCapabilities_mse_mp4": "supported+efficient",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 70.42499995231628,
+            "playedSeconds": 0.648859,
+            "framesShown": 25,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 669.585000038147,
+            "stalls": 0,
+            "notes": [
+              "took 743 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 129.75,
+            "playedSeconds": 0.634852,
+            "framesShown": 25,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 665.9800000190735,
+            "stalls": 0,
+            "notes": [
+              "audio aac copied",
+              "MSE type video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"",
+              "took 796 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 349.2950000166893,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 9,
+            "hdrOut": false,
+            "playWallMs": 668.7449999451637,
+            "stalls": 0,
+            "notes": [
+              "took 1020 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-opus.webm",
+        "container": "webm",
+        "audio": "opus",
+        "codec": "opus",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported+efficient",
+          "mediaCapabilities_mse_mp4": "supported+efficient",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 102.5450000166893,
+            "playedSeconds": 0.610406,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 622.9950000047684,
+            "stalls": 0,
+            "notes": [
+              "took 728 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 124.13499999046326,
+            "playedSeconds": 0.601562,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 628.6700000166893,
+            "stalls": 0,
+            "notes": [
+              "audio opus copied",
+              "MSE type video/mp4; codecs=\"vp09.00.31.08.01.02.02.02.00, opus\"",
+              "took 753 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 356.2549999952316,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 9,
+            "hdrOut": false,
+            "playWallMs": 695.0349999666214,
+            "stalls": 0,
+            "notes": [
+              "took 1055 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-opus.mkv",
+        "container": "mkv",
+        "audio": "opus",
+        "codec": "opus",
+        "predictions": {
+          "canPlayType": "probably",
+          "mseIsTypeSupported_mp4": true,
+          "mediaCapabilities_file": "supported+efficient",
+          "mediaCapabilities_mse_mp4": "supported+efficient",
+          "webcodecsIsConfigSupported": true
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 81.5450000166893,
+            "playedSeconds": 0.64378,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 680.5300000309944,
+            "stalls": 0,
+            "notes": [
+              "took 768 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 99.60500001907349,
+            "playedSeconds": 0.626187,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 664.4099999666214,
+            "stalls": 0,
+            "notes": [
+              "audio opus copied",
+              "MSE type video/mp4; codecs=\"avc1.64001f, opus\"",
+              "took 766 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 356.8449999690056,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 7,
+            "hdrOut": false,
+            "playWallMs": 579.785000026226,
+            "stalls": 0,
+            "notes": [
+              "took 937 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-ac3.mp4",
+        "container": "mp4",
+        "audio": "ac3",
+        "codec": "ac-3",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": false,
+            "firstFrameMs": 69.68999999761581,
+            "playedSeconds": 0.6292,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 614.5,
+            "stalls": 0,
+            "notes": [
+              "took 689 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 3026.9449999928474,
+            "playedSeconds": 0.632311,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 667.375,
+            "stalls": 0,
+            "notes": [
+              "audio ac3 -> opus in page",
+              "MSE type video/mp4; codecs=\"avc1.64001f, opus\"",
+              "took 3698 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 351.94999998807907,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 8,
+            "hdrOut": false,
+            "playWallMs": 622.9399999976158,
+            "stalls": 0,
+            "notes": [
+              "took 975 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-ac3.mkv",
+        "container": "mkv",
+        "audio": "ac3",
+        "codec": "ac-3",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": false,
+            "firstFrameMs": 78.38499999046326,
+            "playedSeconds": 0.6188,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 618.789999961853,
+            "stalls": 0,
+            "notes": [
+              "took 703 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 242.6449999809265,
+            "playedSeconds": 0.636399,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 668.0649999976158,
+            "stalls": 0,
+            "notes": [
+              "audio ac3 -> opus in page",
+              "MSE type video/mp4; codecs=\"avc1.64001f, opus\"",
+              "took 912 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 350.9800000190735,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 9,
+            "hdrOut": false,
+            "playWallMs": 664.8149999976158,
+            "stalls": 0,
+            "notes": [
+              "took 1016 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-eac3.mp4",
+        "container": "mp4",
+        "audio": "eac3",
+        "codec": "ec-3",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": false,
+            "firstFrameMs": 69.21000003814697,
+            "playedSeconds": 0.6381,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 620.0299999713898,
+            "stalls": 0,
+            "notes": [
+              "took 693 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 219.2950000166893,
+            "playedSeconds": 0.638876,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 676.2599999904633,
+            "stalls": 0,
+            "notes": [
+              "audio eac3 -> opus in page",
+              "MSE type video/mp4; codecs=\"avc1.64001f, opus\"",
+              "took 898 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 339.28500002622604,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 6,
+            "hdrOut": false,
+            "playWallMs": 590.7649999856949,
+            "stalls": 0,
+            "notes": [
+              "took 933 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-dts.mp4",
+        "container": "mp4",
+        "audio": "dts",
+        "codec": "dtsc",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": false,
+            "firstFrameMs": 72.37000000476837,
+            "playedSeconds": 0.6344,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 614.875,
+            "stalls": 0,
+            "notes": [
+              "took 693 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 3741.014999985695,
+            "playedSeconds": 0.608779,
+            "framesShown": 23,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 645.2250000238419,
+            "stalls": 0,
+            "notes": [
+              "audio dts -> opus in page",
+              "MSE type video/mp4; codecs=\"avc1.64001f, opus\"",
+              "took 4390 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 354.64000004529953,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 9,
+            "hdrOut": false,
+            "playWallMs": 657.6599999666214,
+            "stalls": 0,
+            "notes": [
+              "took 1014 ms"
+            ]
+          }
+        }
+      },
+      {
+        "file": "clips/probe/a-dts.mkv",
+        "container": "mkv",
+        "audio": "dts",
+        "codec": "dtsc",
+        "predictions": {
+          "canPlayType": "''",
+          "mseIsTypeSupported_mp4": false,
+          "mediaCapabilities_file": "no",
+          "mediaCapabilities_mse_mp4": "no",
+          "webcodecsIsConfigSupported": false
+        },
+        "actual": {
+          "native": {
+            "route": "native",
+            "ok": true,
+            "video": true,
+            "audio": false,
+            "firstFrameMs": 83.35000002384186,
+            "playedSeconds": 0.6235,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 610.0999999642372,
+            "stalls": 0,
+            "notes": [
+              "took 697 ms"
+            ]
+          },
+          "remux": {
+            "route": "remux",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 304.0149999856949,
+            "playedSeconds": 0.638619,
+            "framesShown": 24,
+            "framesDropped": 0,
+            "hdrOut": false,
+            "playWallMs": 676.0099999904633,
+            "stalls": 0,
+            "notes": [
+              "audio dts -> opus in page",
+              "MSE type video/mp4; codecs=\"avc1.64001f, opus\"",
+              "took 984 ms"
+            ]
+          },
+          "webcodecs": {
+            "route": "webcodecs",
+            "ok": true,
+            "video": true,
+            "audio": true,
+            "firstFrameMs": 343.60499995946884,
+            "playedSeconds": 0.6,
+            "framesShown": 6,
+            "framesDropped": 7,
+            "hdrOut": false,
+            "playWallMs": 601.960000038147,
+            "stalls": 0,
+            "notes": [
+              "took 947 ms"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "deviceWallSeconds": 43.1,
+  "deviceLongTasks": {
+    "count": 28,
+    "totalMs": 3639,
+    "maxMs": 290
+  },
+  "deviceTestBytes": {
+    "js": 977350,
+    "wasm": 0,
+    "files": [
+      {
+        "path": "/dist/probe-page.js",
+        "bytes": 1743,
+        "ms": 580
+      },
+      {
+        "path": "/dist/player-page-tvkzbc7w.js",
+        "bytes": 175791,
+        "ms": 1544
+      },
+      {
+        "path": "/dist/mediabunny-ac3-3fwwvrwn.js",
+        "bytes": 334157,
+        "ms": 2420
+      },
+      {
+        "path": "/dist/mediabunny-dts-vykyc1k3.js",
+        "bytes": 465659,
+        "ms": 3152
+      }
+    ]
+  },
+  "runs": [
+    {
+      "clip": "clips/mkv-h264-dts.mkv",
+      "route": "native",
+      "predicted": false,
+      "cpuPctOneCore": 105,
+      "wallSeconds": 12.5,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 571
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1544
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 2,
+        "totalMs": 302,
+        "maxMs": 235
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": false,
+      "firstFrameMs": 562.9250000119209,
+      "playedSeconds": 12,
+      "framesShown": 351,
+      "framesDropped": 9,
+      "hdrOut": false,
+      "playWallMs": 11708.155000030994,
+      "stalls": 0,
+      "notes": []
+    },
+    {
+      "clip": "clips/mkv-h264-dts.mkv",
+      "route": "remux",
+      "predicted": true,
+      "cpuPctOneCore": 106,
+      "wallSeconds": 17.9,
+      "bytes": {
+        "js": 642184,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 572
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1546
+          },
+          {
+            "path": "/dist/mediabunny-dts-vykyc1k3.js",
+            "bytes": 465659,
+            "ms": 3155
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 6,
+        "totalMs": 732,
+        "maxMs": 346
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 5601.024999976158,
+      "playedSeconds": 12.0135,
+      "framesShown": 360,
+      "framesDropped": 0,
+      "hdrOut": false,
+      "playWallMs": 12122.230000019073,
+      "stalls": 0,
+      "notes": [
+        "audio dts -> opus in page",
+        "MSE type video/mp4; codecs=\"avc1.64001f, opus\""
+      ]
+    },
+    {
+      "clip": "clips/mkv-h264-dts.mkv",
+      "route": "webcodecs",
+      "predicted": false,
+      "cpuPctOneCore": 108,
+      "wallSeconds": 16.1,
+      "bytes": {
+        "js": 642184,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 566
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1547
+          },
+          {
+            "path": "/dist/mediabunny-dts-vykyc1k3.js",
+            "bytes": 465659,
+            "ms": 3156
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 4,
+        "totalMs": 509,
+        "maxMs": 296
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 3811.8700000047684,
+      "playedSeconds": 12,
+      "framesShown": 1,
+      "framesDropped": 300,
+      "hdrOut": false,
+      "playWallMs": 12029.394999980927,
+      "stalls": 597,
+      "notes": []
+    },
+    {
+      "clip": "clips/mkv-hevc10-hdr10-ac3.mkv",
+      "route": "native",
+      "predicted": false,
+      "cpuPctOneCore": 109,
+      "wallSeconds": 0.5,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 568
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1546
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 1,
+        "totalMs": 65,
+        "maxMs": 65
+      },
+      "why": "chosen by hand",
+      "ok": false,
+      "video": false,
+      "audio": false,
+      "error": "MediaError 4: PipelineStatus::DEMUXER_ERROR_NO_SUPPORTED_STREAMS: FFmpegDemuxer: no supported streams",
+      "playedSeconds": 0,
+      "framesShown": 0,
+      "framesDropped": 0,
+      "hdrOut": false,
+      "stalls": 0,
+      "notes": []
+    },
+    {
+      "clip": "clips/mkv-hevc10-hdr10-ac3.mkv",
+      "route": "remux",
+      "predicted": false,
+      "cpuPctOneCore": 107,
+      "wallSeconds": 3.8,
+      "bytes": {
+        "js": 510682,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 573
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1544
+          },
+          {
+            "path": "/dist/mediabunny-ac3-3fwwvrwn.js",
+            "bytes": 334157,
+            "ms": 2415
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 3,
+        "totalMs": 388,
+        "maxMs": 264
+      },
+      "why": "chosen by hand",
+      "ok": false,
+      "video": false,
+      "audio": false,
+      "error": "Error: MSE rejects video/mp4; codecs=\"hev1.2.4.L120.90, opus\"",
+      "playedSeconds": 0,
+      "notes": []
+    },
+    {
+      "clip": "clips/mkv-hevc10-hdr10-ac3.mkv",
+      "route": "webcodecs",
+      "predicted": false,
+      "cpuPctOneCore": 103,
+      "wallSeconds": 2.9,
+      "bytes": {
+        "js": 510682,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 565
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1546
+          },
+          {
+            "path": "/dist/mediabunny-ac3-3fwwvrwn.js",
+            "bytes": 334157,
+            "ms": 2420
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 1,
+        "totalMs": 72,
+        "maxMs": 72
+      },
+      "why": "chosen by hand",
+      "ok": false,
+      "video": false,
+      "audio": false,
+      "error": "Error: cannot decode video hevc",
+      "playedSeconds": 0,
+      "notes": []
+    },
+    {
+      "clip": "clips/mkv-hevc10-hdr10-ac3.mkv",
+      "route": "libmedia",
+      "predicted": false,
+      "cpuPctOneCore": 310,
+      "wallSeconds": 21.1,
+      "bytes": {
+        "js": 353789,
+        "wasm": 722890,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 570
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1545
+          },
+          {
+            "path": "/node_modules/@libmedia/avplayer/dist/esm/avplayer.js",
+            "bytes": 163298,
+            "ms": 1486
+          },
+          {
+            "path": "/node_modules/@libmedia/avplayer/dist/esm/573.avplayer.js",
+            "bytes": 13966,
+            "ms": 3
+          },
+          {
+            "path": "/vendor/libmedia/dist/decode/hevc-simd.wasm",
+            "bytes": 372796,
+            "ms": 2637
+          },
+          {
+            "path": "/vendor/libmedia/dist/decode/ac3-simd.wasm",
+            "bytes": 225724,
+            "ms": 1820
+          },
+          {
+            "path": "/vendor/libmedia/dist/resample/resample-simd.wasm",
+            "bytes": 100936,
+            "ms": 1123
+          },
+          {
+            "path": "/vendor/libmedia/dist/stretchpitch/stretchpitch-simd.wasm",
+            "bytes": 23434,
+            "ms": 696
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 4,
+        "totalMs": 390,
+        "maxMs": 198
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 8805.115000009537,
+      "playedSeconds": 11.917,
+      "framesShown": 288,
+      "framesDropped": 0,
+      "playWallMs": 12032.3599999547,
+      "stalls": 0,
+      "notes": [
+        "libmedia path: own decode + canvas; decoded 288 frames, stutter 0"
+      ]
+    },
+    {
+      "clip": "clips/mkv-av1-opus.mkv",
+      "route": "native",
+      "predicted": true,
+      "cpuPctOneCore": 116,
+      "wallSeconds": 12.6,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 573
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1544
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 2,
+        "totalMs": 423,
+        "maxMs": 359
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 759.1449999809265,
+      "playedSeconds": 12.008,
+      "framesShown": 360,
+      "framesDropped": 0,
+      "hdrOut": false,
+      "playWallMs": 11634.129999995232,
+      "stalls": 0,
+      "notes": []
+    },
+    {
+      "clip": "clips/mkv-av1-opus.mkv",
+      "route": "remux",
+      "predicted": false,
+      "cpuPctOneCore": 111,
+      "wallSeconds": 13.4,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 572
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1546
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 6,
+        "totalMs": 693,
+        "maxMs": 152
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 1058.3849999904633,
+      "playedSeconds": 12.004556,
+      "framesShown": 360,
+      "framesDropped": 0,
+      "hdrOut": false,
+      "playWallMs": 12063.120000004768,
+      "stalls": 0,
+      "notes": [
+        "audio opus copied",
+        "MSE type video/mp4; codecs=\"av01.0.08M.08, opus\""
+      ]
+    },
+    {
+      "clip": "clips/mkv-av1-opus.mkv",
+      "route": "webcodecs",
+      "predicted": false,
+      "cpuPctOneCore": 118,
+      "wallSeconds": 12.8,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 567
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1543
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 19,
+        "totalMs": 1722,
+        "maxMs": 575
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 627.0400000214577,
+      "playedSeconds": 12,
+      "framesShown": 1,
+      "framesDropped": 220,
+      "hdrOut": false,
+      "playWallMs": 11946.45499998331,
+      "stalls": 100,
+      "notes": []
+    },
+    {
+      "clip": "clips/mp4-h264-aac.mp4",
+      "route": "native",
+      "predicted": true,
+      "cpuPctOneCore": 106,
+      "wallSeconds": 12.6,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 569
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1546
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 2,
+        "totalMs": 288,
+        "maxMs": 206
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 547.5799999833107,
+      "playedSeconds": 12,
+      "framesShown": 354,
+      "framesDropped": 6,
+      "hdrOut": false,
+      "playWallMs": 11841.910000026226,
+      "stalls": 0,
+      "notes": []
+    },
+    {
+      "clip": "clips/mp4-h264-aac.mp4",
+      "route": "remux",
+      "predicted": false,
+      "cpuPctOneCore": 105,
+      "wallSeconds": 13.1,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 572
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1545
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 2,
+        "totalMs": 426,
+        "maxMs": 299
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 793.0949999690056,
+      "playedSeconds": 11.999999,
+      "framesShown": 360,
+      "framesDropped": 0,
+      "hdrOut": false,
+      "playWallMs": 12077.194999992847,
+      "stalls": 0,
+      "notes": [
+        "audio aac copied",
+        "MSE type video/mp4; codecs=\"avc1.64001f, mp4a.40.2\""
+      ]
+    },
+    {
+      "clip": "clips/mp4-h264-aac.mp4",
+      "route": "webcodecs",
+      "predicted": false,
+      "cpuPctOneCore": 109,
+      "wallSeconds": 12.8,
+      "bytes": {
+        "js": 176525,
+        "wasm": 0,
+        "files": [
+          {
+            "path": "/dist/player-page.js",
+            "bytes": 734,
+            "ms": 569
+          },
+          {
+            "path": "/dist/player-page-tvkzbc7w.js",
+            "bytes": 175791,
+            "ms": 1545
+          }
+        ]
+      },
+      "longTasks": {
+        "count": 3,
+        "totalMs": 481,
+        "maxMs": 260
+      },
+      "why": "chosen by hand",
+      "ok": true,
+      "video": true,
+      "audio": true,
+      "firstFrameMs": 466.9399999976158,
+      "playedSeconds": 12,
+      "framesShown": 6,
+      "framesDropped": 293,
+      "hdrOut": false,
+      "playWallMs": 12074.064999997616,
+      "stalls": 268,
+      "notes": []
+    }
+  ]
+}

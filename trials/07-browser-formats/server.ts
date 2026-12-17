@@ -1,8 +1,12 @@
-// Static file server for the trial pages, clips and libraries (bun server.ts [port]).
+// Static file server for the trial pages, clips and libraries (bun server.ts [port] [--gzip]).
 import { resolve, normalize } from "node:path";
 
 const root = import.meta.dir;
 const port = Number(process.argv[2] ?? 8707);
+// --gzip compresses scripts and WASM like a real web server would. The throttled runs use it so
+// download times on Slow 4G are what a phone would see; the first desktop runs went without.
+const gzip = process.argv.includes("--gzip");
+const gzipped = new Map<string, Uint8Array<ArrayBuffer>>();
 
 // The browser players need these for SharedArrayBuffer (libmedia's threads); the bytes-served
 // counter lets the test runner read real download sizes per page load.
@@ -39,6 +43,10 @@ const server = Bun.serve({
           "Accept-Ranges": "bytes",
         },
       });
+    }
+    if (gzip && /\.(js|wasm|html)$/.test(full) && req.headers.get("accept-encoding")?.includes("gzip")) {
+      if (!gzipped.has(full)) gzipped.set(full, Bun.gzipSync(await file.bytes()));
+      return new Response(gzipped.get(full), { headers: { ...headers, "Content-Type": file.type, "Content-Encoding": "gzip" } });
     }
     return new Response(file, { headers: { ...headers, "Accept-Ranges": "bytes", "Content-Type": file.type } });
   },
