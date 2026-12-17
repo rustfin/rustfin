@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- Trial 3 test page: styled subtitles drawn by JASSUB, plain WebVTT, or burned in on the server. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rustfin trial 3: styled subtitles</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 12px; background: #111; color: #eee; }
+  #wrap { position: relative; width: 100%; max-width: 960px; }
+  video { width: 100%; background: #000; display: block; }
+  button { font: inherit; padding: 8px 12px; margin: 6px 6px 6px 0; }
+  pre { white-space: pre-wrap; font-size: 12px; background: #000; padding: 8px; max-width: 960px; }
+  a { color: #8cf; }
+</style>
+<script src="lib/hls.min.js"></script>
+</head>
+<body>
+<h1>Trial 3: styled subtitles</h1>
+<p>Mode:
+  <a href="?mode=jassub">drawn in the browser (JASSUB)</a> ·
+  <a href="?mode=vtt">plain WebVTT</a> ·
+  <a href="?mode=burn">burned in on the server</a> ·
+  <a href="frame.html">inside an isolated frame</a> ·
+  <a href="/coi/subs.html">with cross-origin isolation</a></p>
+<div id="wrap"><video id="v" controls playsinline muted crossorigin="anonymous"></video></div>
+<div><button id="seek">Seek to a random place</button></div>
+<div id="cast" hidden>
+  <google-cast-launcher style="display:inline-block;width:40px;height:40px;vertical-align:middle"></google-cast-launcher>
+  <button id="cast-seek">Seek the TV to a random place</button>
+</div>
+<pre id="log"></pre>
+<script type="module">
+import { attach, keepAlive, log, openSession, param, seekRandom } from "./common.js";
+const video = document.getElementById("v");
+const mode = param("mode", "jassub");
+// Inside frame.html the parent opens the session and hands this page only the video pass.
+const given = param("s", null);
+const s = given ? JSON.parse(given) : await openSession(param("video", "h264"), mode === "burn");
+keepAlive(s);
+log(`mode ${mode}; origin ${self.origin}; crossOriginIsolated ${self.crossOriginIsolated}; SharedArrayBuffer ${typeof SharedArrayBuffer}`);
+attach(video, s.playlist);
+
+let worker = "none";
+let ready = Promise.resolve();
+if (mode === "vtt") {
+  const t = document.createElement("track");
+  Object.assign(t, { kind: "subtitles", label: "Plain", srclang: "en", src: s.vtt, default: true });
+  video.appendChild(t);
+  video.textTracks[0].mode = "showing";
+} else if (mode === "jassub") {
+  const { default: JASSUB } = await import("./lib/jassub.js");
+  const lib = new URL("lib/", location.href).href;
+  const opts = {
+    video,
+    subUrl: new URL(s.ass, location.href).href,
+    workerUrl: `${lib}jassub-worker.js`,
+    wasmUrl: `${lib}wasm/jassub-worker.wasm`,
+    modernWasmUrl: `${lib}wasm/jassub-worker-modern.wasm`,
+    wasmWorkerUrl: `${lib}wasm/jassub-worker.js`,
+    modernWasmWorkerUrl: `${lib}wasm/jassub-worker-modern.js`,
+    fonts: [`${lib}fonts/Pacifico.ttf`],
+    availableFonts: { "liberation sans": `${lib}default.woff2` },
+    debug: param("debug") === "1",
+  };
+  const t0 = performance.now();
+  // A sandboxed frame without allow-same-origin has an opaque origin ("null"), so it can't start
+  // a worker from the server's URL. Chromium also refuses a module worker from a blob: URL
+  // there; a data: URL of the same script works in Chromium, Firefox and WebKit.
+  if (self.origin === "null") {
+    const bytes = new Uint8Array(await (await fetch(opts.workerUrl)).arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    opts.workerUrl = `data:text/javascript;base64,${btoa(bin)}`;
+    worker = "data: URL";
+  } else {
+    worker = "server URL";
+  }
+  const jassub = new JASSUB(opts);
+  // _worker is JASSUB's internal worker; listening to it shows why a start-up fails.
+  jassub._worker.addEventListener("error", (e) => log(`JASSUB worker error: ${e.message ?? e.type}`));
+  ready = jassub.ready.then(
+    () => log(`JASSUB ready in ${Math.round(performance.now() - t0)} ms (worker from ${worker})`),
+    (e) => { log(`JASSUB failed: ${e}`); throw e; },
+  );
+}
+document.getElementById("seek").onclick = () => seekRandom(video, s.duration);
+
+/** Test hook: shows the frame at t, paused, so a screenshot can be checked. */
+async function showAt(t) {
+  video.pause();
+  await new Promise((res) => {
+    video.addEventListener("seeked", res, { once: true });
+    video.currentTime = t;
+  });
+  await new Promise((r) => setTimeout(r, 1500));
+  log(`paused at ${video.currentTime.toFixed(2)}s for a screenshot`);
+}
+// Casting sends the burned-in or WebVTT version; JASSUB needs a custom receiver.
+if (param("cast")) (await import("./cast.js")).setupCast(s, { withVtt: mode === "vtt" });
+window.trial = { video, ready, worker: () => worker, showAt };
+video.play().catch((e) => log(`autoplay blocked (${e.name}): press play`));
+</script>
+</body>
+</html>

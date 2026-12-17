@@ -1,0 +1,21 @@
+# Throwaway prototype for stage 0 trials 1 (playback) and 3 (styled subtitles). Never promote into crates/.
+[package]
+name = "trial-playback"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# Its own workspace, so it never joins (or breaks) the main Cargo workspace.
+[workspace]
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "set-header"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.9"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

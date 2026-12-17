@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- Trial 1 test page: plays one converted file, seeks to random places, and logs what happened. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rustfin trial 1: playback</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 12px; background: #111; color: #eee; }
+  video { width: 100%; max-width: 960px; background: #000; display: block; }
+  button, select { font: inherit; padding: 8px 12px; margin: 6px 6px 6px 0; }
+  pre { white-space: pre-wrap; font-size: 12px; background: #000; padding: 8px; max-width: 960px; }
+  a { color: #8cf; }
+</style>
+<script src="lib/hls.min.js"></script>
+</head>
+<body>
+<h1>Trial 1: playback</h1>
+<p>Test files:
+  <a href="?video=h264">H.264 + AAC</a> ·
+  <a href="?video=hevc10">HEVC 10-bit</a> ·
+  <a href="?video=ac3">MKV with AC-3</a>
+  · <a href="subs.html">subtitle page</a></p>
+<video id="v" controls playsinline muted></video>
+<div>
+  <button id="seek">Seek to a random place</button>
+  <button id="check">Check frame clock</button>
+  <button id="end">End session</button>
+</div>
+<div id="cast" hidden>
+  <google-cast-launcher style="display:inline-block;width:40px;height:40px;vertical-align:middle"></google-cast-launcher>
+  <button id="cast-seek">Seek the TV to a random place</button>
+</div>
+<pre id="log"></pre>
+<script type="module">
+import { attach, endSession, frameTime, keepAlive, log, openSession, param, seekRandom } from "./common.js";
+const video = document.getElementById("v");
+const s = await openSession(param("video", "h264"));
+attach(video, s.playlist);
+const timer = keepAlive(s);
+document.getElementById("seek").onclick = () => seekRandom(video, s.duration);
+document.getElementById("check").onclick = () => {
+  const ft = frameTime(video, s.duration);
+  log(`player ${video.currentTime.toFixed(2)}s, frame clock ${ft == null ? "n/a" : ft.toFixed(2) + "s"}`);
+};
+document.getElementById("end").onclick = () => { clearInterval(timer); endSession(s); };
+window.trial = { video, session: s, seekRandom: () => seekRandom(video, s.duration) };
+if (param("cast")) (await import("./cast.js")).setupCast(s);
+video.play().catch((e) => log(`autoplay blocked (${e.name}): press play`));
+</script>
+</body>
+</html>

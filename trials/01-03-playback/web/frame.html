@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- Trial 3 test page: the subtitle page inside a sandboxed frame, given only a video pass. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rustfin trial 3: isolated frame</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 12px; background: #222; color: #eee; }
+  iframe { width: 100%; max-width: 1000px; height: 760px; border: 2px solid #8cf; }
+  pre { white-space: pre-wrap; font-size: 12px; background: #000; padding: 8px; }
+  a { color: #8cf; }
+</style>
+</head>
+<body>
+<h1>Subtitle page in an isolated frame</h1>
+<p>Sandbox:
+  <a href="?sandbox=allow-scripts">allow-scripts (opaque origin)</a> ·
+  <a href="?sandbox=allow-scripts%20allow-same-origin">allow-scripts allow-same-origin</a></p>
+<iframe id="f" title="Subtitle player"></iframe>
+<pre id="log"></pre>
+<script type="module">
+import { log, openSession, param } from "./common.js";
+const sandbox = param("sandbox", "allow-scripts");
+const mode = param("mode", "jassub");
+const s = await openSession(param("video", "h264"), mode === "burn");
+log(`frame sandbox="${sandbox}"`);
+// Only what the player needs crosses into the frame: no sign-in cookie, no session id.
+const handed = { playlist: s.playlist, ass: s.ass, vtt: s.vtt, keepalive: s.keepalive, keepalive_every_ms: s.keepalive_every_ms, duration: s.duration };
+const f = document.getElementById("f");
+f.setAttribute("sandbox", sandbox);
+f.setAttribute("allow", "autoplay; fullscreen");
+addEventListener("message", (e) => { if (e.data?.trialLog) log(`[frame] ${e.data.trialLog}`); });
+f.src = `subs.html?mode=${mode}&s=${encodeURIComponent(JSON.stringify(handed))}`;
+</script>
+</body>
+</html>
