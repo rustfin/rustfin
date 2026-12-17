@@ -1,0 +1,16 @@
+[package]
+name = "host-extism"
+version = "0.0.0"
+description = "Trial 5 plugin host on Extism"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Default features off: drops Extism's own HTTP (ureq), so plugins get only our
+# checked http_get, and trims the binary.
+extism = { version = "1.42.0", default-features = false }
+netguard.workspace = true
+
+[[example]]
+name = "bench_extism"
