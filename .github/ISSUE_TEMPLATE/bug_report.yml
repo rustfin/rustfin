@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in Rustfin doesn't work the way it should.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't paste private details: server addresses, names, or titles and paths from your real library. Remove them from logs first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rustfin version
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: How it is installed
+      placeholder: Docker, a downloaded program, built from source ...
+  - type: input
+    id: device
+    attributes:
+      label: Browser and device
+      placeholder: Safari on iPhone 15, Chrome on Windows ...
