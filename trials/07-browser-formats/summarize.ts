@@ -4,7 +4,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const dir = `${import.meta.dir}/results`;
 type Run = Record<string, any>;
-const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+const load = (d: string) => readdirSync(d).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync(`${d}/${f}`, "utf8")));
+const results = load(dir);
 const out: string[] = [];
 const yn = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "?");
 
@@ -12,8 +13,7 @@ out.push("## Every clip by every route", "");
 out.push("`*` marks the route the device test picked. CPU is the whole browser, in percent of one core, over the run.", "");
 out.push("| Browser | Clip | Route | Played | Video | Audio | First frame | Dropped / shown | CPU | JS + WASM downloaded | Error |");
 out.push("|---|---|---|---|---|---|---|---|---|---|---|");
-for (const f of files) {
-  const r = JSON.parse(readFileSync(`${dir}/${f}`, "utf8"));
+for (const r of results) {
   for (const x of r.runs as Run[]) {
     const kb = Math.round((x.bytes.js + x.bytes.wasm) / 1024);
     const err = x.error ? String(x.error).replace(/\|/g, "/").slice(0, 70) : "";
@@ -27,8 +27,7 @@ for (const f of files) {
 out.push("", "## Device test", "");
 out.push("| Browser | Took | Clip | Picked route | Why | Picked route really played (with sound) | Best route that played |");
 out.push("|---|---|---|---|---|---|---|");
-for (const f of files) {
-  const r = JSON.parse(readFileSync(`${dir}/${f}`, "utf8"));
+for (const r of results) {
   for (const [clip, p] of Object.entries(r.deviceTest.plan) as [string, { route: string; why: string }][]) {
     const runs = (r.runs as Run[]).filter((x) => x.clip === clip);
     const picked = runs.find((x) => x.route === p.route);
@@ -41,8 +40,7 @@ for (const f of files) {
 }
 
 out.push("", "## Where the browser's own answers were wrong", "");
-for (const f of files) {
-  const r = JSON.parse(readFileSync(`${dir}/${f}`, "utf8"));
+for (const r of results) {
   out.push(`**${r.browser}** (${r.deviceTest.mismatches.length})`, "");
   for (const m of r.deviceTest.mismatches) out.push(`- ${m}`);
   out.push("");
@@ -55,7 +53,7 @@ console.log(out.join("\n"));
 const tdir = `${dir}/throttled`;
 if (existsSync(tdir)) {
   const t: string[] = [];
-  const tfiles = readdirSync(tdir).filter((f) => f.endsWith(".json")).sort();
+  const tresults = load(tdir);
   // A route keeps up when it plays the whole clip in about real time: no stalls or audio gaps,
   // at most 1% of frames dropped, and no more than 5% extra wall time.
   const keepsUp = (x: Run) =>
@@ -66,8 +64,7 @@ if (existsSync(tdir)) {
   t.push("Each clip played in full (12 s). `*` marks the route the device test picked. Long tasks are main-thread tasks over 50 ms: count, total, longest. Code is the scripts and WASM the page downloaded, gzipped, and when the last one finished.", "");
   t.push("| Profile | Clip | Route | Plays | Sound | First frame | Dropped / shown | Keeps up | Long tasks | Browser CPU | Code |");
   t.push("|---|---|---|---|---|---|---|---|---|---|---|");
-  for (const f of tfiles) {
-    const r = JSON.parse(readFileSync(`${tdir}/${f}`, "utf8"));
+  for (const r of tresults) {
     for (const x of r.runs as Run[]) {
       const lt = x.longTasks;
       const kb = Math.round((x.bytes.js + x.bytes.wasm) / 1024);
@@ -81,8 +78,7 @@ if (existsSync(tdir)) {
   }
   t.push("", "## Player code on Slow 4G", "");
   t.push("| Profile | File | Gzipped | Time |", "|---|---|---|---|");
-  for (const f of tfiles) {
-    const r = JSON.parse(readFileSync(`${tdir}/${f}`, "utf8"));
+  for (const r of tresults) {
     const seen = new Set<string>();
     for (const g of [r.deviceTestBytes, ...(r.runs as Run[]).map((x) => x.bytes)].flatMap((b) => b.files)) {
       const name = g.path.split("/").pop().replace(/-[a-z0-9]{8}\.js$/, ".js");
@@ -93,8 +89,7 @@ if (existsSync(tdir)) {
   }
   t.push("", "## Device test at phone speed", "");
   t.push("| Profile | Took (test only) | With page load | Long tasks | Picked |", "|---|---|---|---|---|");
-  for (const f of tfiles) {
-    const r = JSON.parse(readFileSync(`${tdir}/${f}`, "utf8"));
+  for (const r of tresults) {
     const lt = r.deviceLongTasks;
     const picked = Object.entries(r.deviceTest.plan).map(([c, p]) => `${c.replace("clips/", "")}: ${(p as Run).route}`).join(", ");
     t.push(`| ${prof(r)} | ${r.deviceTest.seconds} s | ${r.deviceWallSeconds} s | ${lt ? `${lt.count}, ${Math.round(lt.totalMs)} ms, ${Math.round(lt.maxMs)} ms` : "-"} | ${picked} |`);

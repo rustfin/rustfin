@@ -1,7 +1,7 @@
 // Device test: plays each 1 s probe clip by every route and records what really played, next to
 // what the browser's own capability answers (canPlayType, MSE, MediaCapabilities, WebCodecs) said.
 import { ALL_FORMATS, Input, UrlSource } from "mediabunny";
-import { play, unlockAudio, type PlayResult, type Route } from "./play";
+import { MSE, play, unlockAudio, type PlayResult, type Route } from "./play";
 import { PROBES, CLIPS, plan, type Capabilities, type Clip } from "./plan";
 
 const MIME: Record<Clip["container"], string> = { mp4: "mp4", mkv: "x-matroska", webm: "webm" };
@@ -17,7 +17,6 @@ async function predictions(clip: Clip, codec: string | null) {
   const containerType = `${kind}/${MIME[clip.container]}; codecs="${codec}"`;
   const mp4Type = `${kind}/mp4; codecs="${codec}"`;
   const el = document.createElement(kind);
-  const MSE = (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ?? globalThis.MediaSource;
   const mcConfig = (type: "file" | "media-source", contentType: string): MediaDecodingConfiguration =>
     clip.video
       ? { type, video: { contentType, width: 640, height: 360, bitrate: 1_000_000, framerate: 30, ...(clip.hdr ? { transferFunction: "pq", colorGamut: "rec2020" } : {}) } }

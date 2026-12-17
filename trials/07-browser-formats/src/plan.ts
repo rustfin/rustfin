@@ -68,8 +68,7 @@ export function plan(c: Capabilities, clip: Clip): PlanResult {
   const nativeOk = (!v || c.native[`${v}@${clip.container}`]) && (!a || c.native[`${a}@${clip.container}`]);
   if (nativeOk) return { route: "native", why: "browser plays the file as is" };
   // Remux copies video; audio is copied when MSE takes it, otherwise re-encoded in the page.
-  const remuxAudio = !a || c.remux[a];
-  if ((!v || c.remux[v]) && remuxAudio) return { route: "remux", why: "video copied into MP4 for the browser's decoder" };
+  if ((!v || c.remux[v]) && (!a || c.remux[a])) return { route: "remux", why: "video copied into MP4 for the browser's decoder" };
   if ((!v || c.webcodecs[v]) && (!a || c.webcodecs[a])) {
     return { route: "webcodecs", why: clip.hdr ? "decoded in page; HDR shown as SDR" : "decoded in page" };
   }

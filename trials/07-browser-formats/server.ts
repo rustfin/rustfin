@@ -8,8 +8,7 @@ const port = Number(process.argv[2] ?? 8707);
 const gzip = process.argv.includes("--gzip");
 const gzipped = new Map<string, Uint8Array<ArrayBuffer>>();
 
-// The browser players need these for SharedArrayBuffer (libmedia's threads); the bytes-served
-// counter lets the test runner read real download sizes per page load.
+// The browser players need these for SharedArrayBuffer (libmedia's threads).
 const headers = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",

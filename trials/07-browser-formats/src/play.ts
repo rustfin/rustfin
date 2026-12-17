@@ -152,7 +152,7 @@ async function watchVideoElement(v: Vid, route: Route, o: PlayOptions, t0: numbe
     if (typeof v.webkitAudioDecodedByteCount === "number") audio = v.webkitAudioDecodedByteCount > 0;
     else if (typeof v.mozHasAudio === "boolean") audio = v.mozHasAudio;
     else if (v.audioTracks) audio = v.audioTracks.length > 0;
-  } else audio = null;
+  }
   const played = v.currentTime;
   const err = elementError ?? failed();
   const video = o.hasVideo ? frames > 0 || (q?.totalVideoFrames ?? 0) > 0 : null;
@@ -193,7 +193,7 @@ async function playNative(url: string, host: HTMLElement, o: PlayOptions): Promi
 
 // ---- remux: MKV -> fragmented MP4 -> MSE ----
 
-const MSE: typeof MediaSource | undefined =
+export const MSE: typeof MediaSource | undefined =
   // iOS Safari only has ManagedMediaSource.
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ?? globalThis.MediaSource;
 
@@ -300,21 +300,18 @@ async function playWebCodecs(url: string, host: HTMLElement, o: PlayOptions): Pr
 
   // The audio clock drives the video when there is audio; otherwise the page clock does.
   const ac = at ? (sharedAudio ?? new AudioContext()) : null;
+  let out: GainNode | undefined;
   if (ac) {
     // A browser with no audio output never resumes; fail fast instead of hanging.
     const resumed = await Promise.race([ac.resume().then(() => true), sleep(3000).then(() => false)]);
     if (!resumed) throw new Error(`AudioContext stuck in "${ac.state}" (no audio output?)`);
-  }
-  let out: AudioNode | undefined;
-  if (ac) {
-    const gain = ac.createGain();
-    gain.gain.value = o.muted ? 0 : 1;
-    gain.connect(ac.destination);
-    out = gain;
+    out = ac.createGain();
+    out.gain.value = o.muted ? 0 : 1;
+    out.connect(ac.destination);
   }
   const clock = () => (ac ? ac.currentTime : performance.now() / 1000);
-  let start = Number.NaN; // clock time of media time 0
-  const now = () => (Number.isNaN(start) ? 0 : clock() - start);
+  const start = clock() + 0.3; // clock time of media time 0, with a small lead so the first buffers are scheduled in time
+  const now = () => clock() - start;
   let firstFrameMs: number | undefined;
   let framesShown = 0;
   let framesDropped = 0;
@@ -322,7 +319,6 @@ async function playWebCodecs(url: string, host: HTMLElement, o: PlayOptions): Pr
   let lateAudio = 0; // buffers that arrived after their play time: a gap in the sound
   let stop = false;
   let mediaEnd = 0; // end of the last scheduled audio or drawn frame
-  start = clock() + 0.3; // small lead so the first buffers are scheduled in time
 
   const audioLoop = (async () => {
     if (!at || !ac || !out) return;
