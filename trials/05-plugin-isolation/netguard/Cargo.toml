@@ -7,7 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+# WHY no TLS: reqwest's rustls feature pulls in webpki-root-certs, whose
+# CDLA-Permissive-2.0 license is not on the deny.toml allow list. The trial's
+# tests only use plain http, so https links fail here with a network error.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking"] }
 reqwest-ssrf-guard = "0.3.0"
 
 [[example]]
