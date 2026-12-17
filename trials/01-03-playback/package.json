@@ -3,10 +3,6 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "scripts": {
-    "build": "bun build.ts",
-    "test": "bunx playwright test"
-  },
   "dependencies": {
     "@expo-google-fonts/pacifico": "0.4.1",
     "hls.js": "1.7.5",

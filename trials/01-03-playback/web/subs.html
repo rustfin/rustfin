@@ -39,9 +39,8 @@ const given = param("s", null);
 const s = given ? JSON.parse(given) : await openSession(param("video", "h264"), mode === "burn");
 keepAlive(s);
 log(`mode ${mode}; origin ${self.origin}; crossOriginIsolated ${self.crossOriginIsolated}; SharedArrayBuffer ${typeof SharedArrayBuffer}`);
-const player = attach(video, s.playlist);
+attach(video, s.playlist);
 
-let jassub = null;
 let worker = "none";
 let ready = Promise.resolve();
 if (mode === "vtt") {
@@ -77,7 +76,7 @@ if (mode === "vtt") {
   } else {
     worker = "server URL";
   }
-  jassub = new JASSUB(opts);
+  const jassub = new JASSUB(opts);
   // _worker is JASSUB's internal worker; listening to it shows why a start-up fails.
   jassub._worker.addEventListener("error", (e) => log(`JASSUB worker error: ${e.message ?? e.type}`));
   ready = jassub.ready.then(
@@ -99,7 +98,7 @@ async function showAt(t) {
 }
 // Casting sends the burned-in or WebVTT version; JASSUB needs a custom receiver.
 if (param("cast")) (await import("./cast.js")).setupCast(s, { withVtt: mode === "vtt" });
-window.trial = { video, session: s, mode, player, ready, jassub, worker: () => worker, showAt };
+window.trial = { video, ready, worker: () => worker, showAt };
 video.play().catch((e) => log(`autoplay blocked (${e.name}): press play`));
 </script>
 </body>

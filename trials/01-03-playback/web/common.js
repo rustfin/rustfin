@@ -29,11 +29,11 @@ export async function openSession(video, burn = false) {
 }
 
 /** Keeps the pass alive while the page is open, so a long pause doesn't end it. */
-export function keepAlive(s, everyMs = s.keepalive_every_ms ?? 10000) {
+export function keepAlive(s) {
   return setInterval(async () => {
     const r = await fetch(s.keepalive, { method: "POST" });
     if (!r.ok) log(`keep-alive refused: HTTP ${r.status}`);
-  }, everyMs);
+  }, s.keepalive_every_ms);
 }
 
 export async function endSession(s) {
@@ -52,11 +52,10 @@ export function attach(video, playlist) {
   const hlsjsOk = typeof Hls !== "undefined" && Hls.isSupported();
   const engine = param("engine", nativeAnswer && (apple || !hlsjsOk) ? "native" : "hlsjs");
   log(`canPlayType(HLS)="${nativeAnswer}", using ${engine}`);
-  let hls = null;
   if (engine === "native") {
     video.src = playlist;
   } else {
-    hls = new Hls({ maxBufferLength: 20 });
+    const hls = new Hls({ maxBufferLength: 20 });
     hls.on(Hls.Events.ERROR, (_e, d) => log(`hls.js ${d.fatal ? "FATAL " : ""}${d.type}/${d.details}`));
     hls.loadSource(playlist);
     hls.attachMedia(video);
@@ -66,7 +65,6 @@ export function attach(video, playlist) {
       log(`${ev} at ${video.currentTime.toFixed(2)}s${ev === "error" ? ` code ${video.error?.code}` : ""}`),
     );
   }
-  return { engine, hls };
 }
 
 const barCanvas = document.createElement("canvas");

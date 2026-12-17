@@ -36,7 +36,7 @@
 import { attach, endSession, frameTime, keepAlive, log, openSession, param, seekRandom } from "./common.js";
 const video = document.getElementById("v");
 const s = await openSession(param("video", "h264"));
-const player = attach(video, s.playlist);
+attach(video, s.playlist);
 const timer = keepAlive(s);
 document.getElementById("seek").onclick = () => seekRandom(video, s.duration);
 document.getElementById("check").onclick = () => {
@@ -44,7 +44,7 @@ document.getElementById("check").onclick = () => {
   log(`player ${video.currentTime.toFixed(2)}s, frame clock ${ft == null ? "n/a" : ft.toFixed(2) + "s"}`);
 };
 document.getElementById("end").onclick = () => { clearInterval(timer); endSession(s); };
-window.trial = { video, session: s, player, seekRandom: () => seekRandom(video, s.duration), frameTime: () => frameTime(video, s.duration) };
+window.trial = { video, session: s, seekRandom: () => seekRandom(video, s.duration) };
 if (param("cast")) (await import("./cast.js")).setupCast(s);
 video.play().catch((e) => log(`autoplay blocked (${e.name}): press play`));
 </script>

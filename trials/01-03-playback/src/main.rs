@@ -9,13 +9,7 @@ fn env_or(key: &str, default: &str) -> String {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let media_dir = PathBuf::from(env_or(
-        "TRIAL_MEDIA_DIR",
-        &root.join("media").to_string_lossy(),
-    ));
-    let duration: u32 = env_or("TRIAL_DURATION_SECS", "150")
-        .parse()
-        .expect("TRIAL_DURATION_SECS");
+    let media_dir = root.join("media");
     let idle: u64 = env_or("TRIAL_IDLE_SECS", "60")
         .parse()
         .expect("TRIAL_IDLE_SECS");
@@ -26,7 +20,7 @@ async fn main() -> std::io::Result<()> {
         "making test videos in {} (first run only)",
         media_dir.display()
     );
-    trial_playback::media::ensure_videos(&media_dir, duration)?;
+    trial_playback::media::ensure_videos(&media_dir, 150)?;
     let state = trial_playback::AppState::new(trial_playback::Config {
         work_dir: media_dir.join("work"),
         media_dir,

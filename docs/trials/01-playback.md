@@ -60,7 +60,8 @@ Chromecast and AirPlay fetch the video themselves and never see the viewer's sig
 - A pass is a random 48-hex-character token in the URL path: `/p/<pass>/<video>/index.m3u8`, then `/p/<pass>/<video>/0.ts` and so on. The playlist uses relative segment names, so every segment URL carries the pass with no rewriting.
 - A pass belongs to one playback session and one video. Using it for another video gets `403`.
 - No cookie is needed or read. Opening a session does need the sign-in cookie.
-- The pass lives as long as the session is in use. Every playlist, segment, subtitle or keep-alive request counts, including a request that waits on FFmpeg. The player sends a keep-alive (`POST /p/<pass>/keepalive`) four times per idle period, so a long pause keeps it alive. The keep-alive takes the pass rather than the sign-in, so a Cast receiver can send one too.
+- The pass lives as long as the session is in use. Every playlist, segment, subtitle or keep-alive request counts, including a request that waits on FFmpeg. The player sends a keep-alive (`POST /p/<pass>/keepalive`) four times per idle period, so a long pause in a visible tab keeps it alive. The keep-alive takes the pass rather than the sign-in, so a Cast receiver can send one too.
+- **Limit: browsers slow down timers in hidden tabs.** Chrome lets a silent tab that has been hidden for five minutes run its timers only about once a minute, and Safari may stop them entirely in the background. With the prototype's 60-second idle limit, a paused video in a tab left hidden for ten minutes can lose its pass, and the test page never opens a new one. The automated tests only pause a visible tab. The Chrome checklist below has a hidden-tab step.
 - Ending the session, or no requests for the idle limit, kills the pass (`403` from then on) and stops FFmpeg.
 - Media responses carry `Access-Control-Allow-Origin: *`. Cast and AirPlay receivers fetch from their own origin, and the pass in the URL is the only credential, so allowing any origin gives nothing away.
 
@@ -87,7 +88,7 @@ From Google's docs (not yet tried on a device):
 ## Recommended approach so far
 
 - On-demand HLS with a full playlist up front, 4-second MPEG-TS segments, and one FFmpeg per session, restarted at the asked-for segment on a far seek. Seek-to-play was about 0.6 seconds in the middle and never over 1.6 seconds in any desktop browser engine.
-- Video passes as above: a random token in the URL path, tied to one session and one video, kept alive by any use plus a keep-alive, and killed when the session ends or goes idle.
+- Video passes as above: a random token in the URL path, tied to one session and one video, kept alive by any use plus a keep-alive, and killed when the session ends or goes idle. Because hidden tabs slow their timers, stage 1 should either use an idle limit of several minutes or have the player open a new session when a pass gets `403`, and resume where it was.
 - Copy the video and convert only the audio when the device can play the video. Convert the video only when it has to be.
 - Still to do in stage 1: hold FFmpeg back when it gets far ahead of the player (the prototype runs it to the end of the file), hardware encoding, fMP4 segments for HEVC, and more than one quality.
 
@@ -103,7 +104,7 @@ Write down the computer's address on the home network; below it is `<address>`. 
 
 ### iPhone Safari (waiting for device session)
 
-1. Open `http://<address>:8740/?video=h264`. Press play. Log should say `canPlayType(HLS)="probably"` or `"maybe"`, `using native`. Video plays with sound.
+1. Open `http://<address>:8740/?video=h264`. Press play. Log should say `canPlayType(HLS)="probably"` or `"maybe"`, `using native`. Video plays (it starts muted: unmute it and check there is sound).
 2. Press "Seek to a random place" 3 times. Each time the big timecode on screen should match the player's time within a second, and the log should show "playing again after … ms". Write down the three times.
 3. Drag the scrubber to near the end, then near the start. Playback should resume within 2 seconds each time.
 4. Repeat steps 1 and 2 with `?video=hevc10` and `?video=ac3`.
@@ -119,6 +120,7 @@ Write down the computer's address on the home network; below it is `<address>`. 
 3. Repeat with `?video=hevc10` and `?video=ac3`.
 4. Repeat steps 1 and 2 with `&engine=native`. Note whether Chrome's own HLS player plays and seeks as well as hls.js.
 5. On a second computer on the network, open `http://<address>:8740/` and repeat step 2.
+6. Hidden tab: open `?video=h264`, pause, switch to another tab for 10 minutes, come back and press play. Note whether it carries on or the log shows "keep-alive refused" (Chrome slows timers in tabs hidden for over five minutes).
 
 ### Chromecast (waiting for device session)
 
@@ -129,6 +131,7 @@ Needs Chrome on the computer running the server, and the Chromecast on the same 
 3. If it failed: note the error. The likely cause is that Google's receiver (served over HTTPS) won't load an HTTP stream. Then this step waits for trial 2 (HTTPS at home). Repeat it with an HTTPS address once trial 2 has one.
 4. If it loaded: press "Seek the TV to a random place" 3 times. The timecode on the TV should match the time in the log within 2 seconds. Write down how long the TV took to show the new place.
 5. Pause from the sender for 3 minutes, then play. Note whether it carries on.
-6. Close the Chrome tab without stopping the cast. After the idle limit (60 seconds by default), the TV should stop being able to load new segments. Note what the TV shows.
-7. Repeat steps 1 to 4 with `?video=hevc10` and `?video=ac3`.
-8. Note the Chromecast model (Chromecast 3rd generation, Chromecast with Google TV HD or 4K, Google TV Streamer).
+6. Close the Chrome tab without stopping the cast while the TV is playing. Playback should carry on: the TV's own segment requests keep the pass alive. Note whether it plays to the end.
+7. Start a new cast, pause it from the sender, then close the Chrome tab. With the TV paused nothing renews the pass (Google's receiver sends no keep-alive), so after the idle limit (60 seconds by default) the pass should die. Wait 2 minutes, press play on the TV's remote, and note what the TV shows.
+8. Repeat steps 1 to 4 with `?video=hevc10` and `?video=ac3`.
+9. Note the Chromecast model (Chromecast 3rd generation, Chromecast with Google TV HD or 4K, Google TV Streamer).

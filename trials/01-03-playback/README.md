@@ -29,10 +29,8 @@ Settings, as environment variables:
 | --- | --- | --- |
 | `TRIAL_ADDR` | `127.0.0.1:8740` | Address to listen on. |
 | `TRIAL_IDLE_SECS` | `60` | A pass dies after this many seconds with no request. |
-| `TRIAL_DURATION_SECS` | `150` | Length of the test videos. Delete `media/` after changing it. |
-| `TRIAL_MEDIA_DIR` | `./media` | Where the test videos and segments go. |
 
-The session API uses a stand-in sign-in cookie, and `/api/debug` lists sessions. This is fine on your own computer and nowhere else.
+The session API uses a stand-in sign-in cookie, and `/api/debug` lists sessions. This is fine on your own computer or a trusted home network, and nowhere else.
 
 ## Tests
 

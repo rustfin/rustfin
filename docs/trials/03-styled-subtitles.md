@@ -41,9 +41,19 @@ Pixel counts at 10.5 seconds, Chromium, JASSUB on: 2,400 yellow, 1,512 cyan, 587
 - **WebKit can't play hls.js video in an opaque-origin frame.** WebKit refuses the `blob:` URL that hls.js uses for its media source ("Not allowed to load local resource"), so the video never starts. JASSUB itself loads. With `allow-same-origin` it plays. Safari's own HLS player doesn't need a `blob:` URL, so an opaque frame on Safari should use it. The device session checks this.
 - **WebKit pixel checks can't see JASSUB.** Playwright's WebKit on Linux never shows any canvas drawn from a worker, even a plain 2D fill with no JASSUB involved, so the screenshot checks are skipped for WebKit. JASSUB's own debug log showed it rendering frames there. Real Safari on an iPhone and a Mac is in the device checklist.
 - **Burn-in costs little extra CPU but runs slower.** From `bench.sh`, converting the 150-second H.264 file to HLS: 32.7 CPU-seconds without subtitles, 34.5 with the `ass` filter (+5%). It ran at 20x real time instead of 33x, because libass draws on one thread and holds up the encoder. Heavy typesetting will cost more than these three lines. Burn-in also ties the conversion to one subtitle track: switching or turning off subtitles means a new FFmpeg run.
-- **One flaky WebKit test.** With cross-origin isolation, WebKit's video didn't start in 2 of 4 full runs (the test timed out waiting for playback). It passed when run alone and in the last two full runs. It may be Playwright's WebKit on Linux rather than Safari; the device session checks the same page on a real iPhone.
+- **One flaky WebKit test.** With cross-origin isolation, WebKit's video didn't start in 2 of 6 full runs, both early ones (the test timed out waiting for playback). It passed when run alone and in the last four full runs. It may be Playwright's WebKit on Linux rather than Safari; the device session checks the same page on a real iPhone.
 - **Burn-in starts a little slower.** The first burned-in segment was ready in about 500 ms, against a median of 365 ms without subtitles.
 - **JASSUB's download.** The WebAssembly file is 2.0 MB (0.87 MB compressed with gzip), plus 106 KB of JavaScript and the fonts. It loads only when a styled subtitle track is picked.
+
+## Licenses
+
+The prototype's browser packages are not all on the allow list in `deny.toml` (which `cargo deny` checks for Rust crates only, not for these npm packages):
+
+- **JASSUB 2.5.38:** `LGPL-2.1-or-later AND (FTL OR GPL-2.0-or-later) AND MIT AND MIT-Modern-Variant AND ISC AND NTP AND Zlib AND BSL-1.0` (its `package.json`). The LGPL part is FriBidi and the FreeType part is `FTL OR GPL-2.0-or-later`. Any libass build for the browser bundles these libraries, so another libass wrapper would carry the same licenses. These are generally treated as compatible with AGPL-3.0 (LGPL-2.1-or-later, and GPL-2.0-or-later taken as a later GPL version), but that is the maintainer's call.
+- **Fonts:** Pacifico (`@expo-google-fonts/pacifico`, `MIT AND OFL-1.1`) and JASSUB's default font are under the SIL Open Font License. Almost every free font is, so the real web app will need OFL-1.1 for any font it ships.
+- hls.js is Apache-2.0, which is on the list.
+
+Before stage 1 uses JASSUB or ships a font, the maintainer needs to decide whether to add these licenses to the allow list for the web app. The trial only runs them on a test computer and ships nothing.
 
 ## Chromecast and styled subtitles
 
@@ -76,7 +86,7 @@ Set-up as in trial 1: `TRIAL_ADDR=0.0.0.0:8740 cargo run --release` on a compute
 4. Open `http://<address>:8740/subs.html?mode=burn`. The same three lines should be in the picture. Compare sharpness with step 1.
 5. Open `http://<address>:8740/subs.html?mode=vtt`. "Plain subtitle line" cues should show, and stay in full screen.
 6. Open `http://<address>:8740/frame.html` (opaque frame). Note whether the video plays (Safari's own player) and whether "JASSUB ready" appears in the log.
-7. Open `http://<address>:8740/coi/subs.html?mode=jassub`. Log should show `crossOriginIsolated true`. Note whether anything looks different.
+7. Cross-origin isolation needs a secure page, and a plain HTTP address other than `localhost` isn't one, so on the iPhone `http://<address>:8740/coi/subs.html?mode=jassub` will log `crossOriginIsolated false`. Do this step once trial 2 has an HTTPS address: open `/coi/subs.html?mode=jassub` there; the log should show `crossOriginIsolated true`. Note whether anything looks different.
 
 ### Chrome on a computer (waiting for device session)
 

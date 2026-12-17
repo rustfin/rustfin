@@ -116,10 +116,10 @@ impl AppState {
     }
 
     /// Ends sessions that have gone idle: their pass stops working and FFmpeg is stopped.
-    pub async fn reap(&self) -> usize {
+    async fn reap(&self) {
         let idle = self.cfg.idle;
         self.end(|s| s.last_seen.lock().unwrap().elapsed() > idle)
-            .await
+            .await;
     }
 }
 
