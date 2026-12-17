@@ -17,7 +17,6 @@
   --display: "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
   --body: "Spline Sans", "Segoe UI", system-ui, sans-serif;
   --mono: "Spline Sans Mono", ui-monospace, Menlo, monospace;
-  --pf0: var(--display); --pf1: Georgia, "Times New Roman", serif; --pf2: var(--mono);
 }
 * { box-sizing: border-box; }
 html { background: var(--bg); color: var(--ink); font-family: var(--body); -webkit-text-size-adjust: 100%; }
@@ -294,7 +293,7 @@ const TITLES = [
   { t: "The Sea Hawk", y: 1924, g: "Adventure", d: "2h 03m", f: "the-sea-hawk" },
   { t: "The King of Kings", y: 1927, g: "Drama", d: "2h 35m", f: "king-of-kings" },
   { t: "The Iron Mask", y: 1929, g: "Adventure", d: "1h 35m", f: "the-iron-mask" },
-].map((r) => ({ ...r, k: "Film" })); // every title on this page is a film
+];
 
 function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/'/g, "&#39;"); }
 
@@ -361,7 +360,7 @@ function buildTV(el, profile) {
   el.innerHTML =
     `<div class="tv-screen"><div class="tv-backdrop" aria-hidden="true"></div>` +
     `<nav class="tv-nav" aria-label="TV menu"><span class="tv-brand">Rustfin</span><span class="tv-links"><b>Home</b><span>Films</span><span>Shows</span><span>Search</span></span><span class="tv-who">${profile}</span></nav>` +
-    `<div class="tv-view"><div class="tv-stack"><div class="tv-hero"><p class="tv-kind"></p><h4 class="tv-title" aria-live="polite"></h4><p class="tv-meta"></p>` +
+    `<div class="tv-view"><div class="tv-stack"><div class="tv-hero"><p class="tv-kind">Film</p><h4 class="tv-title" aria-live="polite"></h4><p class="tv-meta"></p>` +
     `<div class="tv-btns"><button type="button" class="tv-btn tv-play" tabindex="-1">${icon("play", "ic fill")}<span>Play</span></button><button type="button" class="tv-btn" tabindex="-1">${icon("info")}<span>Details</span></button></div></div>` +
     rows.map((ids, ri) => `<section class="tv-row"><h5>${names[ri]}</h5><div class="tv-track">` +
       ids.map((i, k) => `<button type="button" class="tv-tile" data-i="${i}" data-r="${ri + 1}" data-c="${k}" tabindex="-1" aria-label="${esc(TITLES[i].t)}">${posterImg(i, "lazy")}</button>`).join("") +
@@ -371,7 +370,6 @@ function buildTV(el, profile) {
   let R = 1, C = 0;
   const show = (i) => {
     const T = TITLES[i];
-    el.querySelector(".tv-kind").textContent = T.k === "Series" ? "Series" : "Film";
     el.querySelector(".tv-title").textContent = T.t;
     el.querySelector(".tv-meta").textContent = `${T.y}  ·  ${T.g}  ·  ${T.d}`;
     el.querySelector(".tv-backdrop").innerHTML = posterImg(i, "lazy", true);
