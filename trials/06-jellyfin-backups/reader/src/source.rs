@@ -2,7 +2,7 @@
 //! (Database/<Table>.json); a stopped data-folder copy holds the SQLite files. Both are presented
 //! as "table rows as JSON objects" plus "files by their archive name", so one reader serves both.
 
-use crate::archive::{Limits, SafeZip};
+use crate::archive::SafeZip;
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::de::DeserializeOwned;
@@ -23,34 +23,26 @@ pub fn strip_bom(b: &[u8]) -> &[u8] {
     b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)
 }
 
-pub struct ZipSource(pub SafeZip);
-
-impl ZipSource {
-    pub fn open(path: &Path, limits: Limits) -> Result<Self> {
-        Ok(Self(SafeZip::open(path, limits)?))
-    }
-}
-
-impl Source for ZipSource {
+impl Source for SafeZip {
     fn table<T: DeserializeOwned>(&mut self, name: &str) -> Result<Vec<T>> {
         let entry = format!("Database/{name}.json");
-        if !self.0.contains(&entry) {
+        if !self.contains(&entry) {
             return Ok(Vec::new());
         }
-        let raw = self.0.read(&entry)?;
+        let raw = self.read(&entry)?;
         serde_json::from_slice(strip_bom(&raw)).with_context(|| format!("reading {entry}"))
     }
     fn file(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
-        if !self.0.contains(name) {
+        if !self.contains(name) {
             return Ok(None);
         }
-        self.0.read(name).map(Some)
+        self.read(name).map(Some)
     }
     fn files_under(&self, prefix: &str) -> Vec<String> {
-        self.0.names_under(prefix).cloned().collect()
+        self.names_under(prefix).cloned().collect()
     }
     fn has(&self, name: &str) -> bool {
-        self.0.contains(name)
+        self.contains(name)
     }
 }
 

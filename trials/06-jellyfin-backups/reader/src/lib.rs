@@ -36,7 +36,7 @@ pub fn open(path: &Path, limits: archive::Limits) -> Result<Export> {
         }
         return Ok(ex);
     }
-    let mut src = source::ZipSource::open(path, limits)?;
+    let mut src = archive::SafeZip::open(path, limits)?;
     let raw = source::Source::file(&mut src, "manifest.json")?
         .context("archive has no manifest.json; not a Jellyfin backup")?;
     let m: Manifest =

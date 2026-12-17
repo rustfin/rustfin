@@ -204,8 +204,9 @@ fn main() -> Result<()> {
             let names: Vec<&str> = i.chapters.iter().map(|c| c.1.as_str()).collect();
             extra.push(format!("chapters {}", names.join("/")));
         }
-        if segs(&i.id) > 0 {
-            extra.push(format!("{} markers", segs(&i.id)));
+        match segs(&i.id) {
+            0 => {}
+            n => extra.push(format!("{n} markers")),
         }
         println!(
             "  {} {} {}{}",

@@ -11,11 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 /// Accepts JSON true/false (archive) or 0/1 (SQLite).
 fn any_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(match Value::deserialize(d)? {
-        Value::Bool(b) => b,
-        Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
-        _ => false,
-    })
+    Ok(opt_bool(d)?.unwrap_or(false))
 }
 fn opt_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
     Ok(match Value::deserialize(d)? {
