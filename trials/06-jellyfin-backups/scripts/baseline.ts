@@ -5,21 +5,12 @@
 // Usage: bun baseline.ts <base-url> <container-name> [path-to-oha]
 // Needs: docker (run through sudo when DOCKER="sudo docker"), oha (https://github.com/hatoo/oha).
 
+import { connect, libraryOptions, sleep } from "./lib.ts";
+
 const [base, container, oha = "oha"] = process.argv.slice(2);
 if (!base || !container) throw new Error("usage: bun baseline.ts <base-url> <container-name> [oha]");
 const docker = (process.env.DOCKER ?? "docker").split(" ");
-const client = 'MediaBrowser Client="rustfin-trial", Device="baseline", DeviceId="rustfin-trial-baseline", Version="0.0.1"';
-let token = "";
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function api(method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { Authorization: token ? `${client}, Token="${token}"` : client };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 200)}`);
-  return text ? JSON.parse(text) : null;
-}
+const { api, signIn, authHeader } = connect(base, "baseline");
 
 /** Container memory in MiB, as docker stats reports it (the cgroup's usage, page cache excluded). */
 function memMiB(): number {
@@ -41,38 +32,14 @@ const out: Record<string, unknown> = {};
 out.idleAfterStartMiB = await settledMem(60);
 
 // Setup wizard, then sign in.
-const info = await api("GET", "/System/Info/Public");
-out.version = info.Version;
-if (!info.StartupWizardCompleted) {
-  await api("POST", "/Startup/Configuration", { UICulture: "en-US", MetadataCountryCode: "US", PreferredMetadataLanguage: "en" });
-  await api("GET", "/Startup/User");
-  await api("POST", "/Startup/User", { Name: "trial-admin", Password: "admin-pass-1" });
-  await api("POST", "/Startup/RemoteAccess", { EnableRemoteAccess: false });
-  await api("POST", "/Startup/Complete");
-}
-const auth = await api("POST", "/Users/AuthenticateByName", { Username: "trial-admin", Pw: "admin-pass-1" });
-token = auth.AccessToken;
-const userId = auth.User.Id;
+const { version, adminId: userId } = await signIn();
+out.version = version;
 
-const offline = (types: string[]) =>
-  types.map((Type) => ({ Type, MetadataFetchers: [], MetadataFetcherOrder: [], ImageFetchers: [], ImageFetcherOrder: [] }));
 for (const [name, type, path, types] of [
   ["Movies", "movies", "/media/movies", ["Movie"]],
   ["Shows", "tvshows", "/media/shows", ["Series", "Season", "Episode"]],
 ] as const) {
-  await api("POST", `/Library/VirtualFolders?name=${name}&collectionType=${type}&refreshLibrary=false`, {
-    LibraryOptions: {
-      PathInfos: [{ Path: path }],
-      EnableRealtimeMonitor: false,
-      EnableChapterImageExtraction: false,
-      ExtractChapterImagesDuringLibraryScan: false,
-      EnableTrickplayImageExtraction: false,
-      ExtractTrickplayImagesDuringLibraryScan: false,
-      SaveLocalMetadata: false,
-      MetadataSavers: [],
-      TypeOptions: offline([...types]),
-    },
-  });
+  await api("POST", `/Library/VirtualFolders?name=${name}&collectionType=${type}&refreshLibrary=false`, libraryOptions(path, types));
 }
 out.idleEmptyLibraryMiB = await settledMem(30);
 
@@ -113,7 +80,7 @@ const load: Record<string, unknown> = {};
 for (const c of [1, 10, 50]) {
   let peak = 0;
   const watcher = setInterval(() => (peak = Math.max(peak, memMiB())), 2000);
-  const p = Bun.spawn([oha, "-z", "20s", "-c", String(c), "--no-tui", "--output-format", "json", "-H", `Authorization: ${client}, Token="${token}"`, browse], { stdout: "pipe" });
+  const p = Bun.spawn([oha, "-z", "20s", "-c", String(c), "--no-tui", "--output-format", "json", "-H", `Authorization: ${authHeader()}`, browse], { stdout: "pipe" });
   const text = await new Response(p.stdout).text();
   await p.exited;
   clearInterval(watcher);

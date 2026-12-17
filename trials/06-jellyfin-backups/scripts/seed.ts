@@ -4,62 +4,13 @@
 // edit with locked fields, a custom image). Prints the ids it made as JSON.
 // Usage: bun seed.ts <base-url>
 
+import { connect, libraryOptions, sleep } from "./lib.ts";
+
 const base = process.argv[2] ?? "http://127.0.0.1:18611";
-const client = 'MediaBrowser Client="rustfin-trial", Device="seed", DeviceId="rustfin-trial-seed", Version="0.0.1"';
-let token = "";
-
-async function api(method: string, path: string, body?: unknown, contentType = "application/json") {
-  const headers: Record<string, string> = {
-    Authorization: token ? `${client}, Token="${token}"` : client,
-  };
-  let payload: BodyInit | undefined;
-  if (body !== undefined) {
-    headers["Content-Type"] = contentType;
-    payload = typeof body === "string" ? body : JSON.stringify(body);
-  }
-  const res = await fetch(base + path, { method, headers, body: payload });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 300)}`);
-  return text ? JSON.parse(text) : null;
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-// --- setup wizard ---
-const info = await api("GET", "/System/Info/Public");
-const version: string = info.Version;
-if (!info.StartupWizardCompleted) {
-  await api("POST", "/Startup/Configuration", {
-    UICulture: "en-US",
-    MetadataCountryCode: "US",
-    PreferredMetadataLanguage: "en",
-  });
-  await api("GET", "/Startup/User");
-  await api("POST", "/Startup/User", { Name: "trial-admin", Password: "admin-pass-1" });
-  await api("POST", "/Startup/RemoteAccess", { EnableRemoteAccess: false });
-  await api("POST", "/Startup/Complete");
-}
-const auth = await api("POST", "/Users/AuthenticateByName", { Username: "trial-admin", Pw: "admin-pass-1" });
-token = auth.AccessToken;
-const adminId: string = auth.User.Id;
+const { api, signIn } = connect(base, "seed");
+const { version, adminId } = await signIn();
 
 // --- libraries, internet metadata off ---
-const offline = (types: string[]) =>
-  types.map((Type) => ({ Type, MetadataFetchers: [], MetadataFetcherOrder: [], ImageFetchers: [], ImageFetcherOrder: [] }));
-const libOptions = (path: string, types: string[]) => ({
-  LibraryOptions: {
-    PathInfos: [{ Path: path }],
-    EnableRealtimeMonitor: false,
-    EnableChapterImageExtraction: false,
-    ExtractChapterImagesDuringLibraryScan: false,
-    EnableTrickplayImageExtraction: false,
-    ExtractTrickplayImagesDuringLibraryScan: false,
-    SaveLocalMetadata: false,
-    MetadataSavers: [],
-    DisabledLocalMetadataReaders: [],
-    TypeOptions: offline(types),
-  },
-});
 const existing: { Name: string }[] = await api("GET", "/Library/VirtualFolders");
 const libs: [string, string, string, string[]][] = [
   ["Movies", "movies", "/media/movies", ["Movie"]],
@@ -71,7 +22,7 @@ for (const [name, type, path, types] of libs) {
   await api(
     "POST",
     `/Library/VirtualFolders?name=${encodeURIComponent(name)}&collectionType=${type}&refreshLibrary=false`,
-    libOptions(path, types),
+    libraryOptions(path, types),
   );
 }
 await api("POST", "/Library/Refresh");
@@ -198,10 +149,9 @@ const playlist = await api("POST", "/Playlists", {
   UserId: r,
   MediaType: "Video",
 });
-const collection = await api(
-  "POST",
-  `/Collections?name=${encodeURIComponent("Trial Collection")}&ids=${[one, byName("Test Movie Four")].join(",")}`,
-);
+const collection = await api("POST", `/Collections?name=${encodeURIComponent("Trial Collection")}`);
+// Added in a second call: on a 12.4 rerun, members passed as ids= on creation were dropped.
+await api("POST", `/Collections/${collection.Id}/Items?ids=${[one, byName("Test Movie Four")].join(",")}`);
 
 const out = {
   version,

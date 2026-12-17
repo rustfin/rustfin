@@ -5,11 +5,11 @@
 // (Unknown, Commercial, Preview, Recap, Outro, Intro); the trial checks them through the API after.
 // Usage: bun add-segments.ts <jellyfin.db> <item-id> [item-id...]
 import { Database } from "bun:sqlite";
+import { dashed } from "./lib.ts";
 
 const [dbPath, ...items] = process.argv.slice(2);
 if (!dbPath || items.length === 0) throw new Error("usage: bun add-segments.ts <jellyfin.db> <item-id>...");
 const db = new Database(dbPath);
-const dashed = (id: string) => id.replace(/-/g, "").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5").toUpperCase();
 const ins = db.query(
   "insert into MediaSegments (Id, EndTicks, ItemId, SegmentProviderId, StartTicks, Type) values (?, ?, ?, ?, ?, ?)",
 );

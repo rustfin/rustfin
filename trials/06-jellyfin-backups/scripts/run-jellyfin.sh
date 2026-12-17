@@ -19,8 +19,11 @@ $docker run -d --name "$name" --user "$(id -u):$(id -g)" \
   -v "$media:/media:ro" \
   ${JF_MEMORY:+--memory "$JF_MEMORY"} \
   "jellyfin/jellyfin:$ver" >/dev/null
+# It answers once, then 503 "is loading" for a few seconds, so wait for three answers in a row.
+ok=0
 for _ in $(seq 1 120); do
-  if curl -fs "http://127.0.0.1:$port/System/Info/Public" >/dev/null 2>&1; then
+  if curl -fs "http://127.0.0.1:$port/System/Info/Public" >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+  if [ "$ok" -ge 3 ]; then
     echo "$name up on 127.0.0.1:$port"
     exit 0
   fi

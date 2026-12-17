@@ -5,27 +5,16 @@
 // the data file.
 // Usage: bun probe-kinds.ts <base-url> <path-to-jellyfin.db>
 import { Database } from "bun:sqlite";
+import { connect, dashed } from "./lib.ts";
 
 const [base, dbPath] = [process.argv[2], process.argv[3]];
 if (!base || !dbPath) throw new Error("usage: bun probe-kinds.ts <base-url> <jellyfin.db>");
-const client = 'MediaBrowser Client="rustfin-trial", Device="probe", DeviceId="rustfin-trial-probe", Version="0.0.1"';
-let token = "";
-async function api(method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { Authorization: token ? `${client}, Token="${token}"` : client };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 200)}`);
-  return text ? JSON.parse(text) : null;
-}
-token = (await api("POST", "/Users/AuthenticateByName", { Username: "trial-admin", Pw: "admin-pass-1" })).AccessToken;
-const version = (await api("GET", "/System/Info/Public")).Version;
+const { api, signIn } = connect(base, "probe");
+const { version } = await signIn();
 
 const users: { Name: string; Id: string }[] = await api("GET", "/Users");
 const probe = users.find((u) => u.Name === "trial-probe") ?? (await api("POST", "/Users/New", { Name: "trial-probe", Password: "probe-pass" }));
 const db = new Database(dbPath, { readonly: true });
-// Users.Id is stored as an upper-case dashed GUID; the API uses lower-case without dashes.
-const dashed = (id: string) => id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5").toUpperCase();
 const uid = dashed(probe.Id);
 const snap = (table: "Permissions" | "Preferences") =>
   new Map(
@@ -55,7 +44,11 @@ for (const key of Object.keys((await api("GET", `/Users/${probe.Id}`)).Policy)) 
   const orig = policy[key];
   if (typeof orig === "boolean") policy[key] = !orig;
   else if (key in listValue) policy[key] = listValue[key];
-  else continue;
+  else {
+    // Printed rather than dropped, so a setting stored some other way (a Users column) shows up.
+    result[key] = `skipped: ${JSON.stringify(orig)} is not a flag or a list this probe knows`;
+    continue;
+  }
   // Turning admin off/on or disabling must not hit the only admin; this is a throwaway user.
   await api("POST", `/Users/${probe.Id}/Policy`, policy);
   const after = { p: snap("Permissions"), f: snap("Preferences") };
