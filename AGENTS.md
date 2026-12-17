@@ -1,0 +1,55 @@
+# AGENTS.md
+
+Instructions for AI coding agents working in this repo. What Rustfin is and where it is going: [README.md](README.md) and the [plan diagrams](docs/plan/rustfin-plan-diagrams.html). How changes are reviewed: [REVIEW.md](REVIEW.md).
+
+## Hard rules
+
+1. **Clean-room.** Never read Jellyfin's source code, ever. That means no Jellyfin repo or fork on GitHub (jellyfin, jellyfin-web, any jellyfin-plugin-*), no program files inside a Jellyfin Docker image (DLLs, the web client's JavaScript bundles), no code in search snippets, and never pasting it into anything. Allowed: Jellyfin's public user docs (jellyfin.org/docs), its public API reference docs, using a running Jellyfin the way a user would (web UI, HTTP API), and reading Jellyfin backup and data files (data, not code). If a page or search result shows Jellyfin source code, close it and do not use it.
+2. **Public repo hygiene.** This repo is public. Nothing private goes into a file, commit message, pull request, issue or web request: no server names, hostnames, IP addresses, local usernames, home-folder paths, people's names, or real media or Jellyfin data. Don't name the maintainer in repo text; write "the maintainer".
+3. **GitHub-hosted CI only.** Every job uses `runs-on: ubuntu-latest` (or another GitHub-hosted image). Never a self-hosted runner, never a runner variable.
+4. **Generated test data only.** Test videos are tiny FFmpeg test patterns (`testsrc2`, `smptebars`, `sine` audio), never real movies. Test data is generated or made up.
+5. **Library first.** Use an established open-source library before writing your own. Its license must be on the allow list in `deny.toml`.
+
+## Commands
+
+```bash
+cargo build
+cargo test
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo deny check        # licenses, bans, sources, advisories (cargo install --locked cargo-deny)
+cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
+```
+
+CI (`.github/workflows/ci.yml`) runs all of these except `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
+
+## Layout
+
+- `crates/` — the Rust workspace members. `crates/rustfin-server` builds the `rustfin` binary.
+- `docs/` — project docs. `docs/plan/` holds the plan diagrams.
+- `docs/decisions/` — one numbered record per decision, listed in its README.
+- `docs/trials/` — write-ups of stage 0 trials: what was tried, the result, the fallback.
+- `trials/` — throwaway prototypes. Outside the Cargo workspace (`exclude` in `Cargo.toml`), so CI never builds them. Never promote trial code into `crates/`; rewrite it.
+
+## Process
+
+- Every pull request links its spec issue with a `Spec: #<n>` line (template: `.github/pull_request_template.md`). Changes nobody sees (docs, CI, tests, dependency bumps) may say `No spec: maintenance — <reason>` instead. Dependabot PRs are exempt.
+- Conventional Commits. Squash merge only, so `main` has a straight history.
+- `main` is the only long-lived branch until the first release. Work on short-lived `feat/`, `fix/` or `chore/` branches.
+- Every source file starts with a one-line comment saying what it is for. Comments explain why, not what.
+
+## Licensing map
+
+- Server and web app, including the Chromecast receiver: AGPL-3.0-only (root `LICENSE`, `license` in `Cargo.toml`).
+- MIT, each with its own `LICENSE` file in its folder when added: the toolkit, the app connection description, the starter app template, the sample plugin and the sample theme.
+- Docs: to be decided in stage 0.
+
+New code goes in the part it belongs to and takes that part's license. Dependencies must pass `cargo deny check`.
+
+## Deploy
+
+Nothing deploys yet. There is no release and no hosted service.
+
+### Rollback
+
+Undo a change by reverting its squash commit on `main` in a new pull request.
