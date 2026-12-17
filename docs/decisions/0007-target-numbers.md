@@ -6,7 +6,7 @@
 
 ## Context
 
-Rustfin should use less memory and answer faster than Jellyfin. These targets make that checkable. Every number is measured on the same reference machine (a 16-thread x86-64 machine with 30 GiB of memory) with the method in [the Jellyfin baseline](../trials/jellyfin-baseline.md), next to Jellyfin 12.4's numbers measured the same way. Jellyfin's numbers are two runs on a busy machine, so they differ by up to about 50%.
+Rustfin should use less memory and answer faster than Jellyfin. These targets make that checkable. Every number is measured on the same reference machine (a 16-thread x86-64 machine with 30 GiB of memory) with the method in [the Jellyfin baseline](../trials/jellyfin-baseline.md), next to Jellyfin 12.4's numbers measured the same way. Jellyfin's numbers are two runs on a busy machine, so they differ by up to about 80%.
 
 ## Decision
 
@@ -48,7 +48,7 @@ Stage 4b also rechecks these on the real mid-range Android phone in [0006](0006-
 
 ## Why
 
-- The server targets are half of Jellyfin's best run or better (most are about a third), so the gap shows even with Jellyfin's spread of up to about 50% between runs.
+- The server targets are half of Jellyfin's best run or better (most are about a third), so the gap shows even with Jellyfin's spread of up to about 80% between runs.
 - The page-speed targets are Google's "good" levels for Core Web Vitals (LCP 2.5 s, INP 200 ms).
 - The playback targets cap CPU-only conversion at 4 threads, so the numbers say what a machine with no graphics card can serve.
 
