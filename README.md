@@ -1,10 +1,12 @@
 # Rustfin
 
+**Press play on your own terms.**
+
 A Jellyfin alternative, written in Rust.
 
 [![CI](https://github.com/rustfin/rustfin/actions/workflows/ci.yml/badge.svg)](https://github.com/rustfin/rustfin/actions/workflows/ci.yml)
 
-Rustfin will be a media server you run at home for your own movies, shows and music. The first app is a web app for your browser and phone. Rustfin will have its own documented app connection, so anyone can build an app for it. Plugins will run sealed off from the rest of the server. A move-over tool will help you switch from Jellyfin. Rustfin will not work with Jellyfin's apps.
+Rustfin will be a media server you run at home for your own movies and shows. The first app is a web app for your browser and phone. Rustfin will have its own documented app connection, so anyone can build an app for it. Plugins will run sealed off from the rest of the server. A move-over tool will help you switch from Jellyfin. Rustfin will not work with Jellyfin's apps.
 
 ## Status
 
