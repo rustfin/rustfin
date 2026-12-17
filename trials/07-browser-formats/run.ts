@@ -1,9 +1,9 @@
 // Runs the device test and every clip-by-route playback in Chromium, Firefox and WebKit (headless)
-// and writes results/<browser>.json plus results/summary.md.
+// and writes results/<browser>.json (summarize.ts turns it into results/summary.md).
 // Usage: bun run.ts [chromium,firefox,webkit] [--headed]
 //
 // Phone mode (Chromium only) slows the browser to a phone and writes results/throttled/<label>.json:
-//   bun run.ts chromium --phone=mid|low|<rate> [--net=code|all] [--cgroup=<cpu quota %>] [--only=device] [--label=<name>]
+//   bun run.ts chromium --phone=mid|low|<rate> [--net=code|all] [--cgroup=<cpu quota %>] [--only=device]
 //   --phone   CPU slowdown on the page's main thread (CDP Emulation.setCPUThrottlingRate). mid and low
 //             are calibrated on this machine the way DevTools' Calibrate button does (throttle.ts).
 //   --net     code: Slow 4G for the pages, scripts and WASM, clips at full speed (default).
@@ -21,7 +21,7 @@ const dir = import.meta.dir;
 const PORT = 8707;
 const BASE = `http://127.0.0.1:${PORT}`;
 const flag = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1];
-const wanted = (process.argv[2] ?? "chromium,firefox,webkit").split(",");
+const wanted = (process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "chromium,firefox,webkit").split(",");
 const headless = !process.argv.includes("--headed");
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 const TICKS = 100; // USER_HZ on Linux
@@ -29,7 +29,7 @@ const phone = flag("phone");
 const net = flag("net") ?? "code";
 const cgroup = flag("cgroup");
 const only = flag("only");
-const label = flag("label") ?? `${cgroup ? `cgroup-${cgroup}` : phone}-net-${net}`;
+const label = `${cgroup ? `cgroup-${cgroup}` : phone}-net-${net}`;
 if ((phone || cgroup) && wanted.join() !== "chromium") throw new Error("phone mode is Chromium only (CDP throttling)");
 
 // CPU time of a process and all its children, in seconds, from /proc.

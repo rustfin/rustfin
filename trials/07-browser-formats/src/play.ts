@@ -21,7 +21,7 @@ import {
   type ConversionAudioOptions,
 } from "mediabunny";
 
-// The WASM audio decoders are about 1.1 MB (AC-3/E-AC-3) and 1.6 MB (DTS) of script each, so they
+// The WASM audio decoders are about 1.6 MB (AC-3/E-AC-3) and 2.2 MB (DTS) of script each, so they
 // load only when a file needs them.
 const extraDecoders: Record<string, () => Promise<void>> = {
   ac3: () => import("@mediabunny/ac3").then((m) => m.registerAc3Decoder()),

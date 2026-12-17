@@ -16,7 +16,6 @@
   },
   "scripts": {
     "build": "bun build src/player-page.ts src/probe-page.ts --outdir dist --target browser --minify --splitting",
-    "serve": "bun server.ts",
     "typecheck": "tsc -p ."
   }
 }

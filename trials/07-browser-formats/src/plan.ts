@@ -47,7 +47,6 @@ export interface Capabilities {
   native: Record<string, boolean>;
   remux: Record<string, boolean>;
   webcodecs: Record<string, boolean>;
-  libmedia?: Record<string, boolean>;
   hdrScreen: boolean;
 }
 

@@ -53,20 +53,20 @@ function predicted(route: Route, p: Awaited<ReturnType<typeof predictions>>, cli
   return null;
 }
 
-// libmedia is left out by default: each AVPlayer keeps WASM memory after destroy(), and sixteen
-// in one tab crashed Chromium's renderer in this trial. Add it with ?routes=native,remux,webcodecs,libmedia.
-const DEFAULT_ROUTES: Route[] = ["native", "remux", "webcodecs"];
+// libmedia is left out: each AVPlayer keeps WASM memory after destroy(), and sixteen in one tab
+// crashed Chromium's renderer in this trial.
+const ROUTES = ["native", "remux", "webcodecs"] as const;
 
-export async function runDeviceTest(host: HTMLElement, log: (s: string) => void, routes: Route[] = DEFAULT_ROUTES) {
+export async function runDeviceTest(host: HTMLElement, log: (s: string) => void) {
   const started = performance.now();
-  const caps: Capabilities = { native: {}, remux: {}, webcodecs: {}, ...(routes.includes("libmedia") ? { libmedia: {} } : {}), hdrScreen: matchMedia("(dynamic-range: high)").matches };
+  const caps: Capabilities = { native: {}, remux: {}, webcodecs: {}, hdrScreen: matchMedia("(dynamic-range: high)").matches };
   const probes = [];
   const mismatches: string[] = [];
   for (const clip of PROBES) {
     const codec = await codecString(clip).catch(() => null);
     const p = await predictions(clip, codec);
     const actual: Partial<Record<Route, PlayResult>> = {};
-    for (const route of routes) {
+    for (const route of ROUTES) {
       log(`${clip.file} ${route}...`);
       console.log(`probe ${clip.file} ${route}`);
       const t = performance.now();
@@ -77,7 +77,7 @@ export async function runDeviceTest(host: HTMLElement, log: (s: string) => void,
       r.notes.push(`took ${Math.round(performance.now() - t)} ms`);
       const ok = r.ok && r.video === true && (clip.video ? true : r.audio !== false);
       const key = route === "native" ? `${clip.video ?? clip.audio}@${clip.container}` : (clip.video ?? clip.audio)!;
-      const seen = caps[route]!;
+      const seen = caps[route];
       seen[key] = seen[key] || ok;
       const pred = predicted(route, p, clip);
       if (pred !== null && pred !== ok) mismatches.push(`${clip.file} ${route}: API said ${pred ? "yes" : "no"}, really ${ok ? "played" : "failed"}`);
@@ -109,8 +109,7 @@ const host = document.getElementById("host")!;
 document.getElementById("start")!.addEventListener("click", async () => {
   unlockAudio();
   out.textContent = "running...";
-  const only = new URLSearchParams(location.search).get("routes");
-  const result = await runDeviceTest(host, (s) => (out.textContent = s), only ? (only.split(",") as Route[]) : undefined);
+  const result = await runDeviceTest(host, (s) => (out.textContent = s));
   window.__deviceTest = result;
   sessionStorage.setItem("deviceTest", JSON.stringify(result));
   out.textContent = JSON.stringify(result, null, 2);
