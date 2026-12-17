@@ -42,7 +42,7 @@ CI (`.github/workflows/ci.yml`) runs all of these except `cargo build` (clippy a
 
 - Server and web app, including the Chromecast receiver: AGPL-3.0-only (root `LICENSE`, `license` in `Cargo.toml`).
 - MIT, each with its own `LICENSE` file in its folder when added: the toolkit, the app connection description, the starter app template, the sample plugin and the sample theme.
-- Docs: to be decided in stage 0.
+- Docs: text is CC BY 4.0; code and command examples in the docs are MIT ([decision 0004](docs/decisions/0004-docs-license.md)).
 
 New code goes in the part it belongs to and takes that part's license.
 
