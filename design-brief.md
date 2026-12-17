@@ -27,7 +27,7 @@ Picked by the maintainer on 2026-12-17 from three mockups (Projector, Oxide, Rem
 - Headlines set like a cinema title card: **Big Shoulders Display** (700, 900), upper case. Body text **Spline Sans** (400, 600); small labels **Spline Sans Mono** (500).
 - Colors: background `#0C0B0A`, raised `#15130F`, text `#F1EADF`, quiet text `#A59C8E`, tungsten accent `#FFC977` (text on it `#1A1206`), lines `#2A2620`.
 - **The website is bold; the app is calm.** The beam, grain and flicker belong to the website. The app keeps the same dark room, type and tungsten accent, with big touch targets on phones and a clear lit focus frame on the TV, so it is always obvious where you are.
-- Posters are the art. On the website and in demos, only openly licensed or public-domain posters, credited (no studio posters, no AI-made posters, no characters with live trademarks).
+- Posters are the art. On the website and in demos, only openly licensed or public-domain posters, credited (no studio posters still under copyright, no AI-made posters, no characters with live trademarks).
 
 ## Scope for the beta (stages 4a and 4b)
 
