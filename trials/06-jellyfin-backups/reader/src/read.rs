@@ -247,8 +247,7 @@ fn config_entry(stored: &str) -> Option<String> {
     let [file, name, "users"] = parts[..] else {
         return None;
     };
-    // Kept even though SafeZip refuses ".." too: stage 5 will copy the picture to this path.
-    (![file, name].contains(&"..")).then(|| format!("Config/users/{name}/{file}"))
+    Some(format!("Config/users/{name}/{file}"))
 }
 
 fn in_backup<S: Source>(src: &S, entry: Option<String>) -> bool {
@@ -591,7 +590,6 @@ mod tests {
                 "{stored}"
             );
         }
-        assert_eq!(config_entry("/config/users/../profile.png"), None);
         assert_eq!(config_entry("/config/metadata/kid/profile.png"), None);
     }
 

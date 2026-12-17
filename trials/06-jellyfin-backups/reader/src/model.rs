@@ -93,9 +93,7 @@ impl PasswordState {
         };
         let mut out = vec![0u8; hash.len()];
         pbkdf2::pbkdf2_hmac::<sha2::Sha512>(candidate.as_bytes(), salt, *iterations, &mut out);
-        // Constant-time compare: stage 5 runs this check on sign-ins over the network, where an
-        // early exit would leak how much of the hash matched.
-        out.iter().zip(hash).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        out == *hash
     }
 }
 

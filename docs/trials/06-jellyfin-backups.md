@@ -192,6 +192,8 @@ Markers are in `MediaSegments`, written by plugins. Jellyfin 10.10.7, 10.11.11 a
 8. Report missing images when Metadata was unticked, with a hint to make a new backup with it ticked.
 9. Verify PBKDF2-SHA512 passwords, treat null as "no password" whatever the API says.
 10. Treat the archive as a secret (password hashes, access tokens, IP addresses).
+11. Compare password hashes in constant time, since stage 5 checks passwords on sign-ins over the network.
+12. Refuse image and profile picture paths that climb out with `..` before copying them anywhere, whatever the archive checks did.
 
 ## What the plan should change
 

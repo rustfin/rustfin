@@ -6,7 +6,7 @@ Clean-room: this was built from Jellyfin's public docs and API reference, a runn
 
 ## The reader
 
-`reader/` is a small Rust program. Give it a backup archive made by Jellyfin 10.11 or later, or a copy of a stopped Jellyfin's data folder (10.10 or later):
+`reader/` is a small Rust program. Give it a backup archive made by Jellyfin 10.11 or later, or a copy of a stopped Jellyfin's data folder (10.10 or later) in the Docker image's layout:
 
 ```sh
 cargo run --release -- path/to/jellyfin-backup-20261217054348.zip
