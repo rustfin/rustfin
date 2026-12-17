@@ -1,0 +1,22 @@
+{
+  "name": "rustfin-trial-07-browser-formats",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@libmedia/avplayer": "^1.4.0",
+    "@mediabunny/ac3": "^1.66.8",
+    "@mediabunny/dts": "^1.66.8",
+    "mediabunny": "^1.66.8"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "playwright": "^1.66.0",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "build": "bun build src/player-page.ts src/probe-page.ts --outdir dist --target browser --minify --splitting",
+    "serve": "bun server.ts",
+    "typecheck": "tsc -p ."
+  }
+}
