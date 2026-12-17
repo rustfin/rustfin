@@ -23,7 +23,7 @@ It works on a computer and at mid-range phone speed. iPhone, Mac and TV are stil
 - **HEVC 10-bit HDR with AC-3** played in Firefox and WebKit, by rewriting the file in the page. Headless Chromium has no HEVC decoder on this kind of machine (no graphics card access), so the device test sent it to the server, which is the right answer.
 - **HDR on a normal screen** came out washed out (gray, low contrast) everywhere the browser drew it. Only libmedia's own renderer converted it properly. This needs the device session: phones and Macs convert HDR themselves, and headless Linux browsers don't.
 - **The device test matched reality** for every clip in the final run: each route it picked in the browser really played, with sound (11 of 11; the twelfth pick was the server, for HEVC in Chromium). Getting there took three fixes to the test itself, described below. Each fix is a lesson for the real version.
-- **At mid-range phone speed** (Chrome slowed 4.17 times, Slow 4G, phone screen), every route the device test picked played the whole clip with sound and no dropped frames. The DTS file took 3.8 s to its first frame, 3.2 s of it downloading the DTS decoder. The device test took 35 s, which is too slow for a first visit; a plan to cut it to about 1.3 s per file is [below](#making-the-device-test-fast-enough).
+- **At mid-range phone speed** (Chrome slowed 4.17 times, Slow 4G, phone screen), every route the device test picked in the browser played the whole clip with sound and no dropped frames. The DTS file took 3.8 s to its first frame, 3.2 s of it downloading the DTS decoder. The device test took 35 s, which is too slow for a first visit; a plan to cut it to about 1.3 s per file is [below](#making-the-device-test-fast-enough).
 
 Recommendation: build on **Mediabunny** (MPL-2.0). Play the file as is when the browser can; otherwise rewrite MKV into MP4 in the page and let the browser's own decoder play it, turning DTS and AC-3 into AAC or Opus on the way; as a last step, decode in the page. When nothing passes, the server converts. Keep libmedia in mind for one job only: showing HDR properly on a normal screen.
 
@@ -87,7 +87,7 @@ Headless Playwright on a Linux computer: Chromium 160 (Chrome for Testing, with 
 | MKV AV1 + Opus | all four | native, remux | all four |
 | MP4 H.264 + AAC | all four | native, remux | all four |
 
-Firefox's webcodecs route failed on the HEVC clip because Firefox has no HEVC decoder here. On the other clips, Firefox's webcodecs and libmedia routes failed because this computer has no sound device, and Firefox's WebAudio never starts without one; those failures say nothing about real use.
+Firefox's webcodecs route failed on the HEVC clip because Firefox's WebCodecs does not offer HEVC here, although its `<video>` and MSE playback do. On the other clips, Firefox's webcodecs and libmedia routes failed because this computer has no sound device, and Firefox's WebAudio never starts without one; those failures say nothing about real use.
 
 ### Cost of each route
 
@@ -232,7 +232,7 @@ Proposal for the real version, cheapest first:
 **Pass.** The new rule asks for a computer and Chrome at mid-range phone CPU speed.
 
 - On the computer, MKV with DTS and MKV with AV1 played with sound in all three engines, and MKV with HEVC and AC-3 in Firefox and WebKit. Chromium has no HEVC decoder here, so the device test sent that file to the server. Every pick in the browser played (11 of 11).
-- At mid-range phone speed, the device test picked the same routes, and each one played the full clip with sound and no dropped frames. The route that carries DTS and AC-3 (remux) also kept up with the whole browser capped below one phone core.
+- At mid-range phone speed, the device test picked the same routes, and each pick in the browser played the full clip with sound and no dropped frames. The route that carries DTS and AC-3 (remux) also kept up with the whole browser capped below one phone core.
 - HEVC HDR goes to the server in a browser with no HEVC decoder, and the device test said so every time. That is step 4 of the recommendation, not a failure of the trial: a browser can't play HEVC without a decoder, and WASM HEVC never started with the whole browser capped.
 
 Still open, and not part of the pass:
