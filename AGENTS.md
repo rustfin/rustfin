@@ -21,7 +21,7 @@ cargo deny check        # licenses, bans, sources, advisories (cargo install --l
 cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs all of these except `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
 
 ## Layout
 
@@ -33,7 +33,7 @@ CI (`.github/workflows/ci.yml`) runs all of these on every pull request, on ever
 
 ## Process
 
-- Every pull request links its spec issue with a `Spec: #<n>` line (template: `.github/pull_request_template.md`).
+- Every pull request links its spec issue with a `Spec: #<n>` line (template: `.github/pull_request_template.md`). Changes nobody sees (docs, CI, tests, dependency bumps) may say `No spec: maintenance — <reason>` instead. Dependabot PRs are exempt.
 - Conventional Commits. Squash merge only, so `main` has a straight history.
 - `main` is the only long-lived branch until the first release. Work on short-lived `feat/`, `fix/` or `chore/` branches.
 - Every source file starts with a one-line comment saying what it is for. Comments explain why, not what.

@@ -5,7 +5,7 @@ Read by the PR review and by any human or agent reviewer. One page on purpose.
 ## Judge against the PR description
 The reviewer sees only the PR description, the diff, this file and AGENTS.md: no issue, no chat, no history. The description has to carry the case on its own (template: `.github/pull_request_template.md`).
 - The diff should do what the description says, and nothing it doesn't explain.
-- A description that is missing, empty, has no `Spec: #<n>` line, or doesn't match the diff is a Blocker.
+- A description that is missing, empty, has neither a `Spec: #<n>` line nor a `No spec: maintenance — <reason>` line, or doesn't match the diff is a Blocker. Dependabot PRs are exempt.
 - Where a rule needs proof the diff can't show (a CI run, a test that failed before the fix), the proof is a sentence in "How it was tested". No sentence, no proof.
 
 ## Severity

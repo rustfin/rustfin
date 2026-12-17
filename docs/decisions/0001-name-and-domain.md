@@ -17,6 +17,6 @@ All checks were made on 2026-12-16.
 - **Nearest live marks.** TRUSTFIN and TRUSTFINN in France, owned by a software company, in classes including 9, 38 and 42. JustFin in Germany. These are different words.
 - **UK.** The UK IPO search was blocked by a bot check. WIPO's database includes UK records and showed nothing.
 - **Domains.** `rustfin.com` belongs to an unrelated rust-removal product, which has no registered mark. `rustfin.org` was registered for this project.
-- **Other projects using the name.** Two unrelated hobby repos on GitHub use it: a Jellyfin server and a Jellyfin desktop client, both with no stars. The tagline, "A Jellyfin alternative, written in Rust", sets Rustfin apart from them.
+- **Other projects using the name.** Two unrelated hobby repos on GitHub use it: a Jellyfin server and a Jellyfin desktop client, both with no stars. The README's description line, "A Jellyfin alternative, written in Rust", sets Rustfin apart from them.
 
 This was a name search, not legal advice.
