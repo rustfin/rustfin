@@ -35,7 +35,7 @@ Library browse, 100 movies per page:
 
 Each cell is run 1 / run 2. Every request succeeded (status 200). Requests a second stopped growing between 10 and 50 clients: the server was full at about 200 to 260 requests a second, so more clients only waited longer.
 
-The two runs differ by up to about 50% (the second scan took 4.1 s in one run and 6.1 s in the other), so treat these as rough. Other programs were using the same computer.
+The two runs differ by up to about 80% (with one client, 95% of requests were answered within 24 ms in one run and 43 ms in the other), so treat these as rough. Other programs were using the same computer.
 
 ## Starting points for Rustfin's targets
 

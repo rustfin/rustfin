@@ -22,7 +22,7 @@ It works on a computer and at mid-range phone speed. iPhone, Mac and TV are stil
 - **MKV with AV1 and Opus** played as is in all three engines.
 - **HEVC 10-bit HDR with AC-3** played in Firefox and WebKit, by rewriting the file in the page. Headless Chromium has no HEVC decoder on this kind of machine (no graphics card access), so the device test sent it to the server, which is the right answer.
 - **HDR on a normal screen** came out washed out (gray, low contrast) everywhere the browser drew it. Only libmedia's own renderer converted it properly. This needs the device session: phones and Macs convert HDR themselves, and headless Linux browsers don't.
-- **The device test matched reality** for every clip in the final run: each route it picked really played, with sound. Getting there took three fixes to the test itself, described below. Each fix is a lesson for the real version.
+- **The device test matched reality** for every clip in the final run: each route it picked in the browser really played, with sound (11 of 11; the twelfth pick was the server, for HEVC in Chromium). Getting there took three fixes to the test itself, described below. Each fix is a lesson for the real version.
 - **At mid-range phone speed** (Chrome slowed 4.17 times, Slow 4G, phone screen), every route the device test picked played the whole clip with sound and no dropped frames. The DTS file took 3.8 s to its first frame, 3.2 s of it downloading the DTS decoder. The device test took 35 s, which is too slow for a first visit; a plan to cut it to about 1.3 s per file is [below](#making-the-device-test-fast-enough).
 
 Recommendation: build on **Mediabunny** (MPL-2.0). Play the file as is when the browser can; otherwise rewrite MKV into MP4 in the page and let the browser's own decoder play it, turning DTS and AC-3 into AAC or Opus on the way; as a last step, decode in the page. When nothing passes, the server converts. Keep libmedia in mind for one job only: showing HDR properly on a normal screen.
@@ -87,7 +87,7 @@ Headless Playwright on a Linux computer: Chromium 160 (Chrome for Testing, with 
 | MKV AV1 + Opus | all four | native, remux | all four |
 | MP4 H.264 + AAC | all four | native, remux | all four |
 
-Firefox's webcodecs and libmedia routes failed only because this computer has no sound device, and Firefox's WebAudio never starts without one. Those two Firefox rows say nothing about real use.
+Firefox's webcodecs route failed on the HEVC clip because Firefox has no HEVC decoder here. On the other clips, Firefox's webcodecs and libmedia routes failed because this computer has no sound device, and Firefox's WebAudio never starts without one; those failures say nothing about real use.
 
 ### Cost of each route
 
@@ -131,7 +131,7 @@ Phones and Macs may convert HDR for normal screens inside the system player, in 
 
 ### The device test against reality
 
-In the final run, every route the device test picked played the clip with sound, in all three engines (12 of 12). The browser's own answers were wrong 0 times in Chromium, 3 in Firefox and 5 in WebKit. WebKit said "probably" for AAC, AC-3 and E-AC-3 in MP4 and then stalled, and said "no" for DTS and for Opus in MKV and then played them. Firefox's three were the missing sound device.
+In the final run, every route the device test picked in the browser played the clip with sound, in all three engines (11 of 11). The twelfth pick was the server, for the HEVC clip in Chromium, which has no HEVC decoder here; only libmedia, which the recommended stack leaves out, played it there. The browser's own answers were wrong 0 times in Chromium, 3 in Firefox and 5 in WebKit. WebKit said "probably" for AAC, AC-3 and E-AC-3 in MP4 and then stalled, and said "no" for DTS and for Opus in MKV and then played them. Firefox's three were the missing sound device.
 
 Three fixes to the device test were needed before it matched. Each one applies to the real version:
 
@@ -213,7 +213,7 @@ The decoders load after the player, so a DTS file waits about 4.7 s for code on 
 | Whole browser capped | 41 s | 17 (longest 139 ms) |
 | Mid-tier CPU, Slow 4G for everything, probe clips included | **143 s** | 1 (77 ms) |
 
-It picked the same route for every clip in all five setups, and each pick played. It barely touches the main thread, so the page stays usable while it runs. The time goes into playing: each working probe plays 0.6 s of video and costs 0.6 to 1.0 s; a probe that fails because a codec is missing costs 2 to 13 ms.
+It picked the same route for every clip in all five setups, and each pick played, apart from the HEVC clip, which went to the server every time. It barely touches the main thread, so the page stays usable while it runs. The time goes into playing: each working probe plays 0.6 s of video and costs 0.6 to 1.0 s; a probe that fails because a codec is missing costs 2 to 13 ms.
 
 On Slow 4G for everything it took 143 s, because the 16 probe clips are 4.1 MB and each request waits 562 ms first. The slow download also made three probes fail that work (decoding AAC, AC-3 and E-AC-3 in the page, from MP4): the media arrived too late, and the test counted that as "can't play". It changed no pick here, since a cheaper route had already passed, but on a browser where decoding in the page is the only route it would send playable files to the server.
 
@@ -231,7 +231,7 @@ Proposal for the real version, cheapest first:
 
 **Pass.** The new rule asks for a computer and Chrome at mid-range phone CPU speed.
 
-- On the computer, MKV with DTS, MKV with AC-3 and MKV with AV1 played with sound in all three engines, and the device test's pick played every time (12 of 12).
+- On the computer, MKV with DTS and MKV with AV1 played with sound in all three engines, and MKV with HEVC and AC-3 in Firefox and WebKit. Chromium has no HEVC decoder here, so the device test sent that file to the server. Every pick in the browser played (11 of 11).
 - At mid-range phone speed, the device test picked the same routes, and each one played the full clip with sound and no dropped frames. The route that carries DTS and AC-3 (remux) also kept up with the whole browser capped below one phone core.
 - HEVC HDR goes to the server in a browser with no HEVC decoder, and the device test said so every time. That is step 4 of the recommendation, not a failure of the trial: a browser can't play HEVC without a decoder, and WASM HEVC never started with the whole browser capped.
 
@@ -253,7 +253,7 @@ Why Mediabunny over libmedia: it is busier and more widely used (7,658 against 4
 
 ### Packages and their licenses
 
-Every package the test bench installs, read from each package's own `package.json`. The web app is AGPL-3.0-only, and the licensing map in `AGENTS.md` lets it (and this trial) use all of these.
+Every package the test bench installs on this computer (Linux, x86-64), read from each package's own `package.json`. The web app is AGPL-3.0-only, and the licensing map in `AGENTS.md` lets it (and this trial) use all of these.
 
 | Package | Version | License | Used for |
 |---|---|---|---|
@@ -264,7 +264,7 @@ Every package the test bench installs, read from each package's own `package.jso
 | ass-compiler, assjs, commander (pulled in by libmedia) | 0.1.16, 0.1.11, 13.1.0 | MIT | libmedia route |
 | libmedia's WASM decoders (`fetch-libmedia-wasm.sh`, same 1.4.0 release) | 1.4.0 | LGPL-3.0-or-later; the FFmpeg code inside is LGPL-2.1-or-later | libmedia route |
 | playwright, playwright-core | 1.66.0 | Apache-2.0 | Test runner only, never in a page |
-| typescript | 7.0.2 | Apache-2.0 | Type check only |
+| typescript, and its build for the computer it runs on (@typescript/typescript-linux-x64 here; bun.lock lists one per system) | 7.0.2 | Apache-2.0 | Type check only |
 | @types/bun, bun-types, @types/node, undici-types, @types/dom-webcodecs, @types/dom-mediacapture-transform | various | MIT | Type check only |
 
 `throttle.ts` also copies Lighthouse's benchmark function (Apache-2.0), with its notice kept in the comment.
