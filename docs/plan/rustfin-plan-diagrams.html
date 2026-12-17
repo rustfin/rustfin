@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rustfin plan diagrams</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #eb6c36;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); padding: 3rem 2rem; }
+    .frame { max-width: 1200px; margin: 0 auto; }
+    .eyebrow { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: var(--color-muted); margin-bottom: 0.5rem; }
+    h1 { font-family: var(--font-serif); font-size: clamp(1.75rem, 2.8vw + 0.75rem, 2.5rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; margin-bottom: 0.75rem; }
+    h2 { font-family: var(--font-serif); font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; margin-bottom: 0.5rem; }
+    .lede { color: var(--color-muted); max-width: 60ch; line-height: 1.5; margin-bottom: 1.5rem; }
+    section { margin-top: 3rem; }
+    .scroll { overflow-x: auto; }
+    svg { width: 100%; min-width: 900px; display: block; }
+    footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid rgba(45,49,66,0.12); font-family: var(--font-mono); font-size: 0.7rem; color: var(--color-muted); }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Rustfin · Build plan</p>
+    <h1>Rustfin: what it's made of, and the order we build it</h1>
+    <p class="lede">An open-source media server written in Rust, as an alternative to Jellyfin. Browser and phone first, open for anyone to build on, with a simple way to move over from Jellyfin.</p>
+
+    <section>
+      <p class="eyebrow">Architecture</p>
+      <h2>What Rustfin is made of</h2>
+      <p class="lede">Every app, ours included, talks to the server through one documented app connection using the same toolkit. The connection checks who is signed in and what they may do, and the move-over tool goes through those same checks.</p>
+      <div class="scroll">
+      <svg viewBox="0 0 1000 548" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="rustfin-arch-title rustfin-arch-desc">
+        <title id="rustfin-arch-title">What Rustfin is made of</title>
+        <desc id="rustfin-arch-desc">Architecture of Rustfin: the web and phone app and apps others build use the same toolkit to reach one app connection that checks sign-in and permissions; it drives the library, playback and plugin parts, which all store data in one database; the library and playback use outside tools and services (FFmpeg, TMDb, fanart.tv, OpenSubtitles); and the move-over tool reads a Jellyfin backup and imports it through the app connection's checks.</desc>
+        <defs>
+          <marker id="arch-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="arch-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
+          <marker id="arch-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Zones -->
+        <rect x="24" y="64" width="192" height="288" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="32" y="68" width="40" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="52" y="77" fill="rgba(45,49,66,0.40)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">APPS</text>
+
+        <rect x="24" y="368" width="192" height="112" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="32" y="372" width="96" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="80" y="381" fill="rgba(45,49,66,0.40)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">FROM JELLYFIN</text>
+
+        <rect x="272" y="64" width="496" height="416" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="280" y="68" width="100" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="330" y="77" fill="rgba(45,49,66,0.40)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">RUSTFIN SERVER</text>
+
+        <rect x="784" y="64" width="192" height="184" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="792" y="68" width="100" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="842" y="77" fill="rgba(45,49,66,0.40)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">OUTSIDE RUSTFIN</text>
+
+        <!-- Arrows (drawn before nodes) -->
+        <path d="M200,152 H240 Q248,152 248,160 V204 Q248,212 256,212 H296" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arch-arrow-link)"/>
+        <path d="M200,312 H256 Q264,312 264,304 V240 Q264,232 272,232 H296" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arch-arrow-link)"/>
+        <path d="M200,432 H272 Q280,432 280,424 V260 Q280,252 288,252 H296" fill="none" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#arch-arrow-accent)"/>
+        <path d="M456,220 H488 Q496,220 496,212 V136 Q496,128 504,128 H536" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <line x1="456" y1="232" x2="536" y2="232" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <path d="M456,244 H500 Q508,244 508,252 V328 Q508,336 516,336 H536" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <line x1="376" y1="264" x2="376" y2="416" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <line x1="626" y1="368" x2="626" y2="416" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <path d="M716,232 H724 Q732,232 732,240 V416" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <path d="M716,128 H736 Q744,128 744,136 V416" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <line x1="716" y1="112" x2="800" y2="112" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arch-arrow)"/>
+        <path d="M716,208 H736 a8,8 0 0,1 16,0 H800" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arch-arrow)"/>
+
+        <!-- Arrow labels -->
+        <rect data-label-mask="" x="218" y="412" width="40" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="238" y="421" fill="#eb6c36" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">IMPORT</text>
+        <rect data-label-mask="" x="728" y="92" width="64" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="760" y="101" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">MOVIE INFO</text>
+        <rect data-label-mask="" x="760" y="188" width="36" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="778" y="197" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">VIDEO</text>
+
+        <!-- Nodes -->
+        <rect x="40" y="120" width="160" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="40" y="120" width="160" height="64" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+        <rect x="48" y="126" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.40)" stroke-width="0.8"/>
+        <text x="62" y="135" fill="rgba(79,93,117,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">APP</text>
+        <text x="120" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Web + phone app</text>
+        <text x="120" y="172" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">built on the toolkit</text>
+
+        <rect x="40" y="280" width="160" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="40" y="280" width="160" height="64" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+        <rect x="48" y="286" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.40)" stroke-width="0.8"/>
+        <text x="62" y="295" fill="rgba(79,93,117,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">APP</text>
+        <text x="120" y="318" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Apps others build</text>
+        <text x="120" y="332" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">same toolkit · TV · car</text>
+
+        <rect x="40" y="400" width="160" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="40" y="400" width="160" height="64" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+        <rect x="48" y="406" width="28" height="12" rx="2" fill="transparent" stroke="rgba(235,108,54,0.40)" stroke-width="0.8"/>
+        <text x="62" y="415" fill="rgba(235,108,54,0.9)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TOOL</text>
+        <text x="120" y="438" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Move-over tool</text>
+        <text x="120" y="452" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">reads a Jellyfin backup</text>
+
+        <rect x="296" y="200" width="160" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="296" y="200" width="160" height="64" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+        <rect x="304" y="206" width="28" height="12" rx="2" fill="transparent" stroke="rgba(235,108,54,0.40)" stroke-width="0.8"/>
+        <text x="318" y="215" fill="rgba(235,108,54,0.9)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">API</text>
+        <text x="376" y="238" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">App connection</text>
+        <text x="376" y="252" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">sign-in · permissions</text>
+
+        <rect x="536" y="96" width="180" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="536" y="96" width="180" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="544" y="102" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="558" y="111" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text x="626" y="134" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Library + movie info</text>
+        <text x="626" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">files · lists · artwork</text>
+
+        <rect x="536" y="200" width="180" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="536" y="200" width="180" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="544" y="206" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="558" y="215" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text x="626" y="238" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Playback</text>
+        <text x="626" y="252" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">GPU or CPU · subtitles</text>
+
+        <rect x="536" y="304" width="180" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="536" y="304" width="180" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="544" y="310" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="558" y="319" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text x="626" y="342" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Plugins</text>
+        <text x="626" y="356" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">sealed · permissions</text>
+
+        <rect x="296" y="416" width="456" height="48" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="296" y="416" width="456" height="48" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="304" y="422" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.40)" stroke-width="0.8"/>
+        <text x="318" y="431" fill="rgba(79,93,117,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">DATA</text>
+        <text x="524" y="440" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Database</text>
+        <text x="524" y="456" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">SQLite · backed up with settings and artwork</text>
+
+        <rect x="800" y="96" width="160" height="128" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="800" y="96" width="160" height="128" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <rect x="808" y="102" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.30)" stroke-width="0.8"/>
+        <text x="822" y="111" fill="rgba(45,49,66,0.6)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+        <text x="880" y="152" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Outside tools</text>
+        <text x="880" y="168" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">FFmpeg</text>
+        <text x="880" y="182" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">TMDb · fanart.tv</text>
+        <text x="880" y="196" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">OpenSubtitles</text>
+
+        <!-- Legend -->
+        <line x1="24" y1="500" x2="976" y2="500" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="24" y="520" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">LEGEND</text>
+        <rect x="96" y="512" width="20" height="12" rx="3" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+        <text x="124" y="522" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Where Rustfin stands out</text>
+        <rect x="248" y="512" width="20" height="12" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="276" y="522" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Server part</text>
+        <rect x="348" y="512" width="20" height="12" rx="3" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <text x="376" y="522" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Stored data</text>
+        <rect x="448" y="512" width="20" height="12" rx="3" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="476" y="522" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Outside Rustfin</text>
+        <line x1="576" y1="518" x2="604" y2="518" stroke="#2e5aa8" stroke-width="1.2"/>
+        <text x="612" y="522" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">App talks to server</text>
+        <line x1="728" y1="518" x2="756" y2="518" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="764" y="522" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Uses outside tool</text>
+        <line x1="868" y1="518" x2="896" y2="518" stroke="#eb6c36" stroke-width="1.2"/>
+        <text x="904" y="522" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Moving over</text>
+      </svg>
+      </div>
+    </section>
+
+    <section>
+      <p class="eyebrow">Build order</p>
+      <h2>What has to be built before what</h2>
+      <p class="lede">A stage starts when every arrow into it is done; stages that don't point at each other are built side by side. The web app and plugin boxes each start in parts, as their labelled arrows show. After the public beta: the post-beta list, then 1.0.</p>
+      <div class="scroll">
+      <svg viewBox="0 0 1000 480" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="rustfin-order-title rustfin-order-desc">
+        <title id="rustfin-order-title">Rustfin build order</title>
+        <desc id="rustfin-order-desc">Dependency chart of Rustfin's build stages: groundwork leads to foundations; foundations lead to the library and to the web app's shell; the library leads to playback, the web app's screens and the plugin server core; playback leads to the web app's player and the move-over tool; the web app's shell also leads to the move-over tool, whose screen lives in the dashboard; the web app leads to the plugin admin screen and themes; plugins and the move-over tool lead to beta hardening, then the public beta.</desc>
+        <defs>
+          <marker id="order-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="order-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Arrows (drawn before nodes) -->
+        <line x1="144" y1="240" x2="184" y2="240" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <line x1="312" y1="240" x2="352" y2="240" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <path d="M400,208 V64 Q400,56 408,56 H744 Q752,56 752,64 V88" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <path d="M248,208 V112 Q248,104 256,104 H392 a8,8 0 0,1 16,0 H520" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <path d="M432,208 V128 Q432,120 440,120 H520" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <path d="M432,272 V352 Q432,360 440,360 H520" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <line x1="584" y1="328" x2="584" y2="152" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <line x1="648" y1="120" x2="688" y2="120" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <path d="M648,360 H660 Q668,360 668,352 V248 Q668,240 676,240 H688" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <path d="M816,120 H828 Q836,120 836,128 V224 Q836,232 844,232 H856" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <line x1="816" y1="248" x2="856" y2="248" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <path d="M632,152 V216 Q632,224 640,224 H688" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#order-arrow)"/>
+        <line x1="920" y1="272" x2="920" y2="328" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#order-arrow-accent)"/>
+
+        <!-- Arrow labels -->
+        <rect data-label-mask="" x="540" y="36" width="72" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="576" y="45" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SERVER CORE</text>
+        <rect data-label-mask="" x="296" y="84" width="40" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="316" y="93" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SHELL</text>
+        <rect data-label-mask="" x="440" y="160" width="52" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="444" y="169" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.06em">SCREENS</text>
+        <rect data-label-mask="" x="592" y="234" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="596" y="243" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.06em">PLAYER</text>
+        <rect data-label-mask="" x="612" y="176" width="40" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="632" y="185" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SHELL</text>
+        <rect data-label-mask="" x="650" y="100" width="36" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="668" y="109" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ADMIN</text>
+
+        <!-- Nodes: w=128, h=64 -->
+        <rect x="16" y="208" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="16" y="208" width="128" height="64" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+        <rect x="24" y="214" width="28" height="12" rx="2" fill="transparent" stroke="rgba(235,108,54,0.40)" stroke-width="0.8"/>
+        <text x="38" y="223" fill="rgba(235,108,54,0.9)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S0</text>
+        <text x="80" y="246" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Groundwork</text>
+        <text x="80" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">prove risky parts</text>
+
+        <rect x="184" y="208" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="184" y="208" width="128" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="192" y="214" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="206" y="223" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S1</text>
+        <text x="248" y="246" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Foundations</text>
+        <text x="248" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">API · toolkit · HTTPS</text>
+
+        <rect x="352" y="208" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="352" y="208" width="128" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="360" y="214" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="374" y="223" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S2</text>
+        <text x="416" y="246" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Library</text>
+        <text x="416" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">scan · info · lists</text>
+
+        <rect x="520" y="88" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="520" y="88" width="128" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="528" y="94" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="542" y="103" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S4</text>
+        <text x="584" y="126" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Web + phone app</text>
+        <text x="584" y="140" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">shell, screens, player</text>
+
+        <rect x="520" y="328" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="520" y="328" width="128" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="528" y="334" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="542" y="343" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S3</text>
+        <text x="584" y="366" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Playback</text>
+        <text x="584" y="380" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">convert · subs · skip</text>
+
+        <rect x="688" y="88" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="688" y="88" width="128" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="696" y="94" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="710" y="103" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S6</text>
+        <text x="752" y="126" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Plugins + themes</text>
+        <text x="752" y="140" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">core, then admin</text>
+
+        <rect x="688" y="208" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="688" y="208" width="128" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="696" y="214" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="710" y="223" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S5</text>
+        <text x="752" y="246" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Move-over tool</text>
+        <text x="752" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">scan · match · import</text>
+
+        <rect x="856" y="208" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="856" y="208" width="128" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="864" y="214" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="878" y="223" fill="rgba(45,49,66,0.8)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S7</text>
+        <text x="920" y="246" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Beta hardening</text>
+        <text x="920" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">security · upgrades</text>
+
+        <rect x="856" y="328" width="128" height="64" rx="6" fill="#f5f5f5"/>
+        <rect data-node="" x="856" y="328" width="128" height="64" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+        <rect x="864" y="334" width="28" height="12" rx="2" fill="transparent" stroke="rgba(235,108,54,0.40)" stroke-width="0.8"/>
+        <text x="878" y="343" fill="rgba(235,108,54,0.9)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S8</text>
+        <text x="920" y="366" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Public beta</text>
+        <text x="920" y="380" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">outside testers</text>
+
+        <!-- Legend -->
+        <line x1="16" y1="424" x2="984" y2="424" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="16" y="444" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">LEGEND</text>
+        <rect x="88" y="436" width="20" height="12" rx="3" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+        <text x="116" y="446" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Start and goal</text>
+        <rect x="216" y="436" width="20" height="12" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="244" y="446" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Build stage</text>
+        <line x1="332" y1="442" x2="360" y2="442" stroke="#4f5d75" stroke-width="1.2"/>
+        <text x="368" y="446" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Needs this done first (label: the part it unlocks)</text>
+      </svg>
+      </div>
+    </section>
+
+    <footer>Rustfin build plan · 2026-12-16 · reviewed by Astra 6.3, Gemini 4 Neon and Fable · stages ordered by dependency, not dates</footer>
+  </div>
+</body>
+</html>
