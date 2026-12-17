@@ -1,0 +1,743 @@
+<!doctype html>
+<!-- Look A "Projector": a dark poster wall lit by a projector beam that follows the cursor. Mockup only. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<title>Rustfin, look A: Projector</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;900&family=Spline+Sans:wght@400;600&family=Spline+Sans+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0C0B0A; --bg2: #15130F; --ink: #F1EADF; --dim: #A59C8E; --tung: #FFC977; --tung-ink: #1A1206; --line: #2A2620;
+  --display: "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
+  --body: "Spline Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "Spline Sans Mono", ui-monospace, Menlo, monospace;
+  --pf0: var(--display); --pf1: Georgia, "Times New Roman", serif; --pf2: var(--mono);
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--ink); font-family: var(--body); -webkit-text-size-adjust: 100%; }
+body { margin: 0; line-height: 1.55; }
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--tung); outline-offset: 3px; border-radius: 4px; }
+h1, h2, h3, h4, h5 { text-wrap: balance; }
+.skip { position: absolute; left: 12px; top: -80px; z-index: 50; background: var(--tung); color: var(--tung-ink); padding: 12px 18px; border-radius: 6px; font-weight: 600; }
+.skip:focus { top: 12px; }
+.mock-bar { font: 500 12px/1 var(--mono); color: var(--dim); background: #000; padding: 10px 16px; display: flex; gap: 16px; justify-content: space-between; }
+.mock-bar a { color: var(--ink); }
+
+/* ---------- Hero: the poster wall ---------- */
+.hero { position: relative; min-height: 100svh; overflow: hidden; isolation: isolate; display: grid; grid-template-rows: auto 1fr; }
+.nav { position: relative; z-index: 5; display: flex; align-items: center; justify-content: space-between; padding: 18px clamp(16px, 4vw, 48px); background: linear-gradient(#0C0B0Aee, #0C0B0A00); }
+.brand { font: 900 26px/1 var(--display); letter-spacing: .04em; text-transform: uppercase; text-decoration: none; }
+.nav ul { display: flex; gap: clamp(12px, 3vw, 32px); list-style: none; margin: 0; padding: 0; font-size: 15px; }
+.nav ul a { text-decoration: none; padding: 12px 2px; display: inline-block; }
+.nav ul a:hover { color: var(--tung); }
+.nav .hide-s { display: none; }
+@media (min-width: 640px) { .nav .hide-s { display: inline; } }
+
+.wall { position: absolute; inset: -60px -40px; display: flex; gap: var(--gap); justify-content: center; z-index: 0; --pw: 104px; --gap: 12px; }
+@media (min-width: 800px) { .wall { --pw: 150px; --gap: 18px; } }
+.wall .col { display: flex; flex-direction: column; gap: var(--gap); flex: 0 0 var(--pw); }
+.wall .col:nth-child(odd) { transform: translateY(calc(var(--pw) * -.75)); }
+.wall .p { flex: none; aspect-ratio: 2/3; border-radius: 3px; overflow: hidden; }
+.wall svg { display: block; width: 100%; height: 100%; }
+/* Real posters: always cropped to their box, never stretched; wide cards show the top of the poster. */
+.wall img, .player .art img, .ph-poster img, .ph-art img, .tv-tile img, .tv-backdrop img { display: block; width: 100%; height: 100%; object-fit: cover; }
+img.wide { object-position: 50% 22%; }
+.wall-dark { filter: grayscale(.8) brightness(.13) contrast(1.15); }
+@media (max-width: 799px) { .wall-dark { filter: grayscale(.7) brightness(.24) contrast(1.1); } }
+.wall-lit { filter: sepia(.35) saturate(1.35) brightness(1.22) contrast(1.06); }
+/* The lit wall is painted once. A round window (.spot) slides over it while the wall inside slides
+   the opposite way, so moving the beam only changes two transforms and nothing is repainted. */
+.spot { position: absolute; left: 0; top: 0; width: calc(var(--r, 240px) * 2); height: calc(var(--r, 240px) * 2); z-index: 0; overflow: hidden; border-radius: 50%; pointer-events: none; will-change: transform;
+  -webkit-mask-image: radial-gradient(closest-side, #000 0, rgba(0,0,0,.95) 42%, rgba(0,0,0,.5) 72%, transparent 100%);
+          mask-image: radial-gradient(closest-side, #000 0, rgba(0,0,0,.95) 42%, rgba(0,0,0,.5) 72%, transparent 100%); }
+.spot-in { position: absolute; left: 0; top: 0; width: var(--hw, 100vw); height: var(--hh, 100vh); will-change: transform; }
+.beam { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+.grain { position: absolute; inset: -50%; z-index: 2; pointer-events: none; opacity: .08; }
+.hero.live .grain { animation: grain 1s steps(6) infinite; }
+@keyframes grain { 0% { transform: translate(0,0) } 20% { transform: translate(-7%,4%) } 40% { transform: translate(5%,-6%) } 60% { transform: translate(-3%,8%) } 80% { transform: translate(8%,2%) } 100% { transform: translate(0,0) } }
+
+.card { position: relative; z-index: 4; align-self: center; justify-self: center; text-align: center; padding: clamp(40px, 7vw, 80px) clamp(18px, 6vw, 90px);
+  background: radial-gradient(ellipse 58% 52% at 50% 50%, #0C0B0AD0 0, #0C0B0AB4 50%, #0C0B0A00 100%); max-width: 1000px; }
+.card .lede, .card .credits { text-shadow: 0 1px 14px #0C0B0A, 0 0 3px #0C0B0A; }
+/* Phones: the title card sits low so the top of the wall stays open for the beam. */
+@media (max-width: 799px) { .card { align-self: end; padding-bottom: 60px; background: linear-gradient(#0C0B0A00, #0C0B0AD8 22%, #0C0B0AF0); } }
+.presents { font: 500 13px/1 var(--mono); letter-spacing: .3em; text-transform: uppercase; color: var(--tung); margin: 0 0 22px; }
+h1 { font: 900 clamp(46px, 8vw, 124px)/.86 var(--display); text-transform: uppercase; letter-spacing: .01em; margin: 0; }
+h1 span { display: block; }
+@media (min-width: 700px) { h1 span { white-space: nowrap; } }
+.rule { width: min(380px, 70%); height: 0; border-top: 1px solid var(--tung); margin: 28px auto; position: relative; }
+.rule::before, .rule::after { content: ""; position: absolute; top: -4px; width: 7px; height: 7px; background: var(--tung); transform: rotate(45deg); }
+.rule::before { left: -3px; } .rule::after { right: -3px; }
+.lede { font-size: clamp(17px, 2vw, 20px); max-width: 34em; margin: 0 auto 30px; }
+.ctas { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+.btn { display: inline-flex; align-items: center; min-height: 48px; padding: 12px 26px; border-radius: 999px; font-weight: 600; text-decoration: none; font-size: 16px; touch-action: manipulation; }
+.btn-main { background: var(--tung); color: var(--tung-ink); }
+.btn-main:hover { background: #FFD796; }
+.btn-main:active { transform: translateY(1px); }
+.btn-quiet { color: var(--ink); box-shadow: inset 0 0 0 1px #5A5247; }
+.btn-quiet:hover { box-shadow: inset 0 0 0 1px var(--tung); }
+.credits span { white-space: nowrap; }
+.credits { margin: 34px 0 0; font: 500 12px/1.8 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+.hint { position: absolute; z-index: 4; left: 50%; bottom: 18px; transform: translateX(-50%); font: 500 12px/1 var(--mono); color: var(--dim); margin: 0; white-space: nowrap; }
+
+/* ---------- Section 2: now showing ---------- */
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 48px); }
+.showing { padding: clamp(72px, 10vw, 140px) 0; border-top: 1px solid var(--line); }
+h2 { font: 900 clamp(44px, 7vw, 88px)/.9 var(--display); text-transform: uppercase; margin: 0 0 20px; max-width: 12ch; }
+.sub { color: var(--dim); font-size: 18px; max-width: 36em; margin: 0 0 48px; }
+.showing-grid { display: grid; gap: 48px; }
+@media (min-width: 960px) { .showing-grid { grid-template-columns: 1.25fr 1fr; align-items: start; column-gap: 72px; } .feat { padding-top: 10px; } }
+.player { position: relative; aspect-ratio: 16/9; border-radius: 10px; overflow: hidden; background: #000; }
+.player .art { position: absolute; inset: 0; filter: brightness(.55) sepia(.2); }
+.player .art svg { width: 100%; height: 100%; display: block; }
+.notice { position: absolute; left: 4%; top: 6%; right: 4%; max-width: 30em; background: #0C0B0AE8; border-radius: 8px; padding: 14px 16px; font-size: 14px; line-height: 1.45; }
+.notice b { display: block; color: var(--tung); font-weight: 600; margin-bottom: 2px; }
+.controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 16px; background: linear-gradient(#0000, #000c); display: flex; align-items: center; gap: 12px; font: 500 12px/1 var(--mono); }
+.controls .ic { width: 22px; height: 22px; }
+.track { flex: 1; height: 4px; background: #ffffff40; border-radius: 2px; position: relative; }
+.track span { position: absolute; inset: 0 58% 0 0; background: var(--tung); border-radius: 2px; }
+.caption { color: var(--dim); font-size: 14px; margin: 12px 0 0; }
+.feat { list-style: none; margin: 0; padding: 0; display: grid; gap: 26px; }
+.feat h3 { font: 700 24px/1.1 var(--display); text-transform: uppercase; letter-spacing: .03em; margin: 0 0 4px; color: var(--tung); }
+.feat p { margin: 0; color: var(--ink); }
+@media (min-width: 640px) and (max-width: 959px) { .feat { grid-template-columns: 1fr 1fr; } }
+
+/* ---------- Section 3: the app ---------- */
+.app { padding: clamp(72px, 10vw, 140px) 0; background: var(--bg2); }
+.frames { display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px; align-items: start; }
+.frames > div { min-width: 0; }
+@media (min-width: 1000px) { .frames { grid-template-columns: 360px minmax(0, 1fr); gap: 56px; } }
+.frame-label { font: 500 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin: 0 0 14px; }
+.ic { width: 22px; height: 22px; flex: none; }
+.ic.fill { fill: currentColor; stroke: none; }
+
+.phone { width: min(360px, 100%); margin: 0 auto; border-radius: 44px; padding: 10px; background: #050504; box-shadow: 0 0 0 1px #2E2A24; }
+.ph-screen { position: relative; height: 740px; border-radius: 34px; overflow: hidden; background: #12100D; display: flex; flex-direction: column; }
+.ph-status { display: flex; justify-content: space-between; padding: 12px 24px 0; font: 600 12px/1 var(--body); color: var(--dim); }
+.ph-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 18px 6px; }
+.ph-brand { font: 900 24px/1 var(--display); text-transform: uppercase; letter-spacing: .04em; }
+.ph-avatar { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--tung); color: var(--tung-ink); font: 700 18px/1 var(--body); }
+.ph-body { flex: 1; overflow-y: auto; padding-bottom: 12px; }
+.ph-row { margin-top: 18px; }
+.ph-row h4 { font: 600 17px/1.2 var(--body); margin: 0 18px 10px; }
+.ph-by { margin: -6px 18px 10px; font-size: 13px; color: var(--dim); }
+.ph-scroll { display: flex; gap: 10px; overflow-x: auto; padding: 0 18px 6px; scroll-snap-type: x mandatory; scroll-padding: 18px; scrollbar-width: none; }
+.ph-poster, .ph-wide { flex: none; scroll-snap-align: start; text-decoration: none; border-radius: 6px; }
+.ph-poster { width: 108px; aspect-ratio: 2/3; overflow: hidden; }
+.ph-poster svg { width: 100%; height: 100%; display: block; }
+.ph-wide { width: 220px; display: block; }
+.ph-art { display: block; aspect-ratio: 16/9; border-radius: 6px; overflow: hidden; }
+.ph-art svg { width: 100%; height: 100%; display: block; }
+.ph-bar { display: block; height: 3px; background: #3A342B; border-radius: 2px; margin-top: 6px; }
+.ph-bar span { display: block; height: 100%; background: var(--tung); border-radius: 2px; }
+.ph-t { display: block; font-weight: 600; font-size: 15px; margin-top: 8px; }
+.ph-m { display: block; font-size: 13px; color: var(--dim); }
+.ph-tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); padding: 4px 6px 18px; background: #12100D; }
+.ph-tabs a { display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 52px; justify-content: center; text-decoration: none; font-size: 12px; color: var(--dim); }
+.ph-tabs a[aria-current] { color: var(--tung); }
+
+.tv { width: 100%; }
+.tv-screen { position: relative; aspect-ratio: 16/9; container-type: inline-size; overflow: hidden; background: #0E0C0A; border-radius: 6px; box-shadow: 0 0 0 10px #050504, 0 0 0 11px #2E2A24; margin: 11px; width: calc(100% - 22px);
+  --tile: 10.4cqw; --tgap: 1.6cqw; font-family: var(--body); }
+.tv-stand { width: 22%; height: 14px; margin: 14px auto 0; background: #050504; border-radius: 0 0 8px 8px; box-shadow: 0 0 0 1px #2E2A24; }
+.tv-backdrop { position: absolute; right: 0; top: 0; width: 64%; height: 64%; opacity: .6; -webkit-mask-image: linear-gradient(90deg, #0000, #000 45%), linear-gradient(#000 50%, #0000); -webkit-mask-composite: source-in; mask-image: linear-gradient(90deg, #0000, #000 45%), linear-gradient(#000 50%, #0000); mask-composite: intersect; }
+.tv-backdrop svg { width: 100%; height: 100%; display: block; }
+.tv-nav { position: relative; display: flex; align-items: center; gap: 4cqw; padding: 2.4cqw 4cqw 0; font-size: 1.7cqw; color: var(--dim); }
+.tv-brand { font: 900 2.4cqw/1 var(--display); text-transform: uppercase; color: var(--ink); letter-spacing: .04em; }
+.tv-links { display: flex; gap: 3cqw; }
+.tv-links b { color: var(--ink); font-weight: 600; border-bottom: .25cqw solid var(--tung); padding-bottom: .4cqw; }
+.tv-who { margin-left: auto; color: var(--ink); }
+.tv-view { position: absolute; inset: 6.6cqw 0 0 0; overflow: hidden; }
+.tv-stack { transition: transform .3s ease; }
+.tv-screen[data-r="2"] .tv-stack { transform: translateY(-19.5cqw); }
+.tv-hero { position: relative; padding: 1.6cqw 4cqw 0; height: 22cqw; }
+.tv-kind { margin: 0; font: 500 1.5cqw/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--tung); }
+.tv-title { margin: 1cqw 0 .6cqw; font: 900 5.4cqw/.95 var(--display); text-transform: uppercase; max-width: 60%; }
+.tv-meta { margin: 0 0 1.8cqw; font-size: 1.8cqw; color: var(--dim); white-space: pre; }
+.tv-btns { display: flex; gap: 1.4cqw; }
+.tv-btn { display: inline-flex; align-items: center; gap: .8cqw; font: 600 1.7cqw/1 var(--body); padding: 1cqw 2.2cqw; border-radius: 99px; border: 0; background: #2A2620; color: var(--ink); }
+.tv-btn .ic { width: 2cqw; height: 2cqw; }
+.tv-play { background: var(--ink); color: var(--bg); }
+.tv-row { position: relative; padding: 0 4cqw; margin-top: 2cqw; }
+.tv-row h5 { margin: 0 0 1.2cqw; font: 600 1.9cqw/1 var(--body); }
+.tv-track { display: flex; gap: var(--tgap); transition: transform .25s ease; padding: .8cqw; margin: -.8cqw; }
+.tv-tile { flex: none; width: var(--tile); aspect-ratio: 2/3; padding: 0; border: 0; border-radius: .6cqw; overflow: hidden; background: none; filter: brightness(.72); transition: transform .18s ease, filter .18s ease; cursor: pointer; }
+.tv-tile svg { width: 100%; height: 100%; display: block; }
+.tv-tile.is-focus, .tv-btn.is-focus { filter: none; outline: .4cqw solid var(--tung); outline-offset: .4cqw; }
+.tv-tile.is-focus { transform: scale(1.08); }
+.tv-screen :focus-visible { outline-offset: .4cqw; }
+.tv-strip { position: absolute; left: 4cqw; right: 4cqw; bottom: 1.3cqw; margin: 0; display: flex; gap: 1.6cqw; align-items: baseline; font: 500 1.6cqw/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); white-space: nowrap; overflow: hidden; opacity: 0; transition: opacity .2s; }
+.tv-strip b { color: var(--ink); font: 900 2.6cqw/1 var(--display); letter-spacing: .03em; }
+.tv-screen[data-r="2"] .tv-strip { opacity: 1; }
+.tv-hint { color: var(--dim); font-size: 14px; margin: 18px 0 0; }
+
+footer { padding: 40px 0 56px; color: var(--dim); font-size: 14px; border-top: 1px solid var(--line); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 32px; justify-content: space-between; }
+.poster-credits { flex-basis: 100%; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.poster-credits p { margin: 0 0 8px; max-width: 110ch; }
+.poster-credits b { color: var(--ink); font-weight: 600; }
+.poster-credits a { color: var(--dim); text-underline-offset: 2px; }
+.poster-credits a:hover { color: var(--tung); }
+
+@media (prefers-reduced-motion: reduce) {
+  .hero.live .grain { animation: none; }
+  .tv-track, .tv-tile, .tv-stack { transition: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<div class="mock-bar"><span>Mockup · Look A: Projector</span></div>
+
+<section class="hero" id="hero">
+  <div class="wall wall-dark" aria-hidden="true"></div>
+  <div class="spot" aria-hidden="true"><div class="spot-in"><div class="wall wall-lit"></div></div></div>
+  <canvas class="beam" aria-hidden="true"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="#">Rustfin</a>
+    <ul><li><a href="#s2">Why Rustfin</a></li><li><a href="#app">The app</a></li><li class="hide-s"><a href="#">Docs</a></li><li><a href="#">Download</a></li></ul>
+  </nav>
+  <div class="card" id="main" tabindex="-1">
+    <p class="presents">Rustfin presents</p>
+    <h1><span>Press play</span><span>on your own terms.</span></h1>
+    <div class="rule" aria-hidden="true"></div>
+    <p class="lede">A free media server for the films and shows you already own. It runs on your own computer and plays on every screen in the house.</p>
+    <div class="ctas"><a class="btn btn-main" href="#">Get Rustfin</a><a class="btn btn-quiet" href="#app">See it on a TV</a></div>
+    <p class="credits"><span>Written in Rust</span> · <span>Free and open source</span> · <span>One small program</span></p>
+  </div>
+  <p class="hint" id="hint">Move your pointer to aim the projector</p>
+</section>
+
+<section class="showing" id="s2">
+  <div class="wrap">
+    <div class="showing-grid">
+      <div>
+      <h2>Everything you own, playing tonight</h2>
+      <p class="sub">Rustfin keeps your collection on your own machine and gets out of the way when you press play.</p>
+      <figure style="margin:0">
+        <div class="player">
+          <div class="art" id="player-art"></div>
+          <div class="notice" role="status"><b>Changing the sound as it plays</b>This TV can’t play DTS sound, so Rustfin is turning it into a kind it can. The picture is untouched.</div>
+          <div class="controls"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg><span>0:03:20</span><span class="track"><span></span></span><span>0:08:00</span></div>
+        </div>
+        <figcaption class="caption">The player says in plain words when and why a video is being changed.</figcaption>
+      </figure>
+      </div>
+      <ul class="feat">
+        <li><h3>Plays the messy folder</h3><p>Badly named files still show up with the right title and poster.</p></li>
+        <li><h3>Who’s watching?</h3><p>Everyone in the house gets a profile with their own rows, progress and limits for kids.</p></li>
+        <li><h3>Away from home, safely</h3><p>Watch on the road without opening your whole network or going through someone else’s server.</p></li>
+        <li><h3>Plugins kept sealed</h3><p>Add-ons run shut off from the rest of your machine, so they only touch what you allow.</p></li>
+        <li><h3>Moving from Jellyfin</h3><p>A simple move-over tool brings your library and watch history across.</p></li>
+        <li><h3>One small program</h3><p>Written in Rust. One self-contained program that starts fast and stays light.</p></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="app" id="app">
+  <div class="wrap">
+    <h2>Same light, every screen</h2>
+    <p class="sub">The app stays calm: big buttons on the phone, a clear lit frame on the TV so you always know where you are.</p>
+    <div class="frames">
+      <div><p class="frame-label">Phone</p><div class="phone" id="phone"></div></div>
+      <div><p class="frame-label">TV</p><div class="tv" id="tv"></div><div class="tv-stand" aria-hidden="true"></div><p class="tv-hint">Click a poster on the TV, then use the arrow keys like a remote.</p></div>
+    </div>
+  </div>
+</section>
+
+<footer><div class="wrap"><span>Rustfin · Free and open source</span><span>Rustfin is not affiliated with the Jellyfin project.</span><div class="poster-credits"><p><b>Posters:</b> <a href="https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg">Big Buck Bunny poster, (c) copyright 2008, Blender Foundation | www.bigbuckbunny.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/" rel="license">CC BY 3.0</a>; <a href="https://commons.wikimedia.org/wiki/File:ElephantsDreamPoster.jpg">Elephants Dream poster by Bassam Kurdali, Andy Goralczyk and the Blender Foundation (Blender Studio)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://commons.wikimedia.org/wiki/File:Sintel_poster.jpg">Sintel poster, (c) Blender Foundation | durian.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/" rel="license">CC BY 3.0</a>; <a href="https://commons.wikimedia.org/wiki/File:Tos-poster.png">Tears of Steel poster, (CC) Blender Foundation | mango.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/" rel="license">CC BY 3.0</a>; <a href="https://commons.wikimedia.org/wiki/File:CosmosLaundromatPoster.jpg">Cosmos Laundromat poster by Andy Goralczyk and the Blender Foundation (Blender Studio)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://commons.wikimedia.org/wiki/File:Spring2019AlphaPosterBlender.jpg">Spring poster, (c) Blender Foundation (Blender Studio)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://commons.wikimedia.org/wiki/File:Charge-movie_poster.jpg">Charge poster, Blender Studio</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://commons.wikimedia.org/wiki/File:Coffee_Run-movie_poster.png">Coffee Run poster by Hjalti Hjalmarsson (Blender Studio)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://commons.wikimedia.org/wiki/File:Sprite_Fright-movie_poster.jpg">Sprite Fright poster, Blender Studio</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://commons.wikimedia.org/wiki/File:The_Daily_Dweebs-movie_poster.png">The Daily Dweebs poster by Hjalti Hjalmarsson (Blender Studio)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://commons.wikimedia.org/wiki/File:Sita_STB_Poster.jpg">Sita Sings the Blues poster by Nina Paley</a>, <a href="https://creativecommons.org/licenses/by-sa/3.0/" rel="license">CC BY-SA 3.0</a>; <a href="https://studio.blender.org/projects/caminandes-2/gallery/">Caminandes: Gran Dillama poster by Francesco Siddi, Blender Studio (studio.blender.org)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>; <a href="https://studio.blender.org/projects/overgrown/gallery/">Overgrown teaser poster by Andy Goralczyk (concept by Rik), Blender Studio (studio.blender.org)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>. Resized and cropped for this page.</p><p><b>Public domain:</b> <a href="https://commons.wikimedia.org/wiki/File:Boris_Bilinski_(1900-1948)_Plakat_für_den_Film_Metropolis_(1).jpg">Metropolis (1927)</a>, <a href="https://commons.wikimedia.org/wiki/File:My_Man_Godfrey_(1936_poster_-_Style_C).jpg">My Man Godfrey (1936)</a>, <a href="https://commons.wikimedia.org/wiki/File:1920_Erich_Ludwig_Stahl_und_Otto_Arpke_Plakat-Variante_zum_Horrorfilm_&quot;Das_Cabinet_des_Dr._Caligari&quot;,_DECLA.jpg">The Cabinet of Dr. Caligari (1920)</a>, <a href="https://commons.wikimedia.org/wiki/File:Sherlock_jr_poster.jpg">Sherlock Jr. (1924)</a>, <a href="https://commons.wikimedia.org/wiki/File:Nanook_of_the_north.jpg">Nanook of the North (1922)</a>, <a href="https://commons.wikimedia.org/wiki/File:The_General_(1926)_-_Movie_Poster_2.png">The General (1926)</a>, <a href="https://commons.wikimedia.org/wiki/File:Sunrise_(Fox,_1927)_Window_Card.jpg">Sunrise: A Song of Two Humans (1927)</a>, <a href="https://commons.wikimedia.org/wiki/File:The_Lost_World_(1925)_-_film_poster.jpg">The Lost World (1925)</a>, <a href="https://commons.wikimedia.org/wiki/File:Wings_(1927)_poster.jpg">Wings (1927)</a>, <a href="https://commons.wikimedia.org/wiki/File:Underworld_(1927)_one-sheet_poster.jpg">Underworld (1927)</a>, <a href="https://commons.wikimedia.org/wiki/File:The_Wind_(1928_film_poster_-_alt).jpg">The Wind (1928)</a>, <a href="https://commons.wikimedia.org/wiki/File:Intolerance_(film).jpg">Intolerance (1916)</a>, <a href="https://commons.wikimedia.org/wiki/File:The_Big_Parade_(1925)_poster.jpg">The Big Parade (1925)</a>, <a href="https://commons.wikimedia.org/wiki/File:The_Lodger_(1927_film_poster).jpg">The Lodger: A Story of the London Fog (1927)</a>, <a href="https://commons.wikimedia.org/wiki/File:Dr._Mabuse,_der_Spieler.jpg">Dr. Mabuse, the Gambler (1922)</a>, <a href="https://commons.wikimedia.org/wiki/File:Fairbanks_Thief_of_Bagdad_1924_Miner_Co_Poster.jpg">The Thief of Bagdad (1924)</a>, <a href="https://commons.wikimedia.org/wiki/File:Douglas_Fairbanks_Robin_Hood_1922_film_poster.jpg">Robin Hood (1922)</a>, <a href="https://commons.wikimedia.org/wiki/File:Ben-Hur-1925.jpg">Ben-Hur: A Tale of the Christ (1925)</a>, <a href="https://commons.wikimedia.org/wiki/File:TenCommandments-bigposter-1923.jpg">The Ten Commandments (1923)</a>, <a href="https://commons.wikimedia.org/wiki/File:Kingofkings_poster.gif">The King of Kings (1927)</a>, <a href="https://commons.wikimedia.org/wiki/File:Ironmaskposter.jpg">The Iron Mask (1929)</a>, <a href="https://commons.wikimedia.org/wiki/File:Black_Pirate_Poster_2.jpg">The Black Pirate (1926)</a>, <a href="https://commons.wikimedia.org/wiki/File:The_Sea_Hawk_-_1924_theatrical_poster.jpg">The Sea Hawk (1924)</a>, <a href="https://commons.wikimedia.org/wiki/File:The_Navigator_(1924)_Window_Card.jpg">The Navigator (1924)</a>, <a href="https://commons.wikimedia.org/wiki/File:Crowd_1928_film_poster.jpg">The Crowd (1928)</a>.</p></div></div></footer>
+
+<script>
+// posters.js: original poster art (inline SVG) for made-up titles, plus phone and TV home screens.
+// build.ts inlines this into each direction page, so the pages share no files at runtime.
+const TITLES = [
+  { t: "The Long Static", k: "Film", y: 2023, g: "Mystery", d: "1h 52m" },
+  { t: "Harbor Lights", k: "Film", y: 2021, g: "Drama", d: "1h 41m" },
+  { t: "Copper Season 2", k: "Series", y: 2024, g: "Drama", d: "8 episodes" },
+  { t: "Saltwater Radio", k: "Series", y: 2022, g: "Comedy", d: "10 episodes" },
+  { t: "The Ninth Lantern", k: "Film", y: 2019, g: "Adventure", d: "2h 06m" },
+  { t: "Kettle Island", k: "Film", y: 2020, g: "Family", d: "1h 33m" },
+  { t: "Low Tide Club", k: "Series", y: 2023, g: "Comedy", d: "6 episodes" },
+  { t: "The Quiet Engine", k: "Film", y: 2018, g: "Science fiction", d: "1h 58m" },
+  { t: "Moth Weather", k: "Film", y: 2022, g: "Thriller", d: "1h 47m" },
+  { t: "Glasswing Avenue", k: "Series", y: 2021, g: "Crime", d: "9 episodes" },
+  { t: "Second Sun", k: "Film", y: 2024, g: "Science fiction", d: "2h 11m" },
+  { t: "Dust Choir", k: "Film", y: 2017, g: "Western", d: "1h 55m" },
+  { t: "Velvet Interval", k: "Film", y: 2020, g: "Romance", d: "1h 39m" },
+  { t: "Ironwood Hours", k: "Series", y: 2019, g: "Drama", d: "12 episodes" },
+  { t: "Orchard Line", k: "Film", y: 2023, g: "Drama", d: "1h 44m" },
+  { t: "A Map of Small Fires", k: "Film", y: 2021, g: "Documentary", d: "1h 28m" },
+  { t: "Tin Cathedral", k: "Film", y: 2016, g: "Horror", d: "1h 36m" },
+  { t: "Blue Hour Motel", k: "Series", y: 2024, g: "Mystery", d: "7 episodes" },
+  { t: "Wren and Wire", k: "Film", y: 2022, g: "Animation", d: "1h 31m" },
+  { t: "Counting Gulls", k: "Film", y: 2018, g: "Comedy", d: "1h 29m" },
+  { t: "Haywire Summer", k: "Film", y: 2023, g: "Comedy", d: "1h 43m" },
+  { t: "The Lamplighter’s Ledger", k: "Series", y: 2020, g: "Period drama", d: "6 episodes" },
+];
+
+// [background, art 1, art 2, art 3, title ink]; ink is picked to read on the background.
+const PALETTES = [
+  ["#12263A", "#F4D35E", "#EE964B", "#F95738", "#FDF6E3"],
+  ["#0D3B2E", "#8FC0A9", "#C8D5B9", "#E8B04B", "#FAF3DD"],
+  ["#EDE4DE", "#C9ADA7", "#9A6C5E", "#4A4E69", "#22223B"],
+  ["#2B1D14", "#7F4F24", "#B08968", "#E6CCB2", "#F5EBE0"],
+  ["#C7313D", "#F1FAEE", "#A8DADC", "#1D3557", "#FFF8F0"],
+  ["#003049", "#D62828", "#F77F00", "#FCBF49", "#EAE2B7"],
+  ["#264653", "#2A9D8F", "#E9C46A", "#F4A261", "#F7F3E9"],
+  ["#F4E9DA", "#F6BD60", "#F28482", "#3F7D72", "#2D2A26"],
+  ["#0B132B", "#3A506B", "#5BC0BE", "#F2E8CF", "#E8F6F6"],
+  ["#3D0C02", "#8B1E3F", "#DB4C40", "#F0C987", "#FFF4E0"],
+  ["#E3DED2", "#1F1F1F", "#C1121F", "#669BBC", "#1F1F1F"],
+  ["#1A281F", "#636B61", "#D8C99B", "#D8973C", "#F3EEDC"],
+];
+
+let POSTER_UID = 0;
+
+function hashStr(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+function mulberry(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v) => Math.max(0, Math.min(255, Math.round(v * (1 - amt))));
+  return "#" + [f(n >> 16), f((n >> 8) & 255), f(n & 255)].map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/'/g, "&#39;"); }
+
+function wrapTitle(t, max) {
+  const words = t.split(" "), lines = [];
+  let cur = "";
+  for (const w of words) {
+    if ((cur + " " + w).trim().length > max && cur) { lines.push(cur); cur = w; }
+    else cur = (cur + " " + w).trim();
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+// One poster as an SVG string. 200 x 300 units; `slice` crops it for wide cards.
+function posterSVG(i, slice) {
+  const T = TITLES[i % TITLES.length];
+  const r = mulberry(hashStr(T.t));
+  const [bg, a, b, c, ink] = PALETTES[(i * 5 + 2) % PALETTES.length];
+  const kind = i % 12;
+  const id = "pg" + ++POSTER_UID;
+  let art = "";
+  let titleTop = true;
+
+  if (kind === 0) { // sun over rolling hills
+    const cx = 70 + r() * 60;
+    art += `<circle cx="${cx}" cy="150" r="${48 + r() * 14}" fill="${a}"/>`;
+    [b, c, shade(bg, 0.35)].forEach((col, k) => {
+      let d = `M0 ${300}L0 ${190 + k * 30}`;
+      for (let x = 0; x <= 200; x += 50) d += `Q${x + 25} ${170 + k * 30 + r() * 40} ${x + 50} ${190 + k * 30 + r() * 12}`;
+      art += `<path d="${d}L200 300Z" fill="${col}"/>`;
+    });
+  } else if (kind === 1) { // offset rings
+    const cx = 60 + r() * 80, cy = 200 + r() * 30;
+    for (let k = 6; k >= 0; k--) art += `<circle cx="${cx}" cy="${cy}" r="${10 + k * 15}" fill="none" stroke="${k % 2 ? a : b}" stroke-width="7"/>`;
+    art += `<circle cx="${cx + 30}" cy="${cy - 40}" r="9" fill="${c}"/>`;
+  } else if (kind === 2) { // halftone field
+    titleTop = false;
+    const fx = r() * 200, fy = r() * 160;
+    for (let y = 12; y < 210; y += 16) for (let x = 10; x < 200; x += 16) {
+      const d = Math.hypot(x - fx, y - fy);
+      const rad = Math.max(0.6, 7 - d / 26);
+      art += `<circle cx="${x + (y % 32 ? 8 : 0)}" cy="${y}" r="${rad.toFixed(1)}" fill="${d < 70 ? c : a}"/>`;
+    }
+  } else if (kind === 3) { // diagonal split
+    titleTop = false;
+    const y1 = 70 + r() * 70, y2 = 150 + r() * 50;
+    art += `<path d="M0 0H200V${y1}L0 ${y2}Z" fill="${a}"/><path d="M0 ${y2 - 8}L200 ${y1 - 8}" stroke="${b}" stroke-width="3"/>`;
+    art += `<circle cx="${40 + r() * 120}" cy="${y1 - 10}" r="24" fill="${c}"/>`;
+  } else if (kind === 4) { // giant initial
+    titleTop = false;
+    const L = T.t.replace(/^(The|A) /, "")[0];
+    art += `<text x="-6" y="232" font-size="300" font-weight="800" fill="${a}" style="font-family:var(--pf0)">${L}</text>`;
+    art += `<rect x="0" y="236" width="200" height="4" fill="${b}"/>`;
+  } else if (kind === 5) { // jagged ridges and moon
+    art += `<circle cx="${130 + r() * 40}" cy="${110 + r() * 20}" r="14" fill="${c}"/>`;
+    [shade(a, 0.1), b, shade(bg, 0.2), shade(bg, 0.5)].forEach((col, k) => {
+      let d = `M0 300L0 ${170 + k * 28}`;
+      for (let x = 20; x <= 200; x += 20) d += `L${x} ${150 + k * 28 + r() * 40}`;
+      art += `<path d="${d}L200 300Z" fill="${col}"/>`;
+    });
+  } else if (kind === 6) { // stacked waves
+    titleTop = false;
+    for (let k = 0; k < 13; k++) {
+      const y = 30 + k * 15, amp = 3 + k * 1.4, ph = r() * 6;
+      let d = `M-10 ${y}`;
+      for (let x = -10; x <= 210; x += 10) d += `L${x} ${(y + Math.sin(x / 22 + ph) * amp).toFixed(1)}`;
+      art += `<path d="${d}" fill="none" stroke="${k % 3 === 0 ? c : k % 2 ? a : b}" stroke-width="3.2"/>`;
+    }
+  } else if (kind === 7) { // rising arcs
+    [a, b, c, ink].forEach((col, k) => {
+      const rad = 120 - k * 26;
+      art += `<path d="M${100 - rad} 300A${rad} ${rad} 0 0 1 ${100 + rad} 300Z" fill="${col}"/>`;
+    });
+    art += `<rect x="0" y="292" width="200" height="8" fill="${bg}"/>`;
+  } else if (kind === 8) { // skyline of bars
+    let x = 0;
+    while (x < 200) {
+      const w = 14 + r() * 26, h = 70 + r() * 150, k = (r() * 3) | 0;
+      art += `<rect x="${x.toFixed(1)}" y="${(300 - h).toFixed(1)}" width="${(w - 3).toFixed(1)}" height="${h.toFixed(1)}" fill="${[a, b, shade(bg, 0.4)][k]}"/>`;
+      x += w;
+    }
+    art += `<circle cx="${40 + r() * 120}" cy="${115 + r() * 20}" r="11" fill="${c}"/>`;
+  } else if (kind === 9) { // block grid with quarter circles
+    titleTop = false;
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 3; x++) {
+      const px = 14 + x * 58, py = 34 + y * 44, col = [a, b, c][(x + y + ((r() * 2) | 0)) % 3], q = (r() * 4) | 0;
+      const cx = px + (q & 1 ? 54 : 0), cy = py + (q & 2 ? 40 : 0);
+      art += `<rect x="${px}" y="${py}" width="54" height="40" fill="${shade(bg, 0.25)}"/>`;
+      art += `<path d="M${cx} ${cy}L${cx + (q & 1 ? -40 : 40)} ${cy}A40 40 0 0 ${q === 0 || q === 3 ? 1 : 0} ${cx} ${cy + (q & 2 ? -40 : 40)}Z" fill="${col}"/>`;
+    }
+  } else if (kind === 10) { // square tunnel
+    titleTop = false;
+    const cx = 100, cy = 118, tw = (r() - 0.5) * 24;
+    for (let k = 0; k < 9; k++) {
+      const s = 86 - k * 9.5;
+      art += `<rect x="${cx - s}" y="${cy - s}" width="${s * 2}" height="${s * 2}" fill="${[a, b, c][k % 3]}" transform="rotate(${(k * tw / 4).toFixed(1)} ${cx} ${cy})"/>`;
+    }
+  } else { // sunburst from the bottom edge
+    const ox = 40 + r() * 120;
+    for (let k = 0; k < 18; k++) {
+      const a0 = Math.PI + (k / 18) * Math.PI, a1 = a0 + Math.PI / 36;
+      art += `<path d="M${ox} 300L${(ox + Math.cos(a0) * 400).toFixed(1)} ${(300 + Math.sin(a0) * 400).toFixed(1)}L${(ox + Math.cos(a1) * 400).toFixed(1)} ${(300 + Math.sin(a1) * 400).toFixed(1)}Z" fill="${k % 2 ? a : b}" opacity="${k % 2 ? 0.9 : 0.55}"/>`;
+    }
+    art += `<rect x="0" y="0" width="200" height="${86}" fill="${bg}"/><circle cx="${ox}" cy="300" r="34" fill="${c}"/>`;
+  }
+
+  // The giant-initial layout keeps its title under the rule, on the plain band, so the
+  // letter never sits behind the words (it did on "The Ninth Lantern").
+  const big = kind === 4;
+  const lines = wrapTitle(T.t, 11);
+  const longest = Math.max(...lines.map((l) => l.length));
+  const fs = Math.min(big ? 23 : 30, 300 / (longest * 0.95 + 1)).toFixed(1);
+  const lh = fs * 1.02;
+  const ff = ["var(--pf0)", "var(--pf1)", "var(--pf2)"][(i * 7) % 3];
+  const startY = big ? 291 - (lines.length - 1) * lh : titleTop ? 22 + +fs : 290 - (lines.length - 1) * lh - 8;
+  const txt = lines.map((l, k) =>
+    `<text x="14" y="${(startY + k * lh).toFixed(1)}" font-size="${fs}" font-weight="700" fill="${ink}" style="font-family:${ff};letter-spacing:.01em">${esc(l)}</text>`).join("");
+  const meta = `<text x="186" y="${big ? 256 : titleTop ? 290 : 20}" font-size="8.5" text-anchor="end" fill="${ink}" opacity=".85" style="font-family:var(--pf2);letter-spacing:.14em">${T.y}</text>`;
+
+  return `<svg viewBox="0 0 200 300" preserveAspectRatio="${slice ? "xMidYMid slice" : "xMidYMid meet"}" aria-hidden="true" focusable="false">` +
+    `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${bg}"/><stop offset="1" stop-color="${shade(bg, 0.28)}"/></linearGradient></defs>` +
+    `<rect width="200" height="300" fill="url(#${id})"/>${art}${txt}${meta}</svg>`;
+}
+
+// ---- App home screens (structure only; each page styles the .ph-* and .tv-* classes) ----
+const ICONS = {
+  home: '<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  library: '<rect x="4" y="4" width="6" height="16" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="13" y="14" width="7" height="6" rx="1"/>',
+  user: '<circle cx="12" cy="8.5" r="4"/><path d="M4.5 20c1.2-4 4-5.5 7.5-5.5s6.3 1.5 7.5 5.5"/>',
+  play: '<path d="M8 5.5v13l11-6.5z"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.1"/>',
+};
+function icon(n, cls) {
+  return `<svg class="${cls || "ic"}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+}
+
+const CONTINUE = [[1, "22 min left", 0.64], [2, "S2 E4 · 31 min left", 0.3], [7, "1h 04m left", 0.45], [17, "S1 E2 · 12 min left", 0.8]];
+// Rows are ordered so no two neighbouring posters share a layout and no title repeats across TV rows.
+const PICKS = [12, 4, 14, 10, 15, 19, 9, 8];
+const NEWF = [18, 5, 15, 11, 20, 8, 3, 21, 6, 13];
+const TV_ROW1 = [1, 2, 7, 17, 0, 11, 3, 21, 6];
+
+function buildPhone(el, profile) {
+  const cont = CONTINUE.map(([i, left, p]) =>
+    `<a class="ph-wide" href="#" aria-label="Resume ${esc(TITLES[i].t)}, ${left}"><span class="ph-art">${posterSVG(i, true)}</span>` +
+    `<span class="ph-bar"><span style="width:${p * 100}%"></span></span><span class="ph-t">${esc(TITLES[i].t)}</span><span class="ph-m">${left}</span></a>`).join("");
+  const row = (ids) => ids.map((i) => `<a class="ph-poster" href="#" aria-label="${esc(TITLES[i].t)}">${posterSVG(i)}</a>`).join("");
+  el.innerHTML =
+    `<div class="ph-screen"><div class="ph-status" aria-hidden="true"><span>9:41</span><span>Home Wi-Fi</span></div>` +
+    `<header class="ph-top"><span class="ph-brand">Rustfin</span><button class="ph-avatar" type="button" aria-label="Who’s watching? ${profile}">${profile[0]}</button></header>` +
+    `<div class="ph-body"><section class="ph-row"><h4>Continue watching</h4><div class="ph-scroll">${cont}</div></section>` +
+    `<section class="ph-row"><h4>Friday night picks</h4><p class="ph-by">A row ${profile} made for the family</p><div class="ph-scroll">${row(PICKS)}</div></section>` +
+    `<section class="ph-row"><h4>New on the shelf</h4><div class="ph-scroll">${row(NEWF)}</div></section></div>` +
+    `<nav class="ph-tabs" aria-label="App sections"><a href="#" aria-current="page">${icon("home")}<span>Home</span></a><a href="#">${icon("search")}<span>Search</span></a>` +
+    `<a href="#">${icon("library")}<span>Library</span></a><a href="#">${icon("user")}<span>Profiles</span></a></nav></div>`;
+  el.querySelectorAll('a[href="#"]').forEach((a) => a.addEventListener("click", (e) => e.preventDefault()));
+  // Each poster row and the tab bar is one Tab stop; arrow keys move inside it, as on a real phone app.
+  el.querySelectorAll(".ph-scroll, .ph-tabs").forEach((group) => {
+    const items = [...group.children];
+    items.forEach((a, k) => (a.tabIndex = k ? -1 : 0));
+    group.addEventListener("keydown", (e) => {
+      const d = { ArrowLeft: -1, ArrowRight: 1, Home: -99, End: 99 }[e.key];
+      const k = items.indexOf(document.activeElement);
+      if (d === undefined || k < 0) return;
+      e.preventDefault();
+      const n = items[Math.max(0, Math.min(items.length - 1, k + d))];
+      items.forEach((a) => (a.tabIndex = a === n ? 0 : -1));
+      n.focus({ preventScroll: true });
+      n.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  });
+}
+
+// TV: a 10-foot home screen. Arrow keys move focus like a remote; the hero follows focus.
+function buildTV(el, profile) {
+  const rows = [TV_ROW1, PICKS.concat([5])];
+  const names = ["Continue watching", "Friday night picks"];
+  el.innerHTML =
+    `<div class="tv-screen"><div class="tv-backdrop" aria-hidden="true"></div>` +
+    `<nav class="tv-nav" aria-label="TV menu"><span class="tv-brand">Rustfin</span><span class="tv-links"><b>Home</b><span>Films</span><span>Shows</span><span>Search</span></span><span class="tv-who">${profile}</span></nav>` +
+    `<div class="tv-view"><div class="tv-stack"><div class="tv-hero"><p class="tv-kind"></p><h4 class="tv-title" aria-live="polite"></h4><p class="tv-meta"></p>` +
+    `<div class="tv-btns"><button type="button" class="tv-btn tv-play" tabindex="-1">${icon("play", "ic fill")}<span>Play</span></button><button type="button" class="tv-btn" tabindex="-1">${icon("info")}<span>Details</span></button></div></div>` +
+    rows.map((ids, ri) => `<section class="tv-row"><h5>${names[ri]}</h5><div class="tv-track">` +
+      ids.map((i, k) => `<button type="button" class="tv-tile" data-i="${i}" data-r="${ri + 1}" data-c="${k}" tabindex="-1" aria-label="${esc(TITLES[i].t)}">${posterSVG(i)}</button>`).join("") +
+      `</div></section>`).join("") + `</div></div><p class="tv-strip" aria-hidden="true"></p></div>`;
+
+  const grid = [[...el.querySelectorAll(".tv-btn")], ...[...el.querySelectorAll(".tv-track")].map((t) => [...t.children])];
+  let R = 1, C = 0;
+  const show = (i) => {
+    const T = TITLES[i];
+    el.querySelector(".tv-kind").textContent = T.k === "Series" ? "Series" : "Film";
+    el.querySelector(".tv-title").textContent = T.t;
+    el.querySelector(".tv-meta").textContent = `${T.y}  ·  ${T.g}  ·  ${T.d}`;
+    el.querySelector(".tv-backdrop").innerHTML = posterSVG(i, true);
+    // Once the hero scrolls away (second row), this one-line strip keeps the focused title readable.
+    el.querySelector(".tv-strip").innerHTML = `<b>${esc(T.t)}</b><span>${T.y} · ${T.g}</span>`;
+  };
+  const set = (r, c, move) => {
+    R = Math.max(0, Math.min(grid.length - 1, r));
+    C = Math.max(0, Math.min(grid[R].length - 1, c));
+    grid.flat().forEach((b) => { b.tabIndex = -1; b.classList.remove("is-focus"); });
+    const b = grid[R][C];
+    b.tabIndex = 0; b.classList.add("is-focus");
+    el.querySelector(".tv-screen").dataset.r = R;
+    if (move) b.focus({ preventScroll: true });
+    if (R > 0) {
+      show(+b.dataset.i);
+      const track = b.parentElement, shift = Math.max(0, C - 3);
+      track.style.transform = `translateX(calc(${-shift} * (var(--tile) + var(--tgap))))`;
+    }
+  };
+  el.addEventListener("keydown", (e) => {
+    const k = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
+    if (!k) return;
+    e.preventDefault();
+    set(R + k[0], k[0] ? (R + k[0] === 0 ? 0 : Math.min(C, 8)) : C + k[1], true);
+  });
+  grid.flat().forEach((b) => {
+    b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") { const r = grid.findIndex((g) => g.includes(b)); set(r, grid[r].indexOf(b), document.activeElement && el.contains(document.activeElement)); } });
+    b.addEventListener("click", () => { const r = grid.findIndex((g) => g.includes(b)); set(r, grid[r].indexOf(b), true); });
+  });
+  set(1, 0, false);
+}
+
+// real.js: swaps the drawn posters for real, openly licensed ones (Projector page only; 39 films).
+// build.ts inlines it right after posters.js; credits for every file are in the page footer.
+const REAL = [
+  { t: "Metropolis", y: 1927, g: "Science fiction", d: "2h 33m", f: "metropolis" },
+  { t: "Sintel", y: 2010, g: "Fantasy", d: "15m", f: "sintel" },
+  { t: "My Man Godfrey", y: 1936, g: "Comedy", d: "1h 34m", f: "my-man-godfrey" },
+  { t: "Spring", y: 2019, g: "Fantasy", d: "8m", f: "spring" },
+  { t: "The General", y: 1926, g: "Comedy", d: "1h 18m", f: "the-general" },
+  { t: "Big Buck Bunny", y: 2008, g: "Animation", d: "10m", f: "big-buck-bunny" },
+  { t: "Nanook of the North", y: 1922, g: "Documentary", d: "1h 19m", f: "nanook" },
+  { t: "Tears of Steel", y: 2012, g: "Science fiction", d: "12m", f: "tears-of-steel" },
+  { t: "Sunrise", y: 1927, g: "Drama", d: "1h 34m", f: "sunrise" },
+  { t: "Coffee Run", y: 2020, g: "Animation", d: "3m", f: "coffee-run" },
+  { t: "The Cabinet of Dr. Caligari", y: 1920, g: "Horror", d: "1h 16m", f: "caligari" },
+  { t: "Cosmos Laundromat", y: 2015, g: "Animation", d: "12m", f: "cosmos-laundromat" },
+  { t: "Sherlock Jr.", y: 1924, g: "Comedy", d: "45m", f: "sherlock-jr" },
+  { t: "Sprite Fright", y: 2021, g: "Horror comedy", d: "10m", f: "sprite-fright" },
+  { t: "The Lost World", y: 1925, g: "Adventure", d: "1h 33m", f: "lost-world" },
+  { t: "Elephants Dream", y: 2006, g: "Science fiction", d: "11m", f: "elephants-dream" },
+  { t: "The Daily Dweebs", y: 2017, g: "Comedy", d: "2m", f: "daily-dweebs" },
+  { t: "Charge", y: 2022, g: "Action", d: "4m", f: "charge" },
+  { t: "Sita Sings the Blues", y: 2008, g: "Animation", d: "1h 22m", f: "sita-sings-the-blues" },
+  // Round 2: 20 more verified posters, so the wall shows ~40 films with few repeats.
+  // Overgrown is still in production (year approximate), so it sits only on the wall, never in an app row.
+  { t: "Wings", y: 1927, g: "War", d: "2h 24m", f: "wings" },
+  { t: "Caminandes: Gran Dillama", y: 2013, g: "Animation", d: "2m", f: "caminandes-2" },
+  { t: "Underworld", y: 1927, g: "Crime", d: "1h 20m", f: "underworld" },
+  { t: "The Thief of Bagdad", y: 1924, g: "Adventure", d: "2h 29m", f: "thief-of-bagdad" },
+  { t: "The Lodger", y: 1927, g: "Thriller", d: "1h 32m", f: "the-lodger" },
+  { t: "Overgrown", y: 2026, g: "Animation", d: "Coming soon", f: "overgrown" },
+  { t: "The Wind", y: 1928, g: "Drama", d: "1h 35m", f: "the-wind" },
+  { t: "Robin Hood", y: 1922, g: "Adventure", d: "2h 23m", f: "robin-hood" },
+  { t: "Dr. Mabuse, the Gambler", y: 1922, g: "Crime", d: "4h 31m", f: "dr-mabuse" },
+  { t: "The Big Parade", y: 1925, g: "War", d: "2h 31m", f: "the-big-parade" },
+  { t: "Ben-Hur", y: 1925, g: "Epic", d: "2h 23m", f: "ben-hur" },
+  { t: "The Navigator", y: 1924, g: "Comedy", d: "59m", f: "the-navigator" },
+  { t: "Intolerance", y: 1916, g: "Epic", d: "2h 43m", f: "intolerance" },
+  { t: "The Black Pirate", y: 1926, g: "Adventure", d: "1h 34m", f: "the-black-pirate" },
+  { t: "The Crowd", y: 1928, g: "Drama", d: "1h 38m", f: "the-crowd" },
+  { t: "The Ten Commandments", y: 1923, g: "Epic", d: "2h 16m", f: "ten-commandments" },
+  { t: "The Sea Hawk", y: 1924, g: "Adventure", d: "2h 03m", f: "the-sea-hawk" },
+  { t: "The King of Kings", y: 1927, g: "Drama", d: "2h 35m", f: "king-of-kings" },
+  { t: "The Iron Mask", y: 1929, g: "Adventure", d: "1h 35m", f: "the-iron-mask" },
+].map((r) => ({ ...r, k: "Film" }));
+
+// posters.js holds its lists in shared consts, so they are refilled in place rather than redeclared.
+// Drawn titles stay after the real ones: posterSVG only falls back to them if an index runs past REAL.
+TITLES.splice(0, REAL.length, ...REAL);
+CONTINUE.splice(0, CONTINUE.length, [1, "6 min left", 0.6], [0, "1h 12m left", 0.52], [16, "1 min left", 0.5], [3, "3 min left", 0.62]);
+PICKS.splice(0, PICKS.length, 2, 4, 8, 10, 13, 15, 17, 6);          // TV row 2 adds index 5 after these
+NEWF.splice(0, NEWF.length, 18, 1, 5, 13, 11, 15, 17, 9, 14, 3);
+TV_ROW1.splice(0, TV_ROW1.length, 1, 0, 16, 3, 11, 7, 12, 9, 14);    // no title repeats across the two TV rows
+
+// The wall is the first screen, so it loads eagerly; everything below loads lazily.
+function posterImg(i, loading, slice) {
+  const r = REAL[i];
+  if (!r) return drawnPoster(i, slice);
+  return `<img src="posters/${r.f}.webp" width="300" height="450" alt="" loading="${loading}" decoding="async"${slice ? ' class="wide"' : ""}>`;
+}
+const drawnPoster = posterSVG;
+// buildPhone/buildTV in posters.js call posterSVG, so the binding is pointed at the real images.
+posterSVG = (i, slice) => posterImg(i, "lazy", slice);
+
+
+(() => {
+  const hero = document.getElementById("hero");
+  const dark = hero.querySelector(".wall-dark"), lit = hero.querySelector(".wall-lit");
+  const spot = hero.querySelector(".spot"), spotIn = hero.querySelector(".spot-in");
+  const canvas = hero.querySelector(".beam"), ctx = canvas.getContext("2d");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const fine = matchMedia("(hover: hover) and (pointer: fine)").matches;
+  if (!fine) document.getElementById("hint").textContent = reduce ? "Tap to aim the projector" : "Tap anywhere to aim the projector";
+  else if (reduce) document.getElementById("hint").textContent = "Click to aim the projector";
+
+  // Build the wall once per size: columns of posters, odd columns offset.
+  function buildWall() {
+    const pw = innerWidth >= 800 ? 150 : 104, gap = innerWidth >= 800 ? 18 : 12;
+    const cols = Math.ceil((hero.offsetWidth + 80) / (pw + gap)) + 1;
+    const rows = Math.ceil((hero.offsetHeight + 120) / (pw * 1.5 + gap)) + 1;
+    let html = "";
+    for (let c = 0; c < cols; c++) {
+      html += '<div class="col">';
+      for (let r = 0; r < rows; r++) html += `<div class="p">${posterImg(((c * rows + r) * 7) % REAL.length, "eager")}</div>`;
+      html += "</div>";
+    }
+    dark.innerHTML = html;
+    lit.innerHTML = html.replace(/id="pg(\d+)"/g, 'id="pl$1"').replace(/url\(#pg(\d+)\)/g, "url(#pl$1)");
+  }
+
+  let W = 0, H = 0, dpr = 1, R = 240;
+  const phone = () => W < 800;
+  function size() {
+    dpr = Math.min(devicePixelRatio || 1, 1.5);
+    W = hero.offsetWidth; H = hero.offsetHeight;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    // Phones: a pool most of the screen wide. Larger screens: about a third bigger than before.
+    R = phone() ? Math.max(150, W * 0.42) : Math.max(200, Math.min(W, H) * 0.45);
+    hero.style.setProperty("--r", R + "px");
+    hero.style.setProperty("--hw", W + "px");
+    hero.style.setProperty("--hh", H + "px");
+  }
+
+  // Beam state: pos lags toward target so the light swings like a heavy lamp.
+  // On phones it rests in the open top part of the wall, clear of the title card and buttons.
+  const rest = () => (phone() ? { x: W * 0.62, y: Math.min(H * 0.2, 200) } : { x: W * 0.68, y: H * 0.42 });
+  let pos, target, inside = false;
+  const dust = Array.from({ length: 90 }, () => ({ x: Math.random(), y: Math.random(), vx: (Math.random() - .5) * .00012, vy: (Math.random() - .3) * .0001, s: .5 + Math.random() * 1.4, ph: Math.random() * 6 }));
+
+  function place() {
+    spot.style.transform = `translate3d(${(pos.x - R).toFixed(1)}px, ${(pos.y - R).toFixed(1)}px, 0)`;
+    spotIn.style.transform = `translate3d(${(R - pos.x).toFixed(1)}px, ${(R - pos.y).toFixed(1)}px, 0)`;
+  }
+
+  // The canvas only carries the beam, its pool and the dust; the flicker lives here and nowhere else.
+  function draw(t) {
+    const flick = reduce ? 1 : 0.9 + Math.random() * 0.12 + Math.sin(t / 90) * 0.03;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.globalCompositeOperation = "lighter";
+    const L = { x: W * 0.9, y: -30 };                       // the lens, just above the top right
+    const dx = pos.x - L.x, dy = pos.y - L.y, len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len, half = R * 0.55;
+    const g = ctx.createLinearGradient(L.x, L.y, pos.x, pos.y);
+    g.addColorStop(0, `rgba(255,214,150,${(.16 * flick).toFixed(3)})`); g.addColorStop(1, `rgba(255,214,150,${(.035 * flick).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(L.x - nx * 6, L.y - ny * 6); ctx.lineTo(L.x + nx * 6, L.y + ny * 6);
+    ctx.lineTo(pos.x + nx * half, pos.y + ny * half); ctx.lineTo(pos.x - nx * half, pos.y - ny * half); ctx.closePath(); ctx.fill();
+    const pool = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, R);
+    pool.addColorStop(0, `rgba(255,196,120,${(.14 * flick).toFixed(3)})`); pool.addColorStop(1, "rgba(255,196,120,0)");
+    ctx.fillStyle = pool; ctx.fillRect(pos.x - R, pos.y - R, R * 2, R * 2);
+    // Dust only shows where it drifts through the beam.
+    for (const d of dust) {
+      if (!reduce) { d.x += d.vx; d.y += d.vy; if (d.x < 0) d.x += 1; if (d.x > 1) d.x -= 1; if (d.y < 0) d.y += 1; if (d.y > 1) d.y -= 1; }
+      const px = d.x * W, py = d.y * H;
+      const along = ((px - L.x) * dx + (py - L.y) * dy) / (len * len);
+      if (along < 0 || along > 1.05) continue;
+      const off = Math.abs((px - L.x) * nx + (py - L.y) * ny), w = 6 + (half - 6) * Math.min(1, along);
+      if (off > w) continue;
+      const a = (1 - off / w) * (0.35 + 0.65 * Math.abs(Math.sin(t / 700 + d.ph)));
+      ctx.fillStyle = `rgba(255,232,196,${(a * 0.85).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(px, py, d.s, 0, 6.283); ctx.fill();
+    }
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  // The loop runs only while something is happening: the beam swinging, the phone demo drift (first
+  // 8 seconds, ends early on the first tap), then a short settle with dust. After that it stops until
+  // the pointer moves again, so a still page costs nothing.
+  let raf = 0, visible = true, awakeUntil = 0, driftUntil = fine ? 0 : performance.now() + 8000;
+  function wake(ms) { awakeUntil = Math.max(awakeUntil, performance.now() + ms); start(); }
+  function loop(t) {
+    if (t < driftUntil) target = { x: W * (0.5 + 0.3 * Math.sin(t * 0.00042)), y: Math.min(H * 0.2, 200) + 40 * Math.sin(t * 0.0006 + 1) };
+    const mx = target.x - pos.x, my = target.y - pos.y, moving = Math.abs(mx) + Math.abs(my) > 0.4;
+    if (moving) { pos.x += mx * 0.075; pos.y += my * 0.075; place(); awakeUntil = Math.max(awakeUntil, t + 1800); }
+    draw(t);
+    if (!visible || t > awakeUntil) { raf = 0; hero.classList.remove("live"); return; }
+    raf = requestAnimationFrame(loop);
+  }
+  function start() { if (reduce || raf || !visible) return; hero.classList.add("live"); raf = requestAnimationFrame(loop); }
+
+  function init() {
+    buildWall(); size();
+    pos = pos ? { x: Math.min(pos.x, W), y: Math.min(pos.y, H) } : rest(); target = target || rest();
+    place(); draw(0);
+  }
+  init(); wake(fine ? 2500 : 9000);
+  let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { const w = W; size(); if (Math.abs(w - W) > 40) buildWall(); if (!inside) target = rest(); if (reduce) pos = { ...target }; place(); draw(0); wake(1500); }, 150); });
+
+  const local = (e) => { const b = hero.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+  if (fine && !reduce) {
+    hero.addEventListener("pointermove", (e) => { inside = true; target = local(e); wake(1500); });
+    hero.addEventListener("pointerleave", () => { inside = false; target = rest(); wake(1500); });
+  } else {
+    hero.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("a,button")) return;
+      target = local(e); driftUntil = 0; awakeUntil = performance.now() + 2000;
+      if (reduce) { pos = { ...target }; place(); draw(0); } else wake(2000);
+    });
+  }
+  new IntersectionObserver(([en]) => { visible = en.isIntersecting; if (visible) wake(800); }).observe(hero);
+
+  // Film grain: one random tile, shifted by CSS steps.
+  const n = document.createElement("canvas"); n.width = n.height = 160;
+  const nc = n.getContext("2d"), img = nc.createImageData(160, 160);
+  for (let i = 0; i < img.data.length; i += 4) { const v = Math.random() * 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
+  nc.putImageData(img, 0, 0);
+  hero.querySelector(".grain").style.backgroundImage = `url(${n.toDataURL()})`;
+
+  document.getElementById("player-art").innerHTML = '<img src="posters/player-spring.webp" width="960" height="540" alt="" loading="lazy" decoding="async">';
+  buildPhone(document.getElementById("phone"), "Sam");
+  buildTV(document.getElementById("tv"), "Sam");
+  document.querySelectorAll('a[href="#"]').forEach((a) => a.addEventListener("click", (e) => e.preventDefault()));
+})();
+</script>
+</body>
+</html>
