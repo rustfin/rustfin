@@ -45,17 +45,19 @@ out.idleEmptyLibraryMiB = await settledMem(30);
 
 /** Starts a library scan and waits for it to finish; returns seconds and peak memory. */
 async function scan() {
+  type Task = { Key: string; State: string; LastExecutionResult?: { EndTimeUtc: string } };
+  const scanTask = async () => ((await api("GET", "/ScheduledTasks")) as Task[]).find((t) => t.Key === "RefreshLibrary");
+  const before = (await scanTask())?.LastExecutionResult?.EndTimeUtc;
   const t0 = performance.now();
   await api("POST", "/Library/Refresh");
-  let seenRunning = false;
   let peak = 0;
+  // Done when the task is idle with a new end time. Watching for "Running" alone missed rescans of
+  // a small library, which finish between two polls.
   for (;;) {
     peak = Math.max(peak, memMiB());
-    const tasks: { Key: string; State: string }[] = await api("GET", "/ScheduledTasks");
-    const state = tasks.find((t) => t.Key === "RefreshLibrary")?.State;
-    if (state === "Running") seenRunning = true;
-    if (seenRunning && state === "Idle") break;
-    if (!seenRunning && performance.now() - t0 > 30_000) throw new Error("scan never started");
+    const task = await scanTask();
+    if (task?.State === "Idle" && task.LastExecutionResult?.EndTimeUtc !== before) break;
+    if (task?.State !== "Running" && performance.now() - t0 > 30_000) throw new Error("scan never started");
     await sleep(1000);
   }
   return { seconds: Math.round((performance.now() - t0) / 100) / 10, peakMiB: Math.round(peak) };
