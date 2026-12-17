@@ -1,0 +1,19 @@
+[package]
+name = "jf-backup-reader"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "Trial 6 prototype: reads a Jellyfin backup archive or data-folder copy and lists what Rustfin's move-over tool needs."
+
+[dependencies]
+anyhow = "1.0.105"
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+roxmltree = "0.21.3"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
