@@ -8,7 +8,7 @@ Instructions for AI coding agents working in this repo. What Rustfin is and wher
 2. **Public repo hygiene.** This repo is public. Nothing private goes into a file, commit message, pull request, issue or web request: no server names, hostnames, IP addresses, local usernames, home-folder paths, people's names, or real media or Jellyfin data. Don't name the maintainer in repo text; write "the maintainer".
 3. **GitHub-hosted CI only.** Every job uses `runs-on: ubuntu-latest` (or another GitHub-hosted image). Never a self-hosted runner, never a runner variable.
 4. **Generated test data only.** Test videos are tiny FFmpeg test patterns (`testsrc2`, `smptebars`, `sine` audio), never real movies. Test data is generated or made up.
-5. **Library first.** Use an established open-source library before writing your own. Its license must be on the allow list in `deny.toml`.
+5. **Library first.** Use an established open-source library before writing your own. Its license must fit the part it goes into (see "Licensing map").
 
 ## Commands
 
@@ -44,7 +44,12 @@ CI (`.github/workflows/ci.yml`) runs all of these except `cargo build` (clippy a
 - MIT, each with its own `LICENSE` file in its folder when added: the toolkit, the app connection description, the starter app template, the sample plugin and the sample theme.
 - Docs: to be decided in stage 0.
 
-New code goes in the part it belongs to and takes that part's license. Dependencies must pass `cargo deny check`.
+New code goes in the part it belongs to and takes that part's license.
+
+Which dependency licenses each part may use (the maintainer's rule, 2026-12-17):
+- **Server, web app and Chromecast receiver (AGPL-3.0-only):** any license that can be combined into an AGPL-3.0 program. That is the permissive licenses, MPL-2.0, LGPL-2.1-or-later, LGPL-3.0, GPL-2.0-or-later, GPL-3.0 and AGPL-3.0, plus OFL-1.1 for fonts. Never GPL-2.0-only, and never a non-commercial or no-changes license. Rust crates are checked by `cargo deny check` (the allow list in `deny.toml`); JavaScript packages follow the same list and are checked in review.
+- **MIT parts (toolkit, app connection description, starter template, sample plugin and theme):** permissive licenses only (MIT, Apache-2.0, BSD, ISC, Zlib, 0BSD, CC0, Unicode), so anyone can copy them into an app under any license.
+- **Trial prototypes in `trials/`:** the same rule as the part they try out.
 
 ## Deploy
 
