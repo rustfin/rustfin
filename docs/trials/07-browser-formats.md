@@ -1,20 +1,29 @@
 # Trial 7: playing more in the browser
 
-Status: automated half done on 2026-12-17. The device session (phone, iPhone, computer) is **waiting for device session**.
+Status: automated half done on 2026-12-17, including the run at mid-range phone speed. Verdict under the new rule: **pass** (see [Verdict](#verdict-under-the-new-rule)). The device session (iPhone, Mac, TV browser) is **waiting for device session**. The real Android phone check is in stage 4b.
 
 Spec: [#1](https://github.com/rustfin/rustfin/issues/1), trial 7. The goal: a player that handles MKV, DTS audio and HDR color itself on a mid-range phone and a computer, and a device test whose results match what really plays. The fallback if it fails: browser-side formats move to after the beta, and the server converts.
 
-The test bench is in [`trials/07-browser-formats/`](../../trials/07-browser-formats/). Raw results are in [`trials/07-browser-formats/results/`](../../trials/07-browser-formats/results/), with every run in [`summary.md`](../../trials/07-browser-formats/results/summary.md).
+### Plan change (2026-12-16)
+
+There is no Android phone at hand. The maintainer changed the rule for this trial:
+
+- Trial 7 now passes on a computer **and** in Chrome slowed down to the CPU speed of a mid-range phone.
+- The check on a real mid-range Android phone moves to stage 4b. If it fails there, the same fallback applies: the server converts.
+- The device session now covers only iPhone Safari, a Mac and the TV browser.
+
+The test bench is in [`trials/07-browser-formats/`](../../trials/07-browser-formats/). Raw results are in [`trials/07-browser-formats/results/`](../../trials/07-browser-formats/results/), with every run in [`summary.md`](../../trials/07-browser-formats/results/summary.md) and the phone-speed runs in [`throttled/summary.md`](../../trials/07-browser-formats/results/throttled/summary.md).
 
 ## Short answer
 
-It looks viable on a computer, and the phone question is still open.
+It works on a computer and at mid-range phone speed. iPhone, Mac and TV are still open.
 
 - **MKV with H.264 and DTS** played with sound in all three browser engines once the page helped. Chromium played the file by itself but with no sound at all, and said nothing about it. That silent failure is the main reason a device test is needed.
 - **MKV with AV1 and Opus** played as is in all three engines.
 - **HEVC 10-bit HDR with AC-3** played in Firefox and WebKit, by rewriting the file in the page. Headless Chromium has no HEVC decoder on this kind of machine (no graphics card access), so the device test sent it to the server, which is the right answer.
 - **HDR on a normal screen** came out washed out (gray, low contrast) everywhere the browser drew it. Only libmedia's own renderer converted it properly. This needs the device session: phones and Macs convert HDR themselves, and headless Linux browsers don't.
 - **The device test matched reality** for every clip in the final run: each route it picked really played, with sound. Getting there took three fixes to the test itself, described below. Each fix is a lesson for the real version.
+- **At mid-range phone speed** (Chrome slowed 4.17 times, Slow 4G, phone screen), every route the device test picked played the whole clip with sound and no dropped frames. The DTS file took 3.8 s to its first frame, 3.2 s of it downloading the DTS decoder. The device test took 35 s, which is too slow for a first visit; a plan to cut it to about 1.3 s per file is [below](#making-the-device-test-fast-enough).
 
 Recommendation: build on **Mediabunny** (MPL-2.0). Play the file as is when the browser can; otherwise rewrite MKV into MP4 in the page and let the browser's own decoder play it, turning DTS and AC-3 into AAC or Opus on the way; as a last step, decode in the page. When nothing passes, the server converts. Keep libmedia in mind for one job only: showing HDR properly on a normal screen.
 
@@ -142,9 +151,98 @@ It was still too careful once: WebKit's one-second MP4 probe stalled at the star
 - libmedia keeps WASM memory after `destroy()`. Sixteen players in one tab crashed Chromium's tab. It is left out of the device test and runs only in fresh tabs here.
 - The trial player converts the whole file as fast as it can and lets MSE hold it. Fine for 12 s clips. A real player must pause the conversion near its buffer goal, or a film will run out of memory.
 
+## Results at mid-range phone speed
+
+Run on 2026-12-17 on a 16-thread x86-64 machine, headless Chromium 160, with `bun run.ts chromium --phone=mid` ([`run.ts`](../../trials/07-browser-formats/run.ts), [`throttle.ts`](../../trials/07-browser-formats/throttle.ts)). Full tables: [`throttled/summary.md`](../../trials/07-browser-formats/results/throttled/summary.md).
+
+### How Chrome was slowed down
+
+- **CPU: 4.17 times slower**, found the way Chrome DevTools finds its "mid-tier mobile" setting. DevTools' Calibrate button ([docs](https://developer.chrome.com/docs/devtools/settings/throttling)) runs Lighthouse's BenchmarkIndex, a short JavaScript benchmark, and searches for the slowdown at which this machine scores 1,000, the score DevTools uses for a mid-tier phone (it names a Pixel 5). It does the same for 264, a low-tier phone (a Moto G4 Power 2022). The runner repeats that search on each run, then slows the page with the same command DevTools sends (`Emulation.setCPUThrottlingRate`). This machine scored about 4,060 to 4,125 unslowed, which gave 4.17 to 4.21 for mid-tier and 14.79 to 15.96 for low-tier, close to DevTools' fixed 4x preset for mid-tier and well past its fixed 6x preset for low-tier.
+- **Network: DevTools' Slow 4G preset**: 562.5 ms added to each request, 1.44 Mbit/s down, 675 kbit/s up. It applies to the page, scripts and WASM. The test clips come at full speed, because all four are above 1.44 Mbit/s (1.4 to 5.7 Mbit/s) and would stall on the network whatever the CPU did. One extra device test run put everything on Slow 4G.
+- **Screen**: 412x915, touch, 2.625 pixels per point, and the start button is tapped.
+- **Server**: sends scripts and WASM gzipped, as a real server would. The computer runs above sent them uncompressed.
+
+What this leaves out. DevTools' CPU slowdown only slows the page's main thread. A busy loop in a worker ran at full speed with the page slowed 4 times, and Chrome refuses the setting on a worker ("Operation is only supported for pages, not workers"). So Mediabunny's WASM audio decoders, libmedia's WASM decoders and the browser's own video decoders ran at full desktop speed. To cover that, one more run capped the **whole browser** at 24% of one core on four cores (`--cgroup=24`). There the benchmark scored 804, below the mid-tier phone's 1,000, so the cap is harsher than one mid-tier phone core, and a phone has eight. CDP slowing also keeps the browser busy by itself: plain MP4 playback used 89% of a core slowed against 14% unslowed, so the CPU column says nothing under it.
+
+### Which route played each clip, and kept up
+
+Each clip played for its full 12 s. "Keeps up" means it played all 12 s in about real time: no stalls, no gaps in the sound, at most 1% of frames dropped. "Long tasks" are main-thread tasks over 50 ms that freeze the page: count, and the longest. `*` is the route the device test picked.
+
+| Clip | Route | Mid-tier (4.17x) | Low-tier (15.7x) | Whole browser capped |
+|---|---|---|---|---|
+| MKV H.264 + DTS | native | picture, **no sound** | picture, no sound, 9 of 360 frames dropped | picture, no sound |
+| MKV H.264 + DTS | remux `*` | keeps up, first frame 3,794 ms, 1 long task (90 ms) | keeps up, first frame 5,601 ms, 6 long tasks (longest 346 ms) | keeps up (3 of 360 dropped), first frame 5,698 ms |
+| MKV H.264 + DTS | webcodecs | keeps up, first frame 3,551 ms | falls behind: 300 of 301 frames dropped | falls behind: 86 gaps in the sound |
+| MKV HEVC HDR + AC-3 | native, remux, webcodecs | no HEVC decoder | no HEVC decoder | no HEVC decoder |
+| MKV HEVC HDR + AC-3 | libmedia (WASM HEVC) | keeps up, first frame 8,221 ms, about 3 desktop cores | keeps up, first frame 8,805 ms | **did not start in 32 s** |
+| MKV AV1 + Opus | native `*` | keeps up, first frame 63 ms | keeps up, first frame 759 ms, longest task 359 ms | 21 of 360 dropped |
+| MKV AV1 + Opus | remux | keeps up, first frame 263 ms | keeps up, first frame 1,058 ms | 6 of 360 dropped |
+| MKV AV1 + Opus | webcodecs | keeps up, first frame 391 ms | falls behind: 220 dropped, longest task 575 ms | falls behind: 268 dropped |
+| MP4 H.264 + AAC | native `*` | keeps up, first frame 64 ms | 6 of 360 dropped | keeps up, first frame 240 ms |
+| MP4 H.264 + AAC | remux | keeps up, first frame 227 ms | keeps up, first frame 793 ms | keeps up |
+| MP4 H.264 + AAC | webcodecs | keeps up, first frame 350 ms | falls behind: 293 dropped | keeps up |
+
+What it shows:
+
+- At mid-tier speed every route that played kept up, with no dropped frames and at most one long task per clip (longest 108 ms).
+- The routes that use the browser's own decoder (native and remux) still kept up when the whole browser was capped. Remux of the DTS file dropped 3 frames out of 360. On a phone that decodes H.264 in hardware this part costs less still.
+- Decoding in the page (webcodecs) is the first route to fail when the CPU is short. At low-tier speed it fell behind on every clip.
+- WASM HEVC (libmedia) played at mid-tier speed only because the CDP slowdown never reached its worker; it used about 3 desktop cores. With the whole browser capped it never started. HEVC in a browser with no HEVC decoder goes to the server, as the recommendation already says.
+- The AV1 drops with the cap are software AV1 decoding at 1080p. Phones from the last few years decode AV1 in hardware; stage 4b checks that.
+
+### Download on Slow 4G
+
+Scripts and WASM as the phone downloads them, gzipped, and how long each download took:
+
+| What the page loads | Gzipped | Download time |
+|---|---|---|
+| Mediabunny and the trial player (every page) | 172 KB | 1.5 s |
+| AC-3 decoder (only for AC-3 or E-AC-3 files) | 326 KB | 2.4 s |
+| DTS decoder (only for DTS files) | 455 KB | 3.2 s |
+| libmedia player plus its HEVC, AC-3 and resampler WASM | 879 KB | 2.6 s for the largest file (they load side by side) |
+
+The decoders load after the player, so a DTS file waits about 4.7 s for code on a first visit over Slow 4G. The first-frame times count from the tap, after the player had loaded, so most of the DTS file's 3.8 s is the decoder download. Native and remux start in 63 to 263 ms when no decoder is needed. Both decoders can be cached by the browser after the first visit, and the app could start loading the DTS decoder as soon as the library shows a DTS file, before the user presses play.
+
+### The device test at phone speed
+
+| Setup | Device test took | Long tasks during it |
+|---|---|---|
+| Computer, no slowdown (first run, above) | 29 s | not measured |
+| Mid-tier CPU, Slow 4G for code | 35 s | 1 (64 ms) |
+| Low-tier CPU, Slow 4G for code | 40 s | 28 (3.6 s in total, longest 290 ms) |
+| Whole browser capped | 41 s | 17 (longest 139 ms) |
+| Mid-tier CPU, Slow 4G for everything, probe clips included | **143 s** | 1 (77 ms) |
+
+It picked the same route for every clip in all five setups, and each pick played. It barely touches the main thread, so the page stays usable while it runs. The time goes into playing: each working probe plays 0.6 s of video and costs 0.6 to 1.0 s; a probe that fails because a codec is missing costs 2 to 13 ms.
+
+On Slow 4G for everything it took 143 s, because the 16 probe clips are 4.1 MB and each request waits 562 ms first. The slow download also made three probes fail that work (decoding AAC, AC-3 and E-AC-3 in the page, from MP4): the media arrived too late, and the test counted that as "can't play". It changed no pick here, since a cheaper route had already passed, but on a browser where decoding in the page is the only route it would send playable files to the server.
+
+### Making the device test fast enough
+
+Proposal for the real version, cheapest first:
+
+1. **Probe only what the file needs, in route order, and stop at the first route that works.** From the mid-tier run: a plain MP4 or AV1 MKV needs two probes (1.3 s). The DTS MKV needs four (2.6 s, plus 3.2 s for the DTS decoder, which playing it needs anyway). A codec with no decoder fails in milliseconds. All four test clips together: about 8.5 s, against 35 s for the full test.
+2. **Remember the result per browser.** Key it by browser and version, keep it in the browser's storage and on the server for that device, and run again only when the browser updates. Every visit after the first costs nothing.
+3. **Let the first play be the probe.** Start on the cheapest route the browser's own answers allow, and watch the first second of real playback: frames shown, sound decoded (`webkitAudioDecodedByteCount`, `mozHasAudio`, `audioTracks`), frames dropped. If it fails, switch to the next route. This catches the silent DTS case with no separate test, and it is the only check of "keeps up": a 0.6 s probe can't tell that page decoding will fall behind on a low-tier phone.
+4. **Run the remaining probes in the background**, muted, when the page is idle, never before the first play.
+5. **Download each probe clip whole before timing it**, so a slow network can't fail a codec. Smaller audio probes would help too: each carries 720p video (380 to 530 KB) because of WebKit's stall.
+
+## Verdict under the new rule
+
+**Pass.** The new rule asks for a computer and Chrome at mid-range phone CPU speed.
+
+- On the computer, MKV with DTS, MKV with AC-3 and MKV with AV1 played with sound in all three engines, and the device test's pick played every time (12 of 12).
+- At mid-range phone speed, the device test picked the same routes, and each one played the full clip with sound and no dropped frames. The route that carries DTS and AC-3 (remux) also kept up with the whole browser capped below one phone core.
+- HEVC HDR goes to the server in a browser with no HEVC decoder, and the device test said so every time. That is step 4 of the recommendation, not a failure of the trial: a browser can't play HEVC without a decoder, and WASM HEVC never started with the whole browser capped.
+
+Still open, and not part of the pass:
+
+- HDR shown on a normal screen came out washed out wherever the browser drew it. The device session checks it on the iPhone and the Mac.
+- Stage 4b checks a real mid-range Android phone: hardware decoding, AV1, HEVC, and whether remux of DTS and AC-3 keeps up there. If it fails, the fallback applies: browser-side formats move to after the beta, and the server converts.
+
 ## Recommendation
 
-Viable on a computer. Use the fallback order below and decide the phone question in the device session.
+Viable on a computer and at mid-range phone speed. Use the fallback order below. The real version needs the faster device test [described above](#making-the-device-test-fast-enough), and must watch the first seconds of playback, because only that shows whether page decoding keeps up on a slow phone.
 
 1. Play the file as is when the device test says it plays with sound.
 2. Otherwise remux in the page with Mediabunny: copy the video, convert DTS, AC-3 and E-AC-3 to AAC (or Opus) in a worker. Cheapest extra route, keeps hardware decoding and the system's HDR handling.
@@ -153,11 +251,11 @@ Viable on a computer. Use the fallback order below and decide the phone question
 
 Why Mediabunny over libmedia: it is busier and more widely used (7,658 against 407 stars, both with commits this week), the remux route that matters most is about a hundred lines on top of it, it is smaller for the common case (173 KB gzipped against about 1 MB), and its docs are in English. libmedia did the most on its own (WASM HEVC, HDR to normal-screen conversion) and is the place to look if HDR on a normal screen turns out to matter. Licenses: MPL-2.0, LGPL-3.0-or-later and FFmpeg's LGPL-2.1-or-later can all ship inside an AGPL-3.0 web app, with their license texts and source kept available.
 
-If the device session shows that remux doesn't play DTS or AC-3 files on the Android phone or the iPhone, take the fallback: browser-side formats move to after the beta, and the server converts.
+If the device session shows that remux doesn't play DTS or AC-3 files on the iPhone, or stage 4b shows it on the Android phone, take the fallback: browser-side formats move to after the beta, and the server converts.
 
 ## Device session checklist (waiting for device session)
 
-Needs a mid-range Android phone in Chrome, an iPhone in Safari, and a computer browser (Chrome or Edge on Windows or a Mac, not headless). Serve the bench so the devices can reach it over HTTPS (MSE, WebCodecs and SharedArrayBuffer need a secure page), for example through trial 2's setup.
+Needs an iPhone in Safari, a Mac (Safari, and Chrome if it is there) and the TV's browser. The Android phone moved to stage 4b (see the plan change at the top). Serve the bench so the devices can reach it over HTTPS (MSE, WebCodecs and SharedArrayBuffer need a secure page), for example through trial 2's setup.
 
 For each device:
 
@@ -166,12 +264,23 @@ For each device:
 3. In the same tab, open `index.html`. For each of the four clips, play with route "auto". Write down: did it play, did you hear the beep, did the beep line up with the timecode, did the picture stutter, and the first-frame time and dropped frames it prints.
 4. Play each clip once more by every route by hand, and write down the same.
 5. For the HDR clip on each route, take a photo or screenshot at about 3 s. Note whether the colors look normal or washed out, and on an HDR screen whether the highlights are brighter than the page's white.
-6. On the Android phone: open `chrome://media-internals` on a computer with the phone connected for USB debugging, or watch the battery drop, and note whether video decoding was hardware.
-7. On the iPhone: check that remux uses ManagedMediaSource and plays. Check DTS and AC-3 (converted to AAC) play with sound.
-8. Compare the route "auto" picked with the route that worked best. Any miss is a device test bug to fix before stage 1.
+6. On the iPhone: check that remux uses ManagedMediaSource and plays. Check DTS and AC-3 (converted to AAC) play with sound.
+7. On the Mac: note whether the HDR clip looks right in Safari by remux, since macOS may convert HDR for a normal screen itself.
+8. On the TV browser: note whether it has MSE and WebCodecs at all (the device test JSON shows it). If neither, every file that doesn't play as is goes to the server.
+9. Compare the route "auto" picked with the route that worked best. Any miss is a device test bug to fix before stage 1.
 
-Done when: all three devices have results in this file, and every "auto" route played with sound, or the fallback is written into the plan.
+Done when: the iPhone, the Mac and the TV have results in this file, and every "auto" route played with sound, or the fallback is written into the plan.
 
 ## How to run it again
 
 See [`trials/07-browser-formats/README.md`](../../trials/07-browser-formats/README.md). In short: `bun install`, `./make-clips.sh`, `./fetch-libmedia-wasm.sh`, `bun run build`, `bunx playwright install chromium firefox webkit`, `bun run.ts`, `bun summarize.ts`.
+
+The phone-speed runs take 4 to 5 minutes each, the last one under 3:
+
+```sh
+bun run.ts chromium --phone=mid                          # mid-tier CPU, Slow 4G for code
+bun run.ts chromium --phone=low                          # low-tier CPU
+bun run.ts chromium --cgroup=24                          # whole browser capped (needs systemd user scopes)
+bun run.ts chromium --phone=mid --net=all --only=device  # device test with Slow 4G for everything
+bun summarize.ts
+```
