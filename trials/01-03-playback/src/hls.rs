@@ -1,5 +1,5 @@
 // On-demand HLS: one FFmpeg per playback session, restarted at the asked-for segment on a far seek.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -57,7 +57,7 @@ pub struct Transcoder {
     pub video: String,
     input: PathBuf,
     dir: PathBuf,
-    duration: f64,
+    pub duration: f64,
     /// (subtitle file, fonts folder) when subtitles are burned into the picture.
     burn: Option<(PathBuf, PathBuf)>,
     job: tokio::sync::Mutex<Option<Job>>,
@@ -90,10 +90,6 @@ impl Transcoder {
             job: tokio::sync::Mutex::new(None),
             events,
         }
-    }
-
-    pub fn duration(&self) -> f64 {
-        self.duration
     }
 
     fn seg_path(&self, n: u32) -> PathBuf {
@@ -270,10 +266,6 @@ impl Transcoder {
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-pub fn dir_for(work: &Path, session: &str) -> PathBuf {
-    work.join(session)
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ export default defineConfig({
   timeout: 120_000,
   reporter: [["list"]],
   globalTeardown: "./e2e/teardown.ts",
-  use: { baseURL: `http://127.0.0.1:${PORT}`, viewport: { width: 1100, height: 900 } },
+  use: { baseURL: `http://127.0.0.1:${PORT}` },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1100, height: 900 } } },
     { name: "firefox", use: { ...devices["Desktop Firefox"], viewport: { width: 1100, height: 900 } } },

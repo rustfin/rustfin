@@ -35,7 +35,6 @@ pub struct Config {
 
 struct Session {
     id: String,
-    pass: String,
     last_seen: Mutex<Instant>,
     tx: hls::Transcoder,
 }
@@ -105,12 +104,10 @@ impl AppState {
     async fn end(&self, pred: impl Fn(&Session) -> bool) -> usize {
         let gone: Vec<Arc<Session>> = {
             let mut sessions = self.sessions.lock().unwrap();
-            let keys: Vec<String> = sessions
-                .values()
-                .filter(|s| pred(s))
-                .map(|s| s.pass.clone())
-                .collect();
-            keys.iter().filter_map(|k| sessions.remove(k)).collect()
+            sessions
+                .extract_if(|_, s| pred(s))
+                .map(|(_, s)| s)
+                .collect()
         };
         for s in &gone {
             s.tx.stop().await;
@@ -214,7 +211,7 @@ async fn create_session(
     let tx = hls::Transcoder::new(
         &req.video,
         input,
-        hls::dir_for(&st.cfg.work_dir, &id),
+        st.cfg.work_dir.join(&id),
         duration,
         burn,
         st.events.clone(),
@@ -223,7 +220,6 @@ async fn create_session(
         pass.clone(),
         Arc::new(Session {
             id: id.clone(),
-            pass: pass.clone(),
             last_seen: Mutex::new(Instant::now()),
             tx,
         }),
@@ -295,7 +291,7 @@ async fn media_file(
     match file.as_str() {
         "index.m3u8" => typed(
             "application/vnd.apple.mpegurl",
-            hls::playlist(s.tx.duration()).into(),
+            hls::playlist(s.tx.duration).into(),
         ),
         "styled.ass" => match tokio::fs::read(st.cfg.subs_dir.join("styled.ass")).await {
             Ok(b) => typed("text/plain; charset=utf-8", b.into()),

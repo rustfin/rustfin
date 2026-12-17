@@ -54,14 +54,13 @@ async fn status(url: String) -> u16 {
     reqwest::get(url).await.unwrap().status().as_u16()
 }
 
+async fn debug(base: &str) -> serde_json::Value {
+    let r = reqwest::get(format!("{base}/api/debug")).await.unwrap();
+    r.json().await.unwrap()
+}
+
 async fn ffmpeg_pid(base: &str) -> Option<u64> {
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/debug"))
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    v["sessions"][0]["ffmpeg_pid"].as_u64()
+    debug(base).await["sessions"][0]["ffmpeg_pid"].as_u64()
 }
 
 #[tokio::test]
@@ -183,12 +182,7 @@ async fn far_seek_restarts_ffmpeg_and_its_segments_line_up_with_the_first_run() 
             "segment {n} starts {gap:.3}s after segment 0, wanted {want}"
         );
     }
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/debug"))
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let v = debug(&base).await;
     let kinds: Vec<&str> = v["events"]
         .as_array()
         .unwrap()
