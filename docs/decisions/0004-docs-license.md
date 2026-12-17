@@ -41,4 +41,3 @@ The license texts go in `docs/LICENSE` (CC BY 4.0) and `docs/LICENSE-CODE` (MIT)
 - Home Assistant docs license: https://github.com/home-assistant/home-assistant.io/blob/current/LICENSE.md
 - Nextcloud docs: https://github.com/nextcloud/documentation
 - Immich: https://github.com/immich-app/immich
-- Jellyfin's archived docs repo: https://github.com/jellyfin-archive/jellyfin-docs/blob/master/LICENSE

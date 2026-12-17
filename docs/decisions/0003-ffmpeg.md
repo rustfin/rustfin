@@ -17,7 +17,7 @@ Rustfin uses FFmpeg to inspect and convert video. We have to choose between ship
 - The base image must have glibc 2.28 or newer, BtbN's stated minimum for both targets. Debian 12 and 13 qualify. Alpine (musl) does not.
 
 **Linux program (not Docker).** Use the system FFmpeg, minimum version 7.1.
-- At start, Rustfin runs `ffmpeg -version`, `-hwaccels`, `-encoders` and `-filters`, and names any missing feature (tone mapping, VAAPI, QSV, NVENC). That feature is switched off with a clear message instead of failing mid-playback.
+- At start, Rustfin runs `ffmpeg -version` and `-filters` to check the version and tone mapping. These only list what was built in, not what the machine can run, so each hardware encoder (VAAPI, QSV, NVENC) is checked with a one-frame `testsrc2` test encode. Anything missing or failing is switched off with a clear message instead of failing mid-playback. The test encodes share their commands with the published hardware check in [0006](0006-test-hardware.md).
 - One setting, `FFMPEG_PATH`, points at the FFmpeg to use.
 
 **Never `--enable-nonfree`.** CI fails if the shipped `ffmpeg -version` shows it.
@@ -54,4 +54,3 @@ Rustfin uses FFmpeg to inspect and convert video. We have to choose between ship
 - GPL FAQ, aggregates and separate programs: https://www.gnu.org/licenses/gpl-faq.html#MereAggregation
 - Debian FFmpeg build settings: https://sources.debian.org/data/main/f/ffmpeg/7:7.1.5-0+deb13u1/debian/rules
 - Ubuntu 24.04 FFmpeg: https://packages.ubuntu.com/noble/ffmpeg
-- jellyfin-ffmpeg releases (release notes only): https://github.com/jellyfin/jellyfin-ffmpeg/releases

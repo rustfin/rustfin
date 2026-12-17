@@ -22,7 +22,7 @@ OpenSubtitles rules for the build:
 - Send a `User-Agent` of the form `Rustfin vX.Y` on every request. Without it the API answers 403.
 - Never ship our own OpenSubtitles username or password.
 - Limits: 5 requests a second per IP (so each install has its own allowance), `/login` 1 a second, `/features` 40 per 10 seconds. Downloads: 5 a day per IP without sign-in, 20 a day for a signed-in free account, up to 1,000 for their VIP members. Counts reset at midnight UTC. Search is unlimited.
-- Don't share a downloaded subtitle with other users, pre-fill caches or ship subtitles in the app.
+- A downloaded subtitle stays on the owner's own server, next to its video, where the server's accounts can play it. Rustfin never sends it anywhere else, never fetches subtitles nobody asked for and never ships subtitles in the app. The integrator terms allow keeping a subtitle "for the user who asked for it, on their device or their own server, for example next to the video file" and forbid keeping "a copy on your servers and serve it to your other users". They don't say whether other accounts on the same home server count as other users. To confirm with OpenSubtitles before stage 2 ships, alongside the fanart.tv check.
 
 ## Why
 
@@ -42,7 +42,7 @@ OpenSubtitles rules for the build:
 
 - First run asks the owner for a TMDb key and shows how to get one. Without a key, Rustfin still works from file names and local files.
 - Settings have fields for a TMDb key, a fanart.tv personal key and an OpenSubtitles sign-in.
-- Before stage 2 ships: register the fanart.tv project key after reading its terms, and register the OpenSubtitles app key and User-Agent.
+- Before stage 2 ships: register the fanart.tv project key after reading its terms, register the OpenSubtitles app key and User-Agent, and ask OpenSubtitles whether other accounts on the same home server may play a downloaded subtitle. If not, subtitles from OpenSubtitles are shown only to the account that downloaded them.
 - A credits page lists all three providers.
 
 ## Sources
