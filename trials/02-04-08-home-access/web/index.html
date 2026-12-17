@@ -1,0 +1,119 @@
+<!doctype html>
+<!-- Trial 2/4/8 test page: plays the test stream through a video pass, with AirPlay and Cast buttons and a log. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Rustfin trial</title>
+<style>
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 0 auto; padding: 12px; max-width: 720px; }
+  video { width: 100%; background: #000; }
+  button, select, input { font: inherit; min-height: 44px; margin: 4px 0; }
+  label { display: block; margin: 6px 0; }
+  #log { font: 13px/1.3 ui-monospace, monospace; white-space: pre-wrap; background: #f3f3f3; padding: 8px; max-height: 40vh; overflow: auto; }
+  code { word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>Rustfin trial</h1>
+<p>Page loaded over <b id="proto"></b>.</p>
+<button id="start">Start the test stream</button>
+<video id="v" controls playsinline x-webkit-airplay="allow"></video>
+<div>
+  <button id="airplay" hidden>AirPlay</button>
+  <span id="cast-box" hidden><google-cast-launcher style="display:inline-block;width:44px;height:44px;vertical-align:middle"></google-cast-launcher> Cast</span>
+</div>
+<label><input type="checkbox" id="keep"> This page keeps the pass alive (sender keep-alive)</label>
+<label><input type="checkbox" id="rkeep"> The Cast receiver keeps the pass alive</label>
+<label>Media address the TV gets:
+  <input id="base" size="34" placeholder="blank = this page's address">
+</label>
+<p>Pass URL (for the curl check): <code id="url">none yet</code></p>
+<div id="log"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (m) => { const t = new Date().toLocaleTimeString(); $("log").textContent = `${t} ${m}\n` + $("log").textContent; };
+$("proto").textContent = location.protocol.replace(":", "");
+let session = null, cfg = {}, keepTimer = null;
+const v = $("v");
+
+fetch("/config").then((r) => r.json()).then((c) => { cfg = c; log(`pass idle timeout ${c.idle_secs}s, hard cap ${c.cap_secs}s`); setupCast(); });
+
+$("start").onclick = async () => {
+  await fetch("/api/login", { method: "POST" });
+  const r = await fetch("/cast/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stream: "test" }) });
+  if (!r.ok) return log(`start failed: ${r.status}`);
+  session = await r.json();
+  const full = location.origin + session.playlist;
+  $("url").textContent = full;
+  log(`pass ${session.pass.slice(0, 4)}… made`);
+  if (v.canPlayType("application/vnd.apple.mpegurl")) {
+    v.src = session.playlist;
+    v.play().catch((e) => log(`play: ${e}`));
+  } else {
+    log("this browser has no built-in HLS player; casting still works");
+  }
+  setKeep();
+};
+
+function setKeep() {
+  clearInterval(keepTimer);
+  if (!session || !$("keep").checked) return;
+  keepTimer = setInterval(async () => {
+    const r = await fetch(session.keepalive, { method: "POST" });
+    log(`keep-alive: ${r.status}`);
+  }, (cfg.idle_secs * 1000) / 4);
+}
+$("keep").onchange = setKeep;
+
+for (const ev of ["playing", "pause", "waiting", "stalled", "error", "ended"]) {
+  v.addEventListener(ev, () => log(`video ${ev}${ev === "error" && v.error ? ` (code ${v.error.code})` : ""} at ${v.currentTime.toFixed(1)}s`));
+}
+
+// AirPlay: Safari only. The picker sends the stream URL to the receiver, which fetches it itself.
+if (window.WebKitPlaybackTargetAvailabilityEvent) {
+  v.addEventListener("webkitplaybacktargetavailabilitychanged", (e) => {
+    $("airplay").hidden = e.availability !== "available";
+    log(`AirPlay targets: ${e.availability}`);
+  });
+  v.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () =>
+    log(`AirPlay: ${v.webkitCurrentPlaybackTargetIsWireless ? "playing on the receiver" : "back on this device"}`));
+  $("airplay").onclick = () => v.webkitShowPlaybackTargetPicker();
+}
+
+// Cast: Chrome on a computer or Android only (not iPhone). The TV fetches the URL itself.
+function setupCast() {
+  window.__onGCastApiAvailable = (ok) => {
+    if (!ok) return log("Cast: not available in this browser");
+    const ctx = cast.framework.CastContext.getInstance();
+    const app = cfg.receiver || chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID;
+    ctx.setOptions({ receiverApplicationId: app, autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED });
+    log(`Cast: receiver ${cfg.receiver ? "custom" : "Default Media Receiver"}`);
+    $("cast-box").hidden = false;
+    ctx.addEventListener(cast.framework.CastContextEventType.SESSION_STATE_CHANGED, async (e) => {
+      log(`Cast: ${e.sessionState}`);
+      if (e.sessionState !== "SESSION_STARTED" || !session) return;
+      const base = $("base").value.trim() || location.origin;
+      const info = new chrome.cast.media.MediaInfo(base + session.playlist, "application/x-mpegurl");
+      info.hlsSegmentFormat = chrome.cast.media.HlsSegmentFormat.TS;
+      info.streamType = chrome.cast.media.StreamType.BUFFERED;
+      if ($("rkeep").checked) {
+        info.customData = { keepalive: base + session.keepalive, every_ms: (cfg.idle_secs * 1000) / 4 };
+      }
+      log(`Cast: loading ${base}/s/${session.pass.slice(0, 4)}…`);
+      try {
+        await ctx.getCurrentSession().loadMedia(new chrome.cast.media.LoadRequest(info));
+        log("Cast: media loaded");
+      } catch (err) {
+        log(`Cast: load failed (${err})`);
+      }
+    });
+  };
+  const s = document.createElement("script");
+  s.src = "https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1";
+  document.head.appendChild(s);
+}
+</script>
+</body>
+</html>

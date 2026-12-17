@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- Trial Cast receiver (CAF Web Receiver): plays the HLS URL the sender gives it and writes a log on the TV screen. Static; host over HTTPS. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rustfin trial receiver</title>
+<script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+<style>
+  body { margin: 0; background: #000; overflow: hidden; }
+  cast-media-player { --progress-color: #4af; }
+  #log {
+    position: absolute; top: 24px; left: 24px; width: 46%; z-index: 10;
+    font: 18px/1.3 monospace; color: #fff; background: rgba(0, 0, 0, 0.7);
+    padding: 8px 12px; white-space: pre-wrap; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<cast-media-player></cast-media-player>
+<div id="log"></div>
+<script>
+const lines = [];
+// Never show a whole video pass on screen: keep the first 4 characters of any 48-hex part.
+const redact = (s) => String(s).replace(/[0-9a-f]{48}/g, (p) => p.slice(0, 4) + "…");
+function log(m) {
+  const t = new Date().toLocaleTimeString();
+  lines.unshift(`${t} ${redact(m)}`);
+  lines.length = Math.min(lines.length, 18);
+  document.getElementById("log").textContent = lines.join("\n");
+}
+
+const ctx = cast.framework.CastReceiverContext.getInstance();
+const pm = ctx.getPlayerManager();
+const E = cast.framework.events.EventType;
+let keepTimer = null;
+
+pm.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, (req) => {
+  const media = req.media;
+  const url = media.contentUrl || media.contentId;
+  log(`LOAD ${url}`);
+  log(`page origin ${location.origin}, media is ${url.startsWith("https:") ? "HTTPS" : "plain HTTP"}`);
+  media.contentUrl = url;
+  media.hlsSegmentFormat = cast.framework.messages.HlsSegmentFormat.TS;
+  // Optional: renew the pass from the TV during long pauses (trial 4 fallback). Off unless the
+  // sender asks for it, so the abandoned-session check still sees the pass expire.
+  clearInterval(keepTimer);
+  const ka = media.customData && media.customData.keepalive;
+  if (ka) {
+    log(`receiver keep-alive on, every ${Math.round(media.customData.every_ms / 1000)}s`);
+    keepTimer = setInterval(async () => {
+      try {
+        const r = await fetch(ka, { method: "POST" });
+        log(`keep-alive ${r.status}`);
+      } catch (e) {
+        log(`keep-alive failed: ${e}`);
+      }
+    }, media.customData.every_ms);
+  }
+  return req;
+});
+
+for (const t of [E.PLAYER_LOAD_COMPLETE, E.PLAYING, E.PAUSE, E.BUFFERING, E.MEDIA_FINISHED, E.ABORT, E.EMPTIED]) {
+  pm.addEventListener(t, (e) => log(`${t}${e.isBuffering !== undefined ? ` buffering=${e.isBuffering}` : ""} at ${pm.getCurrentTimeSec().toFixed(1)}s`));
+}
+pm.addEventListener(E.ERROR, (e) => {
+  const d = e.detailedErrorCode;
+  log(`ERROR ${d} ${e.error ? JSON.stringify(e.error).slice(0, 200) : ""}`);
+});
+pm.addEventListener(E.MEDIA_FINISHED, () => clearInterval(keepTimer));
+
+const playbackConfig = new cast.framework.PlaybackConfig();
+// Log every playlist and segment fetch, to see where the TV goes and what comes back.
+playbackConfig.manifestRequestHandler = (r) => log(`fetch playlist ${r.url.split("/").slice(-3).join("/")}`);
+playbackConfig.segmentRequestHandler = (r) => {
+  const name = r.url.split("/").pop();
+  if (name === "0.ts" || Number.parseInt(name, 10) % 15 === 0) log(`fetch segment ${name}`);
+};
+
+ctx.addEventListener(cast.framework.system.EventType.SENDER_DISCONNECTED, () => log("sender disconnected"));
+ctx.start({ playbackConfig });
+log("receiver ready");
+</script>
+</body>
+</html>
