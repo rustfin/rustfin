@@ -15,6 +15,7 @@ Rustfin uses FFmpeg to inspect and convert video. We have to choose between ship
 - Mirror the matching FFmpeg source and build recipe in our own GitHub release, so the GPL source offer never depends on BtbN.
 - The image carries the GPL text, the exact configure line and a note linking to the mirrored source.
 - The base image must have glibc 2.28 or newer, BtbN's stated minimum for both targets. Debian 12 and 13 qualify. Alpine (musl) does not.
+- The image runs the same start-up encoder check as the Linux program below, since its FFmpeg has VAAPI, QSV and NVENC built in whatever card the machine has.
 
 **Linux program (not Docker).** Use the system FFmpeg, minimum version 7.1.
 - At start, Rustfin runs `ffmpeg -version` and `-filters` to check the version and tone mapping. These only list what was built in, not what the machine can run, so each hardware encoder (VAAPI, QSV, NVENC) is checked with a one-frame `testsrc2` test encode. Anything missing or failing is switched off with a clear message instead of failing mid-playback. The test encodes share their commands with the published hardware check in [0006](0006-test-hardware.md).
