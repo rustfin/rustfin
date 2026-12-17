@@ -1,8 +1,6 @@
 //! The sample plugin's behaviour, shared by the Extism and Wasmtime wrappers so
 //! both engines run the same code. Several functions misbehave on purpose.
 
-use std::io::Read;
-
 /// The movie-info hook: answer with a small JSON object for a title.
 pub fn movie_info(title: &str) -> String {
     let escaped: String = title
@@ -36,14 +34,8 @@ pub fn spin() -> u64 {
 
 /// Try to read a file without being given one.
 pub fn probe_file(path: &str) -> String {
-    match std::fs::File::open(path) {
-        Ok(mut f) => {
-            let mut s = String::new();
-            match f.read_to_string(&mut s) {
-                Ok(n) => format!("open: read {n} bytes"),
-                Err(e) => format!("blocked: {e}"),
-            }
-        }
+    match std::fs::read(path) {
+        Ok(b) => format!("open: read {} bytes", b.len()),
         Err(e) => format!("blocked: {e}"),
     }
 }
