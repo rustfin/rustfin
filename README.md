@@ -37,6 +37,6 @@ These parts will be MIT licensed, each with its own LICENSE file in its folder w
 - the starter app template
 - the sample plugin and the sample theme
 
-The license for the docs will be decided in stage 0.
+Rustfin's documentation is licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Code and command examples in the documentation are licensed under the MIT license, so you can copy them into your own projects ([decision 0004](docs/decisions/0004-docs-license.md)).
 
 Rustfin is not affiliated with the Jellyfin project.
