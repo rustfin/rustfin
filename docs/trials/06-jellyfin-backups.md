@@ -10,7 +10,7 @@ Clean-room: only Jellyfin's [backup docs](https://jellyfin.org/docs/general/admi
 
 In [`trials/06-jellyfin-backups/`](../../trials/06-jellyfin-backups/), its own Cargo workspace:
 
-- `scripts/gen-media.sh`: 14 tiny FFmpeg test clips (`testsrc2` and sine tones) named like made-up movies ("Test Movie One (2001)") and a made-up show. Some have two audio tracks, one has an embedded subtitle track, two have `.srt` files beside them, one has chapters named Intro, Main and Credits.
+- `scripts/gen-media.sh`: 11 tiny FFmpeg test clips and 3 `.srt` subtitle files (`testsrc2` and sine tones) named like made-up movies ("Test Movie One (2001)") and a made-up show. Some have two audio tracks, one has an embedded subtitle track, two have `.srt` files beside them, one has chapters named Intro, Main and Credits.
 - `scripts/run-jellyfin.sh`: a throwaway Jellyfin in Docker, bound to 127.0.0.1, with fresh folders.
 - `scripts/seed.ts` (Bun): finishes setup, adds three libraries with internet metadata off, scans, adds eight made-up users with different access rules and makes activity (watched, resume points, play counts, favorites, a like, a playlist, a collection, an edited title and overview with both fields locked, a whole-item lock, ratings, a tag, an uploaded poster and a profile picture).
 - `scripts/add-segments.ts`: writes made-up intro and credits markers into a stopped server's database, standing in for a marker plugin. The "Chapter Segments Provider" plugin from Jellyfin's catalog was also installed to get markers from a real provider.
@@ -51,8 +51,8 @@ Backup options: Database=true Metadata=true Subtitles=true Trickplay=true
   /media/movies/Test Movie Four (2004)/Test Movie Four (2004).mkv 517588 5.02  [whole item locked; rated PG; chapters Intro/Main/Credits; 4 markers]
   /media/movies/Test Movie One (2001)/Test Movie One (2001).mkv 198565 2.02  [locked: Name+Overview; rated PG-13]
   /media/movies/Test Movie Two (2002)/Test Movie Two (2002).mkv 330426 3.02  [Primary image in backup]
-Activity per user (watched / resume points / favorites / total plays / liked):
-  trial-regular: 4 / 2 / 2 / 6 / 1
+Activity per user (watched / resume points / favorites / total plays / liked / last played):
+  trial-regular: 4 / 2 / 2 / 6 / 1 / 2026-12-17T07:54:18.6455146Z
 ```
 
 The counts match what `seed.ts` did. The 10.11 backup gives the same output. The 10.10 copy has one more watched movie, because a later check marked it watched there (below). The database-only backups differ from the full ones in one line: `Primary image MISSING`.
@@ -119,7 +119,7 @@ Item ids come from file paths: the same file got the same id on all three versio
 
 ### Version-specific details
 
-- 10.10 writes watch history under every key an item has: its id, its first "history key" (`UserDataKey`, which becomes the TMDb number once metadata is fetched) and each provider id (an IMDb `tt` id too). Only the first key is in `UserDataKey`, so stage 5 must also map the `ProviderIds` values. Checked by giving a test item made-up TMDb and IMDb ids and marking it watched: three rows appeared.
+- 10.10 writes watch history under every key an item has: its id, its first "history key" (`UserDataKey`, which becomes the TMDb number once metadata is fetched) and each provider id (an IMDb `tt` id too). Only the first key is in `UserDataKey`, so stage 5 must also map the `ProviderIds` values. Checked by giving a test item made-up TMDb and IMDb ids and marking it watched: three rows appeared. A provider value can name more than one item (TMDb numbers movies and shows separately, and the same film can sit in two libraries), so the reader gives a row to an item only when its key names exactly one, and counts the rest; stage 5 should list those in the dry run. Not seen in the trial, which had metadata fetching off.
 - 10.10 has no `Likes` column; a like was stored as `Rating` 10.0.
 - 10.11 and later keep history for items that disappeared under a `PLACEHOLDER` item ("detached from its original item"). Stage 5 should count these in the dry run and leave them out.
 - The rating cap column changed from `MaxParentalAgeRating` (10.10) to a score and sub-score (10.11). The numbers are Jellyfin's own scale: `/Localization/ParentalRatings` gives PG 10, PG-13 13, TV-14 14, and sub-scores such as TV-PG-D (score 10, sub-score 1).
@@ -143,6 +143,7 @@ The numbers Jellyfin stores for each policy setting are not in the API reference
 - `Permissions` kinds: 0 IsAdministrator, 1 IsHidden, 2 IsDisabled, 3 EnableSharedDeviceControl, 4 EnableRemoteAccess, 5 EnableLiveTvManagement, 6 EnableLiveTvAccess, 7 EnableMediaPlayback, 8 EnableAudioPlaybackTranscoding, 9 EnableVideoPlaybackTranscoding, 10 EnableContentDeletion, 11 EnableContentDownloading, 12 EnableSyncTranscoding, 13 EnableMediaConversion, 14 EnableAllDevices, 15 EnableAllChannels, 16 EnableAllFolders, 17 EnablePublicSharing, 18 EnableRemoteControlOfOtherUsers, 19 EnablePlaybackRemuxing, 20 ForceRemoteSourceTranscoding, 21 EnableCollectionManagement, 22 EnableSubtitleManagement, 23 EnableLyricManagement.
 - `Preferences` kinds: 0 BlockedTags, 3 EnabledDevices, 4 EnabledChannels, 5 EnabledFolders (library ids), 6 EnableContentDeletionFromFolders, 10 BlockUnratedItems, 12 AllowedTags. Other kinds are display settings.
 - `BlockedMediaFolders` and `BlockedChannels` are accepted by the API but not stored.
+- `EnableUserPreferenceAccess` and `SyncPlayAccess` are columns in `Users`, not kind rows (checked on 12.4 by flipping them through the API). `SyncPlayAccess` is 0 create and join groups, 1 join only, 2 none.
 
 What Rustfin can hold, assuming stage 1 builds the rules its plan names (admin, switched off, library list, age-rating cap):
 
@@ -157,9 +158,10 @@ What Rustfin can hold, assuming stage 1 builds the rules its plan names (admin, 
 | Blocked tags, allowed tags | Can't copy |
 | Access times | Can't copy |
 | Limited to some devices, most streams at once, outside bitrate limit | Can't copy |
-| Home network only, downloads off, playback or conversion off | Can't copy |
+| Home network only, downloads off, playback or conversion off (including `EnableMediaConversion` and `EnableSyncTranscoding`) | Can't copy |
+| Can't change own settings (`EnableUserPreferenceAccess` off) | Can't copy |
 | Extra rights: delete media, manage collections, subtitles or lyrics, control others' sessions, public sharing | Left out; this only narrows access |
-| Live TV and channel rules | Not applicable: Rustfin has no live TV, so there is nothing to protect |
+| Live TV and channel rules, watch-together (`SyncPlayAccess`) | Not applicable: Rustfin has no live TV or watch-together, so there is nothing to protect |
 | Hidden from the sign-in screen, failed-sign-in lockout | Not access rules; ignored |
 
 A user with any "can't copy" rule arrives switched off, as the plan says. With the test users that was the kid (unrated items blocked, home network only, downloads off) and the teenager (blocked tag, access times, one stream at once). Kids' accounts in real households often use exactly these rules, so many of them would arrive switched off.
@@ -184,7 +186,7 @@ Markers are in `MediaSegments`, written by plugins. Jellyfin 10.10.7, 10.11.11 a
 2. Refuse backup engines other than `0.2.0` until tested, and versions older than 10.10.7 with "upgrade to 10.11 and make a backup".
 3. Open archives with entry-count, size and path limits, and catch entries that inflate past their declared size. The reader's tests cover these.
 4. Copy SQLite files with their `-wal` and `-shm` files before opening.
-5. Map 10.10 watch history through every key (`UserDataKey`, item id, provider ids) and the user number.
+5. Map 10.10 watch history through every key (`UserDataKey`, item id, provider ids) and the user number. Item ids win; a key that names more than one item goes in the dry run, not to whichever item matches last.
 6. Merge the two history rows each episode has, and skip `PLACEHOLDER` history.
 7. Match playlist and collection members by file path.
 8. Report missing images when Metadata was unticked, with a hint to make a new backup with it ticked.
@@ -206,3 +208,5 @@ Markers are in `MediaSegments`, written by plugins. Jellyfin 10.10.7, 10.11.11 a
 - Jellyfin versions before 10.10.7 and 10.11 releases other than 10.11.11 were not tried.
 - The 10.10 Chapter Segments Provider plugin (version 3.0) wrote no markers in our run; the reason was not looked into.
 - Restoring a backup into Jellyfin was not tried; it isn't needed for reading.
+- Only the Docker image's folder layout was tried. A package install keeps its config folder elsewhere (`/etc/jellyfin`), so the reader doesn't read such a data folder. Image and profile picture paths from package installs and Windows servers (backslash paths) are matched by the reader and covered by its tests, but no backup from either was made.
+- The checks after review were rerun on 12.4 only, from fresh containers. On that rerun, creating a collection with its members in the same API call left it empty, so `seed.ts` now adds the members in a second call.

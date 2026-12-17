@@ -29,7 +29,7 @@ Needs Docker, FFmpeg, Bun and curl with jq. Everything is made up: test-pattern 
 
 ```sh
 W=/tmp/jf-trial                         # any empty folder
-scripts/gen-media.sh "$W/media"         # 14 tiny clips, subtitles, chapters
+scripts/gen-media.sh "$W/media"         # 11 tiny clips, 3 subtitle files, chapters
 scripts/run-jellyfin.sh 10.11.11 18611 "$W"
 bun scripts/seed.ts http://127.0.0.1:18611        # setup, libraries, users, activity
 docker stop rustfin-trial-jf-10.11.11
