@@ -152,14 +152,10 @@ fn main() -> Result<()> {
                 v.dropped_grants.join(", ")
             );
         }
-        if let Some(img) = &u.profile_image {
+        if let Some(held) = u.profile_image {
             println!(
                 "    profile image: {}",
-                if img.in_backup.is_some() {
-                    "in backup"
-                } else {
-                    "MISSING"
-                }
+                if held { "in backup" } else { "MISSING" }
             );
         }
     }
@@ -193,7 +189,7 @@ fn main() -> Result<()> {
             extra.push(format!(
                 "{} image {}",
                 img.kind,
-                if img.file.in_backup.is_some() {
+                if img.in_backup {
                     "in backup"
                 } else {
                     "MISSING"
@@ -232,25 +228,35 @@ fn main() -> Result<()> {
         other_images
     );
 
-    println!("\nActivity per user (watched / resume points / favorites / total plays / liked):");
+    println!(
+        "\nActivity per user (watched / resume points / favorites / total plays / liked / last played):"
+    );
     for u in &ex.users {
         let d: Vec<&UserData> = ex.user_data.iter().filter(|d| d.user_id == u.id).collect();
         if d.is_empty() {
             continue;
         }
         println!(
-            "  {}: {} / {} / {} / {} / {}",
+            "  {}: {} / {} / {} / {} / {} / {}",
             u.name,
             d.iter().filter(|x| x.played).count(),
             d.iter().filter(|x| x.position_ticks > 0).count(),
             d.iter().filter(|x| x.favorite).count(),
             d.iter().map(|x| x.play_count).sum::<i64>(),
             d.iter().filter(|x| x.likes == Some(true)).count(),
+            d.iter()
+                .filter_map(|x| x.last_played.as_deref())
+                .max()
+                .unwrap_or("never"),
         );
     }
     println!(
         "  history rows for missing items: {}",
         ex.detached_user_data
+    );
+    println!(
+        "  history rows whose key names more than one item (10.10): {}",
+        ex.ambiguous_user_data
     );
 
     println!("\nPlaylists:");

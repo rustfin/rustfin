@@ -22,6 +22,10 @@ fn opt_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
     })
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct JUser {
@@ -34,6 +38,9 @@ struct JUser {
     max_parental_rating_sub_score: Option<i64>,
     max_active_sessions: i64,
     remote_client_bitrate_limit: Option<i64>,
+    /// A Users column, not a Permissions row (found with probe-kinds.ts). True for a new user.
+    #[serde(default = "yes", deserialize_with = "any_bool")]
+    enable_user_preference_access: bool,
     /// 10.10 only: the number UserDatas rows use for this user.
     internal_id: Option<i64>,
 }
@@ -188,6 +195,10 @@ fn users<S: Source>(src: &mut S, ex: &mut Export) -> Result<HashMap<i64, String>
             bitrate_limit: u.remote_client_bitrate_limit,
             ..Default::default()
         };
+        access.flags.insert(
+            "EnableUserPreferenceAccess",
+            u.enable_user_preference_access,
+        );
         for p in perms.remove(&id).unwrap_or_default() {
             if let Some(name) = usize::try_from(p.kind)
                 .ok()
@@ -213,7 +224,7 @@ fn users<S: Source>(src: &mut S, ex: &mut Export) -> Result<HashMap<i64, String>
             .into_iter()
             .map(|s| (s.day_of_week, s.start_hour, s.end_hour))
             .collect();
-        let profile_image = images.get(&id).map(|p| file_ref(src, p, config_entry(p)));
+        let profile_image = images.get(&id).map(|p| in_backup(src, config_entry(p)));
         ex.users.push(User {
             id,
             name: u.username,
@@ -227,17 +238,21 @@ fn users<S: Source>(src: &mut S, ex: &mut Export) -> Result<HashMap<i64, String>
     Ok(internal)
 }
 
-/// User profile pictures live under the config folder (Config/users/<name>/...).
+/// User profile pictures live in the config folder's users/<name>/ (Config/users/ in a backup).
+/// Matched on the last three parts, not the folder's full path, because the config folder is
+/// /config in Docker, /etc/jellyfin in a package install and a backslash path on Windows.
 fn config_entry(stored: &str) -> Option<String> {
-    let (_, rest) = stored.split_once("/config/users/")?;
-    (!rest.split('/').any(|p| p == "..")).then(|| format!("Config/users/{rest}"))
+    let stored = stored.replace('\\', "/");
+    let parts: Vec<&str> = stored.rsplit('/').take(3).collect();
+    let [file, name, "users"] = parts[..] else {
+        return None;
+    };
+    // Kept even though SafeZip refuses ".." too: stage 5 will copy the picture to this path.
+    (![file, name].contains(&"..")).then(|| format!("Config/users/{name}/{file}"))
 }
 
-fn file_ref<S: Source>(src: &S, stored: &str, entry: Option<String>) -> FileRef {
-    FileRef {
-        stored: stored.to_string(),
-        in_backup: entry.filter(|e| src.has(e)),
-    }
+fn in_backup<S: Source>(src: &S, entry: Option<String>) -> bool {
+    entry.is_some_and(|e| src.has(&e))
 }
 
 fn segments<S: Source>(src: &mut S, ex: &mut Export) -> Result<()> {
@@ -402,7 +417,7 @@ pub fn read_current<S: Source>(src: &mut S, ex: &mut Export) -> Result<()> {
             .into_iter()
             .map(|i| ImageRef {
                 kind: name_of(&IMAGE_TYPES, i.image_type),
-                file: file_ref(src, &i.path, metadata_entry(&i.path)),
+                in_backup: in_backup(src, metadata_entry(&i.path)),
             })
             .collect();
         ex.items.push(Item {
@@ -444,6 +459,38 @@ pub fn read_current<S: Source>(src: &mut S, ex: &mut Export) -> Result<()> {
     lists(src, ex)
 }
 
+/// 10.10 history key -> item. Rows are keyed by the item's id, its UserDataKey and, once metadata
+/// is fetched, each provider id (a TMDb number, an IMDb "tt" id); 10.10 writes a row under every
+/// one, and only the first is in UserDataKey. A key other than an item id can name more than one
+/// item (TMDb numbers movies and shows separately; the same film can sit in two libraries), so it
+/// maps to None then and the row is reported, not given to whichever item came last.
+fn history_keys(items: &[JItem]) -> HashMap<String, Option<String>> {
+    let mut others: HashMap<String, Vec<String>> = HashMap::new();
+    for it in items {
+        let id = norm_id(&it.id);
+        let providers = split(it.provider_ids.as_ref().and_then(Value::as_str), '|');
+        let provider_keys = providers
+            .iter()
+            .filter_map(|p| p.split_once('=').map(|(_, v)| v.to_string()));
+        for k in it.user_data_key.iter().cloned().chain(provider_keys) {
+            let ids = others.entry(k).or_default();
+            if !ids.contains(&id) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    let mut map: HashMap<String, Option<String>> = others
+        .into_iter()
+        .map(|(k, ids)| (k, (ids.len() == 1).then(|| ids[0].clone())))
+        .collect();
+    // An item's own id is never shared, so it wins over any other key.
+    for it in items {
+        let id = norm_id(&it.id);
+        map.insert(id.clone(), Some(id));
+    }
+    map
+}
+
 /// 10.10 data folder: users and markers in jellyfin.db, items and history in library.db.
 pub fn read_10_10(src: &mut FolderSource, ex: &mut Export) -> Result<()> {
     let internal = users(src, ex)?;
@@ -463,21 +510,7 @@ pub fn read_10_10(src: &mut FolderSource, ex: &mut Export) -> Result<()> {
             .or_default()
             .push((c.start_position_ticks, c.name.unwrap_or_default()));
     }
-    // History rows are keyed by the item's UserDataKey, by each provider id once metadata is
-    // fetched (a TMDb number, an IMDb "tt" id) and by the item's own id. 10.10 writes a row under
-    // every one of them, and only the first is in UserDataKey, so map them all to the item.
-    let mut key_to_item: HashMap<String, String> = HashMap::new();
-    for it in &items {
-        let id = norm_id(&it.id);
-        let providers = split(it.provider_ids.as_ref().and_then(Value::as_str), '|');
-        let provider_keys = providers
-            .iter()
-            .filter_map(|p| p.split_once('=').map(|(_, v)| v.to_string()));
-        for k in it.user_data_key.iter().cloned().chain(provider_keys) {
-            key_to_item.insert(k, id.clone());
-        }
-        key_to_item.insert(id.clone(), id);
-    }
+    let key_to_item = history_keys(&items);
     for it in items {
         let id = norm_id(&it.id);
         // Images: "path*ticks*Type*width*height*blurhash" joined with "|".
@@ -488,7 +521,7 @@ pub fn read_10_10(src: &mut FolderSource, ex: &mut Export) -> Result<()> {
                 let path = (*f.first()?).to_string();
                 Some(ImageRef {
                     kind: f.get(2).unwrap_or(&"?").to_string(),
-                    file: file_ref(src, &path, metadata_entry(&path)),
+                    in_backup: in_backup(src, metadata_entry(&path)),
                 })
             })
             .collect();
@@ -510,7 +543,13 @@ pub fn read_10_10(src: &mut FolderSource, ex: &mut Export) -> Result<()> {
     let mut rows = Vec::new();
     for v in sqlite_rows(lib, "UserDatas")? {
         let u: JUserData = serde_json::from_value(v)?;
-        let item = u.key.as_ref().and_then(|k| key_to_item.get(k));
+        let item = match u.key.as_ref().and_then(|k| key_to_item.get(k)) {
+            Some(None) => {
+                ex.ambiguous_user_data += 1;
+                continue;
+            }
+            found => found.cloned().flatten(),
+        };
         let user = u.user_id.as_i64().and_then(|n| internal.get(&n));
         let (Some(item), Some(user)) = (item, user) else {
             ex.detached_user_data += 1;
@@ -518,7 +557,7 @@ pub fn read_10_10(src: &mut FolderSource, ex: &mut Export) -> Result<()> {
         };
         rows.push(UserData {
             user_id: user.clone(),
-            item_id: item.clone(),
+            item_id: item,
             played: u.played,
             play_count: u.play_count,
             position_ticks: u.position,
@@ -532,4 +571,49 @@ pub fn read_10_10(src: &mut FolderSource, ex: &mut Export) -> Result<()> {
     segments(src, ex)?;
     libraries(src, ex)?;
     lists(src, ex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_pictures_are_found_whatever_the_config_folder() {
+        for stored in [
+            "/config/users/kid/profile.png",
+            "/etc/jellyfin/users/kid/profile.png",
+            "C:\\ProgramData\\Jellyfin\\Server\\config\\users\\kid\\profile.png",
+        ] {
+            let got = config_entry(stored);
+            assert_eq!(
+                got.as_deref(),
+                Some("Config/users/kid/profile.png"),
+                "{stored}"
+            );
+        }
+        assert_eq!(config_entry("/config/users/../profile.png"), None);
+        assert_eq!(config_entry("/config/metadata/kid/profile.png"), None);
+    }
+
+    fn item(id: &str, key: Option<&str>, providers: &str) -> JItem {
+        serde_json::from_value(serde_json::json!({
+            "guid": id, "type": "MediaBrowser.Controller.Entities.Movies.Movie",
+            "UserDataKey": key, "ProviderIds": providers,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_history_key_shared_by_two_items_names_neither() {
+        let a = "0000000000000000000000000000000a";
+        let b = "0000000000000000000000000000000b";
+        // A movie and a show with the same TMDb number; only b has an IMDb id.
+        let map = history_keys(&[
+            item(a, Some("550"), "Tmdb=550"),
+            item(b, None, "Tmdb=550|Imdb=tt1"),
+        ]);
+        assert_eq!(map["550"], None);
+        assert_eq!(map["tt1"], Some(norm_id(b)));
+        assert_eq!(map[&norm_id(a)], Some(norm_id(a)));
+    }
 }

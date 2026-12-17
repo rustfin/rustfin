@@ -80,11 +80,9 @@ pub fn dotnet_guid(b: &[u8]) -> Option<String> {
     ))
 }
 
-/// Every row of a table as a JSON object. Table names come only from this crate's own constants.
+/// Every row of a table as a JSON object. Table names come only from this crate's own constants,
+/// and only a name that matches an existing table reaches the query.
 pub fn sqlite_rows(conn: &Connection, table: &str) -> Result<Vec<Value>> {
-    if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        bail!("bad table name {table:?}");
-    }
     let exists: bool = conn.query_row(
         "select count(*) > 0 from sqlite_master where type = 'table' and name = ?1",
         [table],
@@ -112,8 +110,9 @@ pub fn sqlite_rows(conn: &Connection, table: &str) -> Result<Vec<Value>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// A stopped Jellyfin's data folder (the official Docker image's /config, or a package install's
-/// data folder with config/ inside).
+/// A stopped Jellyfin's data folder in the official Docker image's layout (/config holding data/,
+/// metadata/, root/ and config/). Only that layout was tried; a package install keeps its config
+/// folder elsewhere (/etc/jellyfin), which this does not look for.
 pub struct FolderSource {
     pub root: PathBuf,
     pub db: Connection,

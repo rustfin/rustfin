@@ -16,6 +16,8 @@ pub struct Export {
     pub user_data: Vec<UserData>,
     /// Watch history rows Jellyfin keeps for items it can no longer find.
     pub detached_user_data: usize,
+    /// 10.10 history rows whose key names more than one item; left out rather than guessed.
+    pub ambiguous_user_data: usize,
     pub playlists: Vec<ItemList>,
     pub collections: Vec<ItemList>,
     pub segments: Vec<Segment>,
@@ -36,7 +38,8 @@ pub struct User {
     pub password: PasswordState,
     /// None when the built-in provider handles sign-in; Some(name) for LDAP and similar.
     pub external_auth: Option<String>,
-    pub profile_image: Option<FileRef>,
+    /// Some(true) when the user has a profile picture and the backup holds it.
+    pub profile_image: Option<bool>,
     pub access: Access,
 }
 
@@ -90,8 +93,9 @@ impl PasswordState {
         };
         let mut out = vec![0u8; hash.len()];
         pbkdf2::pbkdf2_hmac::<sha2::Sha512>(candidate.as_bytes(), salt, *iterations, &mut out);
-        // Constant-time compare so the check itself leaks nothing about the stored hash.
-        out.len() == hash.len() && out.iter().zip(hash).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        // Constant-time compare: stage 5 runs this check on sign-ins over the network, where an
+        // early exit would leak how much of the hash matched.
+        out.iter().zip(hash).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
     }
 }
 
@@ -194,6 +198,9 @@ pub fn access_verdict(a: &Access) -> AccessVerdict {
         ),
         ("EnablePlaybackRemuxing", "remuxing turned off"),
         ("EnableContentDownloading", "downloads turned off"),
+        ("EnableMediaConversion", "media conversion turned off"),
+        ("EnableSyncTranscoding", "sync conversion turned off"),
+        ("EnableUserPreferenceAccess", "cannot change own settings"),
     ] {
         if flag(name) == Some(false) {
             v.cannot_copy.push(format!("{what} ({name})"));
@@ -232,8 +239,9 @@ pub fn access_verdict(a: &Access) -> AccessVerdict {
     if a.bitrate_limit.is_some_and(|b| b > 0) {
         v.cannot_copy.push("outside-the-home bitrate limit".into());
     }
-    // Rights that widen access when true. Live TV and channels have no Rustfin counterpart, so
-    // their restrictions (EnableLiveTvAccess, EnableAllChannels) guard nothing and are ignored.
+    // Rights that widen access when true. Live TV, channels and watch-together (SyncPlay) have no
+    // Rustfin counterpart, so their restrictions (EnableLiveTvAccess, EnableAllChannels, the
+    // SyncPlayAccess column) guard nothing and are ignored.
     for name in [
         "EnableContentDeletion",
         "EnableCollectionManagement",
@@ -278,15 +286,7 @@ pub struct Item {
 #[derive(Debug)]
 pub struct ImageRef {
     pub kind: String,
-    pub file: FileRef,
-}
-
-#[derive(Debug)]
-pub struct FileRef {
-    /// The path as Jellyfin stored it.
-    pub stored: String,
-    /// Where it is in the backup, if it is there at all.
-    pub in_backup: Option<String>,
+    pub in_backup: bool,
 }
 
 #[derive(Debug, Default)]
@@ -388,6 +388,8 @@ pub fn metadata_entry(stored: &str) -> Option<String> {
     // ponytail: finds the "/metadata/" folder by name. A server with a custom metadata folder
     // that is not called "metadata" would miss; stage 5 should read the metadata path from
     // Config/system.xml instead.
+    // Windows servers store backslash paths.
+    let stored = stored.replace('\\', "/");
     let rest = stored
         .strip_prefix("%MetadataPath%/")
         .or_else(|| stored.split_once("/metadata/").map(|(_, r)| r))?;
@@ -472,5 +474,14 @@ mod tests {
         );
         assert_eq!(metadata_entry("/media/movies/poster.jpg"), None);
         assert_eq!(metadata_entry("/config/metadata/../../etc/passwd"), None);
+    }
+
+    #[test]
+    fn windows_image_paths_map_into_the_backup() {
+        assert_eq!(
+            metadata_entry(r"C:\ProgramData\Jellyfin\Server\metadata\library\50\abc\poster.png")
+                .as_deref(),
+            Some("Data/metadata/library/50/abc/poster.png")
+        );
     }
 }
