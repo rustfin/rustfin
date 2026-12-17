@@ -1,0 +1,21 @@
+// The interface between the trial 5 sample plugin and the Wasmtime host.
+package rustfin:trial;
+
+/// What the host offers. Every call is checked against the plugin's grants.
+interface host {
+  http-get: func(url: string) -> result<string, string>;
+}
+
+world plugin {
+  import host;
+
+  export movie-info: func(title: string) -> string;
+  export grow: func(mb: u32) -> u64;
+  export spin: func() -> u64;
+  export sleep: func(ms: u32) -> u32;
+  export probe-file: func(path: string) -> string;
+  export probe-env: func(name: string) -> string;
+  export probe-clock: func() -> string;
+  export probe-socket: func(addr: string) -> string;
+  export fetch: func(url: string) -> result<string, string>;
+}
