@@ -44,6 +44,7 @@ fn memory_cap_stops_plugin_and_host_survives() {
     );
     let err = i.call(|p, s| p.call_grow(s, 64)).unwrap_err();
     println!("wasmtime memory cap error: {err:#}");
+    assert!(format!("{err:#}").contains("growing memory"), "{err:#}");
     let mut fresh = start(&host, no_net());
     assert!(fresh.call(|p, s| p.call_movie_info(s, "x")).is_ok());
 }
@@ -57,6 +58,20 @@ fn time_cap_stops_infinite_loop() {
     let took = t.elapsed();
     println!("wasmtime time cap: stopped after {took:?}: {err:#}");
     assert!(took < Duration::from_secs(2), "took {took:?}");
+    assert!(format!("{err:#}").contains("interrupt"), "{err:#}");
+}
+
+#[test]
+fn time_cap_does_not_cut_a_wasi_sleep_short() {
+    let host = Host::new(&plugin_bytes()).unwrap();
+    let mut i = start(&host, no_net());
+    let t = Instant::now();
+    let got = i.call(|p, s| p.call_sleep(s, 1000));
+    let took = t.elapsed();
+    println!("wasmtime sleep 1000 ms under a 200 ms cap: {took:?}: {got:?}");
+    // Finding, not a pass: the sync WASI linker carries out the sleep on the
+    // host, and epoch interruption only fires once plugin code runs again.
+    assert!(took >= Duration::from_millis(1000), "took {took:?}");
 }
 
 #[test]

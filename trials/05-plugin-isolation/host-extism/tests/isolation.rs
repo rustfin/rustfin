@@ -41,6 +41,7 @@ fn memory_cap_stops_plugin_and_host_survives() {
     );
     let err = call(&mut p, "grow", "64").unwrap_err();
     println!("extism memory cap error: {err:#}");
+    assert!(format!("{err:#}").contains("oom"), "{err:#}");
     // Host is still fine: a fresh instance works.
     let mut fresh = load(&wasm, &limits(), no_net()).unwrap();
     assert!(call(&mut fresh, "movie_info", "x").is_ok());
@@ -54,6 +55,20 @@ fn time_cap_stops_infinite_loop() {
     let took = t.elapsed();
     println!("extism time cap: stopped after {took:?}: {err:#}");
     assert!(took < Duration::from_secs(2), "took {took:?}");
+    assert!(format!("{err:#}").contains("timeout"), "{err:#}");
+}
+
+#[test]
+fn time_cap_does_not_cut_a_wasi_sleep_short() {
+    let mut p = load(&plugin_bytes(), &limits(), no_net()).unwrap();
+    let t = Instant::now();
+    let got = call(&mut p, "sleep", "1000");
+    let took = t.elapsed();
+    println!("extism sleep 1000 ms under a 200 ms cap: {took:?}: {got:?}");
+    // Finding, not a pass: the host carries out the sleep, and the time cap
+    // only stops plugin code, so the call holds a host thread for the full
+    // second.
+    assert!(took >= Duration::from_millis(1000), "took {took:?}");
 }
 
 #[test]

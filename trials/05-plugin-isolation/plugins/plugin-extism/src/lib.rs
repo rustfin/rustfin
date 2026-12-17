@@ -23,6 +23,11 @@ pub fn spin(_: ()) -> FnResult<String> {
 }
 
 #[plugin_fn]
+pub fn sleep(ms: String) -> FnResult<String> {
+    Ok(plugin_logic::sleep(ms.parse()?).to_string())
+}
+
+#[plugin_fn]
 pub fn probe_file(path: String) -> FnResult<String> {
     Ok(plugin_logic::probe_file(&path))
 }

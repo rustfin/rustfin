@@ -16,6 +16,9 @@ impl Guest for Plugin {
     fn spin() -> u64 {
         plugin_logic::spin()
     }
+    fn sleep(ms: u32) -> u32 {
+        plugin_logic::sleep(ms)
+    }
     fn probe_file(path: String) -> String {
         plugin_logic::probe_file(&path)
     }

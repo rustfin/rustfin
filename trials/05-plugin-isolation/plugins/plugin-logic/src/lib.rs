@@ -3,16 +3,16 @@
 
 /// The movie-info hook: answer with a small JSON object for a title.
 pub fn movie_info(title: &str) -> String {
-    let escaped: String = title
-        .chars()
-        .flat_map(|c| match c {
-            '"' => vec!['\\', '"'],
-            '\\' => vec!['\\', '\\'],
-            c if (c as u32) < 0x20 => format!("\\u{:04x}", c as u32).chars().collect(),
-            c => vec![c],
-        })
-        .collect();
-    format!(r#"{{"title":"{escaped}","year":1999,"source":"sample-plugin"}}"#)
+    // A string always serializes, so the unwrap cannot fail.
+    let title = serde_json::to_string(title).unwrap();
+    format!(r#"{{"title":{title},"year":1999,"source":"sample-plugin"}}"#)
+}
+
+/// Sleep for `ms` milliseconds through WASI. Used to see whether a wait the
+/// host carries out is held to the time cap.
+pub fn sleep(ms: u32) -> u32 {
+    std::thread::sleep(std::time::Duration::from_millis(ms.into()));
+    ms
 }
 
 /// Allocate and touch `mb` mebibytes. Used to hit the memory cap.
