@@ -1,6 +1,6 @@
 # Trial 5: plugin isolation on the server
 
-Result: passed. Both engines can hold a plugin to the plan's rules. The pick is **plain Wasmtime with the component model**.
+Result: passed. Both engines can hold a plugin to the plan's rules. One gap is shared by both: the time cap does not cut short a wait the host carries out (such as a WASI sleep), so the server must also bound each whole plugin call. The pick is **plain Wasmtime with the component model**.
 
 Stage 6a of the plan says server plugins are WebAssembly, sealed, with memory, time and network limits. A plugin may only do what it asked for at install, and the server checks every action. Plugin internet access goes through a list of allowed sites that holds across redirects, and home-network addresses are blocked unless granted. This trial checks whether that is possible, and which engine to build it on: Extism or Wasmtime.
 
@@ -9,11 +9,11 @@ Stage 6a of the plan says server plugins are WebAssembly, sealed, with memory, t
 The prototype is in [`trials/05-plugin-isolation/`](../../trials/05-plugin-isolation/), in its own Cargo workspace, apart from the server.
 
 - `plugins/plugin-logic`: one small sample plugin, written in Rust. It answers the movie-info hook with JSON. It also misbehaves on purpose: it allocates too much memory, loops forever, and tries to read files, environment variables, the clock and open its own network connections.
-- `plugins/plugin-extism`: that plugin wrapped for Extism (Rust PDK 1.4.1, built for `wasm32-wasip1`, 127 KB; also for `wasm32-unknown-unknown`, 89 KB).
-- `plugins/plugin-component`: the same plugin wrapped as a Wasmtime component, with its interface in a WIT file (`wit-bindgen` 0.64, built for `wasm32-wasip2`, 162 KB).
+- `plugins/plugin-extism`: that plugin wrapped for Extism (Rust PDK 1.4.1, built for `wasm32-wasip1`, 129 KB; also for `wasm32-unknown-unknown`, 91 KB).
+- `plugins/plugin-component`: the same plugin wrapped as a Wasmtime component, with its interface in a WIT file (`wit-bindgen` 0.64, built for `wasm32-wasip2`, 164 KB).
 - `host-extism`: a host on Extism 1.42.0 (which runs Wasmtime 50.0.4 inside).
 - `host-wasmtime`: a host on Wasmtime 51.0.1 and `wasmtime-wasi` 51.0.1.
-- `netguard`: the `http_get` both hosts give to plugins. It uses reqwest, with redirects turned off so every hop comes back to be checked. Each hop must be an allowed site. Every address the name resolves to is checked against home-network and other private ranges with [`reqwest-ssrf-guard`](https://crates.io/crates/reqwest-ssrf-guard)'s `is_local_network`. The connection is then pinned to the checked addresses, and system proxies are ignored.
+- `netguard`: the `http_get` both hosts give to plugins. It uses reqwest, with redirects turned off so every hop comes back to be checked. Each hop must be an allowed site. Every address the name resolves to is checked against home-network and other private ranges with [`reqwest-ssrf-guard`](https://crates.io/crates/reqwest-ssrf-guard)'s `is_local_network`. The connection is then pinned to the checked addresses, and system proxies are ignored. It speaks plain `http` only: reqwest's TLS feature pulls in `webpki-root-certs`, whose CDLA-Permissive-2.0 license is not on the `deny.toml` allow list (see What the plan should change).
 
 To run it:
 
@@ -35,7 +35,8 @@ Each limit was set to 32 MiB of memory and 200 ms of time.
 | Check | Extism | Wasmtime |
 |---|---|---|
 | Memory cap: plugin asks for 64 MiB, is stopped, a new plugin still works | Pass ("oom") | Pass ("forcing trap when growing memory") |
-| Time cap: endless loop stopped | Pass, after 200 ms | Pass, after 198 ms |
+| Time cap: endless loop stopped | Pass, after 200 ms | Pass, after 195 ms |
+| Time cap: plugin asks WASI to sleep 1 second | Fail: the call takes the full second, then ends as "timeout" | Fail: the call takes the full second, then ends as an interrupt |
 | No file access (`/etc/hostname`) | Pass | Pass |
 | No environment variables (0 visible) | Pass | Pass |
 | No network connections of its own | Pass ("not supported") | Pass ("permission denied") |
@@ -53,14 +54,14 @@ Release build on x86-64 Linux. Each figure is the range over three runs, so trea
 
 | | Extism | Wasmtime |
 |---|---|---|
-| Compile the plugin | 22 to 29 ms | 26 to 29 ms |
-| Start an instance and make the first call (average of 200) | 250 to 256 µs | 66 to 76 µs |
-| Movie-info call on a running instance (average of 20,000) | 4.3 to 4.7 µs | 0.67 to 0.74 µs |
-| Plugin calls `http_get`, host refuses (round trip) | 5.4 to 5.8 µs | 0.73 to 0.78 µs |
-| Memory per running instance | 243 KiB | 51 KiB |
+| Compile the plugin | 19.7 to 19.8 ms | 21 to 24 ms |
+| Start an instance and make the first call (average of 200) | 194 to 214 µs | 59 to 61 µs |
+| Movie-info call on a running instance (average of 20,000) | 3.1 µs | 0.30 to 0.31 µs |
+| Plugin calls `http_get`, host refuses (round trip) | 5.0 to 5.1 µs | 0.57 to 0.58 µs |
+| Memory per running instance | 245 to 246 KiB | 56 KiB |
 | Size added to the server program | 17.7 MB | 16.5 MB |
 
-Size added is the bench program's size (stripped) minus a program with only `netguard` in it (5.7 MB). Extism is built with its default features off. Wasmtime is built with only the parts the host uses; with Wasmtime's default features it adds 21.6 MB.
+Size added is the bench program's size (stripped) minus a program with only `netguard` in it (1.9 MB). Extism is built with its default features off. Wasmtime is built with only the parts the host uses; with Wasmtime's default features it added 21.6 MB (measured when `netguard` still had TLS; the other two sizes did not change when TLS was dropped).
 
 Extism costs more per call because every input and output is copied through its own memory layer, on top of Wasmtime.
 
@@ -84,7 +85,7 @@ Extism's built-in HTTP does not meet the plan's rule. Its source ([`pdk.rs` at v
 
 ## The pick: Wasmtime with the component model
 
-Same sandbox as Extism, with full control of what a plugin sees. Calls are about 6 times cheaper, instances start about 3.5 times faster and use about 5 times less memory. Security fixes are on our own schedule, and a typed, versioned plugin contract comes free. Extism's main gain, a shorter host, matters less than those, and its own HTTP feature would have to be turned off anyway.
+Same sandbox as Extism, with full control of what a plugin sees. Calls are about 9 to 10 times cheaper, instances start about 3.4 times faster and use about 4 times less memory. Security fixes are on our own schedule, and a typed, versioned plugin contract comes free. Extism's main gain, a shorter host, matters less than those, and its own HTTP feature would have to be turned off anyway.
 
 ## What the plan should change
 
@@ -92,15 +93,22 @@ Same sandbox as Extism, with full control of what a plugin sees. Calls are about
 - Follow Wasmtime's long-term releases (48 now, then 60) so security fixes keep coming without monthly upgrades. The trial used 51; the API may differ a little on 48.
 - Never use an engine's built-in HTTP. Plugins get one host `http-get` that checks every redirect hop, checks every resolved address, pins the connection to those addresses and ignores proxies, as `netguard` does.
 - Give plugins a frozen or coarse clock. If a plugin needs the time, offer it through a host function that rounds it.
-- Give every host function its own timeout. The time cap only stops plugin code: a slow host call (such as a web request) is not interrupted by it. `netguard` uses 10 seconds.
+- Bound the whole plugin call, not only plugin code. The time cap stops plugin code, but a wait the host carries out is not interrupted: a WASI sleep ran its full second under a 200 ms cap on both engines, and a slow web request would do the same. Use Wasmtime's async WASI and put one timeout around each plugin call (not tested here), and give every host function its own deadline. `netguard` sets 10 seconds per hop, over up to 6 hops, and its DNS lookup has no timeout; the server version needs one deadline over the whole fetch.
+- Decide how the server's `http-get` gets TLS. reqwest's TLS feature pulls in `webpki-root-certs` (CDLA-Permissive-2.0), which `cargo deny check` refuses today. It is only built for WebAssembly targets, so one option is limiting `[graph] targets` in `deny.toml` to the platforms that ship; the other is allowing the license. Either is a `deny.toml` change for the maintainer to approve.
 - Wasmtime's memory cap is per memory. Also cap the number of memories, tables and instances so the total is bounded.
-- After a plugin is stopped by a cap, throw that instance away and start a fresh one. Starting one costs about 70 µs, so a fresh instance per event is affordable.
+- After a plugin is stopped by a cap, throw that instance away and start a fresh one. Starting one costs about 60 µs, so a fresh instance per event is affordable.
 - The home-network block also covers `100.64.0.0/10`, which some VPNs use. A plugin that needs a device there must ask for home-network access for that site.
 - The install-time permission list maps directly to what `netguard` takes: a list of sites, and which of them may point at the home network.
+
+## Fallback
+
+If Wasmtime's component model falls short, Extism with WASI on and `netguard` as its only HTTP is the fallback. It passed the same checks except the clock, so it would need plugins built without WASI, or a server that accepts plugins reading the real time.
 
 ## Not tested
 
 - Extism's built-in HTTP redirect gap (read in the source only).
+- `http_get` over `https`: the trial build has no TLS.
+- A time bound that covers host waits, such as async WASI with a timeout around the call.
 - Timing side channels and other attacks inside the engine itself.
 - Address pinning against a real DNS server that changes its answer.
 - Plugins written in languages other than Rust.
