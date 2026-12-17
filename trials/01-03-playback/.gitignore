@@ -1,0 +1,6 @@
+/target/
+/media/
+/node_modules/
+/web/lib/
+/test-results/
+/playwright-report/
