@@ -1,0 +1,34 @@
+# cargo-deny rules: run `cargo deny check`. CI runs this on every change.
+
+[advisories]
+# Every RustSec vulnerability is an error by default; also fail on unmaintained crates we depend on directly.
+unmaintained = "workspace"
+
+[licenses]
+# The allow list is a policy, not a record of what is in use today, so unused entries are fine.
+unused-allowed-license = "allow"
+# Licenses whose code can ship inside an AGPL-3.0 server. AGPL-3.0-only covers our own crates.
+allow = [
+    "0BSD",
+    "AGPL-3.0-only",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between our own unpublished crates have no version; that is not a wildcard risk.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

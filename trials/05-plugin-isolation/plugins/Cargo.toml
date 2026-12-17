@@ -1,0 +1,15 @@
+# Sample plugins for trial 5. Built for WebAssembly, so they live in their own
+# workspace, apart from the native host crates.
+[workspace]
+resolver = "3"
+members = ["plugin-logic", "plugin-extism", "plugin-component"]
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
