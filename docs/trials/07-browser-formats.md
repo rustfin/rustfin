@@ -251,6 +251,24 @@ Viable on a computer and at mid-range phone speed. Use the fallback order below.
 
 Why Mediabunny over libmedia: it is busier and more widely used (7,658 against 407 stars, both with commits this week), the remux route that matters most is about a hundred lines on top of it, it is smaller for the common case (173 KB gzipped against about 1 MB), and its docs are in English. libmedia did the most on its own (WASM HEVC, HDR to normal-screen conversion) and is the place to look if HDR on a normal screen turns out to matter. Licenses: MPL-2.0, LGPL-3.0-or-later and FFmpeg's LGPL-2.1-or-later can all ship inside an AGPL-3.0 web app, with their license texts and source kept available.
 
+### Packages and their licenses
+
+Every package the test bench installs, read from each package's own `package.json`. The web app is AGPL-3.0-only, and the licensing map in `AGENTS.md` lets it (and this trial) use all of these.
+
+| Package | Version | License | Used for |
+|---|---|---|---|
+| mediabunny | 1.66.8 | MPL-2.0 | Remux and webcodecs routes |
+| @mediabunny/ac3, @mediabunny/dts | 1.66.8 | MPL-2.0; the FFmpeg code inside is LGPL-2.1-or-later | AC-3, E-AC-3 and DTS decoders |
+| @libmedia/avplayer and the @libmedia packages it pulls in (avcodec, avformat, avnetwork, avpipeline, avprotocol, avrender, avutil, audioresample, audiostretchpitch) | 1.4.0 | LGPL-3.0-or-later | libmedia route |
+| @libmedia/cheap, @libmedia/common | 1.4.0, 2.4.0 | MIT | libmedia route |
+| ass-compiler, assjs, commander (pulled in by libmedia) | 0.1.16, 0.1.11, 13.1.0 | MIT | libmedia route |
+| libmedia's WASM decoders (`fetch-libmedia-wasm.sh`, same 1.4.0 release) | 1.4.0 | LGPL-3.0-or-later; the FFmpeg code inside is LGPL-2.1-or-later | libmedia route |
+| playwright, playwright-core | 1.66.0 | Apache-2.0 | Test runner only, never in a page |
+| typescript | 7.0.2 | Apache-2.0 | Type check only |
+| @types/bun, bun-types, @types/node, undici-types, @types/dom-webcodecs, @types/dom-mediacapture-transform | various | MIT | Type check only |
+
+`throttle.ts` also copies Lighthouse's benchmark function (Apache-2.0), with its notice kept in the comment.
+
 If the device session shows that remux doesn't play DTS or AC-3 files on the iPhone, or stage 4b shows it on the Android phone, take the fallback: browser-side formats move to after the beta, and the server converts.
 
 ## Device session checklist (waiting for device session)
