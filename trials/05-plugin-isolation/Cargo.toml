@@ -1,0 +1,17 @@
+# Trial 5: plugin isolation. A throwaway prototype, kept apart from the main
+# server workspace. The sample plugins build for WebAssembly in ./plugins.
+[workspace]
+resolver = "3"
+members = ["netguard", "host-extism", "host-wasmtime"]
+exclude = ["plugins"]
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+netguard = { path = "netguard" }
+
+[profile.release]
+strip = true

@@ -30,7 +30,7 @@ The reviewer sees only the PR description, the diff, this file and AGENTS.md: no
 - **Clean-room.** Nothing derived from Jellyfin's source code. Code, comments or docs that quote or mirror it are a Blocker. Jellyfin's public docs, API reference and its data files are fine.
 - **No private details.** No server names, hostnames, IP addresses, local usernames, home-folder paths, people's names, or real media or Jellyfin data, in files, commit messages or the PR. Test media is FFmpeg test patterns; test data is generated.
 - **GitHub-hosted CI only.** Any `runs-on` that is not a GitHub-hosted image, or reads a runner variable, is a Blocker. Third-party actions are pinned to a full commit SHA.
-- **Licenses follow the map in AGENTS.md.** AGPL-3.0-only for the server and web app; MIT parts carry their own `LICENSE` file. A new dependency license outside `deny.toml`'s allow list is a Blocker.
+- **Licenses follow the map in AGENTS.md.** AGPL-3.0-only for the server and web app; MIT parts carry their own `LICENSE` file. A new dependency whose license doesn't fit its part under the rule in AGENTS.md ("Licensing map") is a Blocker: copyleft (LGPL, GPL-or-later) or font (OFL) licenses are fine in the AGPL parts but never in the MIT parts, and GPL-2.0-only, non-commercial and no-changes licenses are never fine.
 - **No secrets in logs** once the server exists.
 
 ## Sensitive paths

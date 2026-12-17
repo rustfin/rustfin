@@ -1,0 +1,16 @@
+[package]
+name = "host-wasmtime"
+version = "0.0.0"
+description = "Trial 5 plugin host on plain Wasmtime (component model)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Only the engine parts the host uses; the defaults add about 5 MB to the binary.
+wasmtime = { version = "51.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2"] }
+netguard.workspace = true
+
+[[example]]
+name = "bench_wasmtime"
