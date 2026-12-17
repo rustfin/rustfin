@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/rustfin-server"]
+# Trial prototypes are throwaway code: keep them out of the workspace, so CI never builds them.
+exclude = ["trials"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/rustfin/rustfin"
+publish = false
