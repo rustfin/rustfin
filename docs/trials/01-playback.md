@@ -2,7 +2,7 @@
 
 **Question:** can one file be converted on the fly and seeked on iPhone Safari, Chrome and a Chromecast? And how should video passes work?
 
-**Status:** automated half done and passing. The device half (a real iPhone, Chrome on a computer, a Chromecast) is **waiting for device session**. The checklist is at the end.
+**Status:** passed on a real iPhone and on a Mac in Chrome (2026-12-17, see [Device results](#device-results)). The Chromecast part is still open and is done before stage 3 starts.
 
 Prototype: [`trials/01-03-playback/`](../../trials/01-03-playback/). How to run it is in its README.
 
@@ -92,7 +92,23 @@ From Google's docs (not yet tried on a device):
 - Copy the video and convert only the audio when the device can play the video. Convert the video only when it has to be.
 - Still to do in stage 1: hold FFmpeg back when it gets far ahead of the player (the prototype runs it to the end of the file), hardware encoding, fMP4 segments for HEVC, and more than one quality.
 
-## Device checklist (waiting for device session)
+## Device results
+
+Run on 2026-12-17 on a home network, with the idle limit set to 120 seconds.
+
+| Check | iPhone 17, iOS 27.3, Safari | Mac, Chrome 159 |
+|---|---|---|
+| H.264, HEVC 10-bit and MKV with AC-3 play with sound | Pass | Pass |
+| Seeking | Pass: random places and the progress bar | Pass: 26 random seeks, playing again after a median of 319 ms, 849 ms at worst (the first far seek in HEVC) |
+| Picture matches the player's time | Pass, judged by eye | Pass: within 0.2 s on every seek |
+| Pause longer than the idle limit | Pass after 3 minutes with the page open, and after 3 minutes locked | Pass after two pauses of about 4.5 minutes |
+| Browser's own HLS player | It is the one Safari uses | Plays and seeks too (Chrome 159 answers "maybe" for HLS) |
+
+FFmpeg starts took 339 to 854 ms. While seeking, hls.js logged cancelled requests and one stalled buffer in Chrome, and recovered from each by itself.
+
+The iPhone results are what the maintainer saw. The Mac's seek times come from the page's log. Not run: the second computer (Chrome, step 5), and a tab hidden for more than 5 minutes (Chrome, step 6), which is when Chrome slows its timers. The player must open a new session when its pass has died, so that case is handled either way.
+
+## Device checklist
 
 Set-up, on a computer on the home network with the prototype built (README in `trials/01-03-playback/`):
 
@@ -102,7 +118,7 @@ TRIAL_ADDR=0.0.0.0:8740 cargo run --release
 
 Write down the computer's address on the home network; below it is `<address>`. Each page logs what happened under the video: copy the log into this doc after each step.
 
-### iPhone Safari (waiting for device session)
+### iPhone Safari (done)
 
 1. Open `http://<address>:8740/?video=h264`. Press play. Log should say `canPlayType(HLS)="probably"` or `"maybe"`, `using native`. Video plays (it starts muted: unmute it and check there is sound).
 2. Press "Seek to a random place" 3 times. Each time the big timecode on screen should match the player's time within a second, and the log should show "playing again after … ms". Write down the three times.
@@ -113,7 +129,7 @@ Write down the computer's address on the home network; below it is `<address>`. 
 7. Press "Check frame clock". Note whether it shows a time or "n/a" (Safari's own player may not let the page read video pixels).
 8. AirPlay is trial 4, not this trial.
 
-### Chrome on a computer (waiting for device session)
+### Chrome on a computer (done, except steps 5 and 6)
 
 1. On the computer running the server, open `http://localhost:8740/?video=h264`. Log should say `using hlsjs`.
 2. Press "Seek to a random place" 5 times. Each line should show the frame clock within 0.5 s of the player's time.
@@ -122,7 +138,7 @@ Write down the computer's address on the home network; below it is `<address>`. 
 5. On a second computer on the network, open `http://<address>:8740/` and repeat step 2.
 6. Hidden tab: open `?video=h264`, pause, switch to another tab for 10 minutes, come back and press play. Note whether it carries on or the log shows "keep-alive refused" (Chrome slows timers in tabs hidden for over five minutes).
 
-### Chromecast (waiting for device session)
+### Chromecast (open, before stage 3)
 
 Needs Chrome on the computer running the server, and the Chromecast on the same network.
 

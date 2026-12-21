@@ -1,6 +1,6 @@
 # Trial 7: playing more in the browser
 
-Status: automated half done on 2026-12-17, including the run at mid-range phone speed. Verdict under the new rule: **pass** (see [Verdict](#verdict-under-the-new-rule)). The device session (iPhone, Mac, TV browser) is **waiting for device session**. The real Android phone check is in stage 4b.
+Status: automated half done on 2026-12-17, including the run at mid-range phone speed. Verdict under the new rule: **pass** (see [Verdict](#verdict-under-the-new-rule)). The device session (iPhone, Mac, TV browser) is still open and is done before stage 3 starts. The real Android phone check is in stage 4b.
 
 Spec: [#1](https://github.com/rustfin/rustfin/issues/1), trial 7. The goal: a player that handles MKV, DTS audio and HDR color itself on a mid-range phone and a computer, and a device test whose results match what really plays. The fallback if it fails: browser-side formats move to after the beta, and the server converts.
 
