@@ -2,7 +2,7 @@
 
 **Question:** can styled subtitles (`.ass`: fonts, colours, positions, karaoke) be drawn in the browser with JASSUB, alongside Chromecast and inside isolated frames? Or should they be burned into the picture on the server?
 
-**Status:** automated half done. JASSUB, burn-in and plain WebVTT all work in desktop browser engines, including inside sandboxed frames. The device half (a real iPhone, Chrome on a computer, a Chromecast) is **waiting for device session**. The checklist is at the end.
+**Status:** automated half done. JASSUB, burn-in and plain WebVTT all work in desktop browser engines, including inside sandboxed frames. The device half (a real iPhone, Chrome on a computer, a Chromecast) is still open and is done before stage 3 starts. The checklist is at the end.
 
 Prototype: [`trials/01-03-playback/`](../../trials/01-03-playback/) (shared with trial 1).
 
