@@ -2191,6 +2191,16 @@ mod tests {
         assert_eq!(again.status, 409);
         let message = again.body["message"].as_str().unwrap();
         assert!(message.contains("running already"), "{message}");
+        // It names a command that someone can run too early. That would change the data that goes.
+        let password = NEW_PASSWORD.into();
+        let password = server
+            .app
+            .passwords
+            .make(&password, "alex", accounts::Role::Admin);
+        let password = password.await.unwrap();
+        let (db, config) = (&server.app.db, server.config());
+        let early = accounts::recover_admin(db, config, "alex", &password, 0).await;
+        assert!(matches!(early.unwrap_err().error, ErrorCode::Conflict));
         server.start_again().await;
         assert_eq!(off(&server).await, json!({"alex": ["needs_password"]}));
     }
