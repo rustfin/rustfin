@@ -11,6 +11,7 @@ import type {
   ApiError,
   Credentials,
   Device,
+  FirstAdmin,
   Library,
   LiveEvent,
   Me,
@@ -19,7 +20,8 @@ import type {
   NewToken,
   PasswordAgain,
   PasswordChange,
-  Server
+  Server,
+  SetupStatus
 } from './models';
 
 import {
@@ -269,6 +271,30 @@ export const getGetServerUrl = () => {
 
 
   return `/v1/server`
+}
+
+
+
+export type getSetupResponse = ResponseOf<{ 200: SetupStatus; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetSetupUrl = () => {
+
+
+
+
+  return `/v1/setup`
+}
+
+
+
+export type setUpResponse = ResponseOf<{ 200: Me; 400: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSetUpUrl = () => {
+
+
+
+
+  return `/v1/setup`
 }
 
 
@@ -535,6 +561,28 @@ const getServer = ( options?: CallOptions) =>
   });
 
 /**
+ * @summary Whether the server can be set up, and by you.
+ */
+const getSetup = ( options?: CallOptions) =>
+  execute<getSetupResponse>({
+    url: getGetSetupUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Set the server up: makes the first admin, and signs this browser in with a cookie.
+ */
+const setUp = (firstAdmin: FirstAdmin, options?: CallOptions) =>
+  execute<setUpResponse>({
+    url: getSetUpUrl(),
+    method: 'POST',
+    body: firstAdmin,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Sign in with a cookie. For Rustfin's own web app: other apps use `createToken`.
  */
 const signIn = (credentials: Credentials, options?: CallOptions) =>
@@ -568,5 +616,5 @@ const createToken = (credentials: Credentials, options?: CallOptions) =>
     contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, openLive, getOpenLiveUrl, getMe, getGetMeUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getDescription, getGetDescriptionUrl, getServer, getGetServerUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, openLive, getOpenLiveUrl, getMe, getGetMeUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getDescription, getGetDescriptionUrl, getServer, getGetServerUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
 };

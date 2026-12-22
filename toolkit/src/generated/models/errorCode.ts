@@ -19,6 +19,7 @@ export const ErrorCode = {
   account_off: 'account_off',
   password_needed: 'password_needed',
   wrong_password: 'wrong_password',
+  wrong_code: 'wrong_code',
   not_found: 'not_found',
   method_not_allowed: 'method_not_allowed',
   conflict: 'conflict',

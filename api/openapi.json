@@ -1729,6 +1729,176 @@
         ]
       }
     },
+    "/v1/setup": {
+      "get": {
+        "summary": "Whether the server can be set up, and by you.",
+        "operationId": "getSetup",
+        "responses": {
+          "200": {
+            "description": "Where setup stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
+      "post": {
+        "summary": "Set the server up: makes the first admin, and signs this browser in with a cookie.",
+        "operationId": "setUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstAdmin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Set up, and signed in. The cookie comes along",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The code is wrong, or not from where you are: `getSetup` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong codes. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/v1/sign-in": {
       "post": {
         "summary": "Sign in with a cookie. For Rustfin's own web app: other apps use `createToken`.",
@@ -2216,6 +2386,7 @@
           "account_off",
           "password_needed",
           "wrong_password",
+          "wrong_code",
           "not_found",
           "method_not_allowed",
           "conflict",
@@ -2227,6 +2398,33 @@
           "internal_server_error",
           "service_unavailable"
         ]
+      },
+      "FirstAdmin": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "password"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The setup code from the server's console. Upper and lower case, spaces and dashes don't matter.",
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "At least 15 characters, and hard to guess.",
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false
       },
       "Library": {
         "type": "object",
@@ -2431,6 +2629,15 @@
           "restore_review"
         ]
       },
+      "Refused": {
+        "type": "string",
+        "description": "Why someone can't set the server up from where they are.",
+        "enum": [
+          "outside",
+          "not_sure",
+          "address"
+        ]
+      },
       "Role": {
         "type": "string",
         "enum": [
@@ -2456,6 +2663,42 @@
           "your_place": {
             "$ref": "#/components/schemas/Place",
             "description": "Where the server thinks this request comes from."
+          }
+        }
+      },
+      "SetupStatus": {
+        "type": "object",
+        "description": "Whether the server waits for its first admin. When it doesn't, the rest is empty.",
+        "required": [
+          "open",
+          "data_will_be_lost"
+        ],
+        "properties": {
+          "data_will_be_lost": {
+            "type": "boolean",
+            "description": "The config folder is inside a container, so everything is lost when that is replaced. Tell\npeople before they set up."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How to fix that, in English."
+          },
+          "open": {
+            "type": "boolean",
+            "description": "It can be set up. Once it is, that never changes back."
+          },
+          "refused": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Refused",
+                "description": "Why you can't set it up from where you are. `null`: you can."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }
