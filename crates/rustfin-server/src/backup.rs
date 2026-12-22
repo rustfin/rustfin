@@ -30,7 +30,7 @@ use crate::{
 
 /// Every table, and whether a backup holds it. One that isn't listed never gets in, and a test fails
 /// until it is: sign-ins, passes, links and keys to other services never belong in a backup.
-pub const TABLES: [(&str, bool); 14] = [
+pub const TABLES: [(&str, bool); 16] = [
     ("_sqlx_migrations", true),
     ("access_record", true),
     ("account_libraries", true),
@@ -43,8 +43,12 @@ pub const TABLES: [(&str, bool); 14] = [
     ("libraries", true),
     ("link_libraries", false),
     ("links", false),
+    ("playbacks", false),
     ("server", true),
     ("sessions", false),
+    // They name files, and whoever sends a title sends its file: one from a made-up backup could be any
+    // file on this machine. Whoever makes them come along has to check that first.
+    ("titles", false),
 ];
 
 pub const MANIFEST: &str = "manifest.json";

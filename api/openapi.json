@@ -3316,6 +3316,183 @@
         }
       }
     },
+    "/v1/me/device/abilities": {
+      "get": {
+        "summary": "What this device can play, as it saved it.",
+        "operationId": "getDeviceAbilities",
+        "responses": {
+          "200": {
+            "description": "What it can play",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceAbilities"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This device has saved nothing yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Save what this device can play, in place of what it saved before. It belongs to this sign-in, whoever is\nwatching, and goes when the device is signed out.",
+        "operationId": "saveDeviceAbilities",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAbilities"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/me/devices": {
       "get": {
         "summary": "The devices that are signed in with your own password. Not a household's, also when you are watching\non one.",
@@ -3701,6 +3878,392 @@
         }
       }
     },
+    "/v1/me/playback": {
+      "post": {
+        "summary": "Start playing a title: makes a playback session, and an address with a video pass in it.",
+        "description": "Put the server's address in front of `address`, and give it to a player. It opens the file of this one\ntitle, with `GET` and `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and\n`Authorization`, and any website may read its answers. So don't show it or write it to a log. A player\ncan ask for a part with `Range`, but only for one part at a time: more than one gets a 416.\n\nThe pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key\ndoes, when someone else is picked on this device or its profile closes, when the person is switched\noff or may not watch the title any more, when they or an admin stop it, after 2 hours without a\nrequest or an answer under way that is being read (at most a minute sooner), and 24 hours after it\nwas made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a\nwrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.\n\nPlaying keeps the person's profile open on a household's device.\n\nWith `on_chromecast`, the film goes on when someone else is picked on this device or its profile\ncloses, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast\nsend a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second\nfilm doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.",
+        "operationId": "startPlayback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPlayback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The playback session, with its pass",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybackPass"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such title, or you may not watch it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/playback/{id}": {
+      "get": {
+        "summary": "Whether one of your playback sessions still goes on, and if not, why. From any of your devices.",
+        "description": "Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with\n`renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7\ndays after its last use.",
+        "operationId": "getPlayback",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The playback session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyPlayback"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Stop one of your playback sessions, from any of your devices. It can't go on after that.",
+        "operationId": "stopPlayback",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Stopped, or it had ended already"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/playback/{id}/pass": {
+      "post": {
+        "summary": "Go on with a playback session after `silence` or `time_limit`, with a new pass.",
+        "description": "Only from the sign-in or API key that started it, for the same person, and only if they may still watch\nthe title. The old address never works again.",
+        "operationId": "renewPass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The new pass",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybackPass"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of yours, or started on another device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The pass still works, or this playback session is over",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/me/settings": {
       "get": {
         "summary": "Your own settings: values that apps keep for you.",
@@ -3923,6 +4486,158 @@
         "security": [
           {}
         ]
+      }
+    },
+    "/v1/playback": {
+      "get": {
+        "summary": "Who is watching what, and on which device: every playback session with a pass that works. A player that\nwas closed without `stopPlayback` stays in it for 2 hours. For admins.",
+        "operationId": "listPlayback",
+        "responses": {
+          "200": {
+            "description": "The last started first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NowPlaying"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/playback/{id}": {
+      "delete": {
+        "summary": "Stop anyone's playback session. It can't go on after that, but they can start the title again. For admins.",
+        "operationId": "stopAnyPlayback",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Stopped, or it had ended already"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such playback session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/profiles": {
@@ -6425,7 +7140,7 @@
               "string",
               "null"
             ],
-            "description": "The account, library or unused invite it is about. None for a setting, for the server\nitself, and for a refused sign-in with a name nobody has."
+            "description": "The account, library, title or unused invite it is about. None for a setting, for the server\nitself, and for a refused sign-in with a name nobody has."
           },
           "subject_name": {
             "type": [
@@ -6473,7 +7188,9 @@
           "backup_removed",
           "backup_restored",
           "restored_account_allowed",
-          "restored_accounts_allowed"
+          "restored_accounts_allowed",
+          "playback_started",
+          "playback_stopped"
         ]
       },
       "ActivityPage": {
@@ -6651,6 +7368,70 @@
           }
         }
       },
+      "ClipAudio": {
+        "type": "object",
+        "required": [
+          "codec",
+          "channels"
+        ],
+        "properties": {
+          "channels": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string",
+            "description": "Such as `eac3`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClipVideo": {
+        "type": "object",
+        "required": [
+          "codec",
+          "width",
+          "height",
+          "bit_depth"
+        ],
+        "properties": {
+          "bit_depth": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string",
+            "description": "Such as `hevc`."
+          },
+          "hdr": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which kind, such as `hdr10`. None: it is SDR."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as `Main 10`."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "Credentials": {
         "type": "object",
         "required": [
@@ -6724,6 +7505,29 @@
             ]
           }
         }
+      },
+      "DeviceAbilities": {
+        "type": "object",
+        "description": "What a device found out by playing a short clip of each kind, and not what its browser says it can.",
+        "required": [
+          "tried",
+          "hdr_screen"
+        ],
+        "properties": {
+          "hdr_screen": {
+            "type": "boolean",
+            "description": "The screen shows HDR."
+          },
+          "tried": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriedClip"
+            },
+            "description": "At most 200. What isn't in it wasn't tried.",
+            "maxItems": 200
+          }
+        },
+        "additionalProperties": false
       },
       "ErrorCode": {
         "type": "string",
@@ -7187,6 +7991,43 @@
           }
         }
       },
+      "MyPlayback": {
+        "type": "object",
+        "description": "One of your own playback sessions.",
+        "required": [
+          "id",
+          "title_id",
+          "on_chromecast",
+          "started_at"
+        ],
+        "properties": {
+          "ended": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlaybackEnding",
+                "description": "Why its pass doesn't work any more. None: it works."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "on_chromecast": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since 1970."
+          },
+          "title_id": {
+            "type": "string"
+          }
+        }
+      },
       "NewAccount": {
         "type": "object",
         "required": [
@@ -7340,6 +8181,22 @@
         ],
         "description": "A link that was made just now."
       },
+      "NewPlayback": {
+        "type": "object",
+        "required": [
+          "title_id"
+        ],
+        "properties": {
+          "on_chromecast": {
+            "type": "boolean",
+            "description": "The film goes to a Chromecast, and not to this device."
+          },
+          "title_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewToken": {
         "allOf": [
           {
@@ -7358,6 +8215,56 @@
             }
           }
         ]
+      },
+      "NowPlaying": {
+        "type": "object",
+        "description": "Something that is being played.",
+        "required": [
+          "id",
+          "title_id",
+          "title_name",
+          "person_id",
+          "person_name",
+          "device",
+          "on_chromecast",
+          "started_at",
+          "last_used_at"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The device it was started on, or the name of the API key."
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since 1970, up to a minute behind."
+          },
+          "on_chromecast": {
+            "type": "boolean",
+            "description": "It was sent from that device to a Chromecast."
+          },
+          "person_id": {
+            "type": "string"
+          },
+          "person_name": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since 1970."
+          },
+          "title_id": {
+            "type": "string"
+          },
+          "title_name": {
+            "type": "string"
+          }
+        }
       },
       "Opening": {
         "type": "object",
@@ -7477,6 +8384,47 @@
           "outside",
           "not_sure"
         ]
+      },
+      "PlayWay": {
+        "type": "string",
+        "description": "How a web page can play a file.",
+        "enum": [
+          "native",
+          "remux",
+          "webcodecs"
+        ]
+      },
+      "PlaybackEnding": {
+        "type": "string",
+        "description": "Why a pass doesn't work any more.",
+        "enum": [
+          "signed_out",
+          "profile_switched",
+          "access_lost",
+          "switched_off",
+          "stopped",
+          "stopped_by_admin",
+          "silence",
+          "time_limit"
+        ]
+      },
+      "PlaybackPass": {
+        "type": "object",
+        "description": "A playback session with its new pass.",
+        "required": [
+          "id",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "What comes after the server's address, such as `/s/rf_v_.../video`. It is shown only now."
+          },
+          "id": {
+            "type": "string",
+            "description": "Of the playback session, for `getPlayback`, `stopPlayback` and `renewPass`."
+          }
+        }
       },
       "Reason": {
         "type": "string",
@@ -7871,6 +8819,57 @@
           }
         ],
         "description": "Who is watching now."
+      },
+      "TriedClip": {
+        "type": "object",
+        "description": "One clip, and whether it really played. Leave out what it didn't have. Every name is written as FFmpeg\ndoes, in 1 to 64 characters.",
+        "required": [
+          "way",
+          "played"
+        ],
+        "properties": {
+          "audio": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClipAudio"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "container": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as `matroska` or `mp4`: that of the file, before the page changed anything."
+          },
+          "played": {
+            "type": "boolean"
+          },
+          "subtitles": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The format, such as `ass` or `subrip`."
+          },
+          "video": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClipVideo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "way": {
+            "$ref": "#/components/schemas/PlayWay"
+          }
+        },
+        "additionalProperties": false
       },
       "Warning": {
         "oneOf": [

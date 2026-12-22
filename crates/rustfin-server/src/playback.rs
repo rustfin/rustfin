@@ -1,0 +1,1433 @@
+//! Playing a title: playback sessions, the video pass each one has, sending the file, and who is
+//! watching what.
+
+use std::io;
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Request, State},
+    http::StatusCode,
+    response::Response,
+    routing::{any, get},
+};
+use futures_util::{TryStreamExt, stream};
+use secrecy::ExposeSecret;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use tower_http::services::ServeFile;
+use utoipa::ToSchema;
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use crate::{
+    accounts::{self, Account, Change},
+    activity::What,
+    api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
+    clock::{DAY, HOUR, MINUTE, SECOND},
+    db,
+    logging::Secret,
+    sessions::{self, Admin, OrKey, SignedIn, TokenHash},
+};
+
+/// A pass nobody used for so long has ended.
+const SILENCE: i64 = 2 * HOUR;
+/// And so has every pass this long after it was made.
+const LONGEST: i64 = 24 * HOUR;
+/// How often a long answer looks again whether its pass still works.
+const CHECK_EVERY: i64 = 5 * SECOND;
+/// How long after its last use an app can still read why a playback session ended.
+const KEPT_FOR: i64 = 7 * DAY;
+
+pub fn routes() -> OpenApiRouter<App> {
+    OpenApiRouter::new()
+        .routes(routes!(start))
+        .routes(routes!(mine, stop_mine))
+        .routes(routes!(renew))
+        .routes(routes!(playing))
+        .routes(routes!(stop_any))
+}
+
+/// What a pass opens, with paths as seen from inside `/s`. Not in `/v1`, because a TV can't sign in:
+/// the description of `startPlayback` says how it works.
+pub fn files(app: App) -> Router {
+    Router::new()
+        .route("/{pass}/video", get(send))
+        .fallback(any(async || StatusCode::NOT_FOUND))
+        .with_state(app)
+}
+
+/// Why a pass doesn't work any more.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, sqlx::Type, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+#[schema(as = PlaybackEnding)]
+enum Ending {
+    /// The sign-in it was started with has ended, or the API key was removed.
+    SignedOut,
+    /// Someone opened or left a profile on the device, or it closed.
+    ProfileSwitched,
+    /// The person may not watch this title any more, or it is gone.
+    AccessLost,
+    /// The person was switched off or removed, or the household that signed the device in was switched off.
+    SwitchedOff,
+    /// The person stopped it.
+    Stopped,
+    StoppedByAdmin,
+    /// Nobody used the pass for 2 hours. `renewPass` makes a new one.
+    Silence,
+    /// The pass was 24 hours old. `renewPass` makes a new one.
+    TimeLimit,
+}
+
+impl Ending {
+    /// Whether the same playback session may go on with a new pass.
+    fn is_renewable(self) -> bool {
+        matches!(self, Self::Silence | Self::TimeLimit)
+    }
+}
+
+#[derive(FromRow)]
+struct Title {
+    id: String,
+    name: String,
+    library_id: String,
+    age_rating: Option<u8>,
+    file: String,
+}
+
+/// The title, if this person may watch it.
+async fn find_title(
+    db: &mut SqliteConnection,
+    id: &str,
+    person: &Account,
+) -> sqlx::Result<Option<Title>> {
+    let title: Option<Title> = sqlx::query_as("SELECT * FROM titles WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(title.filter(|title| {
+        let is_old_enough = match (person.rating_cap, title.age_rating) {
+            (None, _) => true,
+            (Some(cap), Some(rating)) => rating <= cap,
+            // Without a rating nobody knows, so not for a child.
+            (Some(_), None) => false,
+        };
+        is_old_enough && person.libraries.contains(&title.library_id)
+    }))
+}
+
+#[derive(FromRow)]
+struct Playback {
+    id: String,
+    session_id: String,
+    signed_in_by: String,
+    person_id: String,
+    title_id: String,
+    on_chromecast: bool,
+    switch_number: Option<i64>,
+    started_at: i64,
+    pass_made_at: i64,
+    used_at: i64,
+    ended: Option<Ending>,
+}
+
+impl Playback {
+    /// Whether its pass works, by everything as the database has it now: the title it opens, or why it
+    /// doesn't. The one place that decides it. `db` has to be a transaction, or a change in between
+    /// could give a wrong reason.
+    async fn look(
+        &self,
+        db: &mut SqliteConnection,
+        now: i64,
+    ) -> sqlx::Result<Result<Title, Ending>> {
+        if let Some(ended) = self.ended {
+            return Ok(Err(ended));
+        }
+        // First: switching off signs out too, and closes profiles.
+        let is_off = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM account_off WHERE account_id IN (?, ?))",
+        );
+        let is_off: bool = is_off
+            .bind(&self.person_id)
+            .bind(&self.signed_in_by)
+            .fetch_one(&mut *db)
+            .await?;
+        let person = accounts::find(db, &self.person_id).await?;
+        let Some(person) = person.filter(|_| !is_off) else {
+            return Ok(Err(Ending::SwitchedOff));
+        };
+        let Some(switch_number) = sessions::switch_number(db, &self.session_id, now).await? else {
+            return Ok(Err(Ending::SignedOut));
+        };
+        // A film on the TV goes on when the phone it came from gets another person.
+        if !self.on_chromecast && switch_number != self.switch_number {
+            return Ok(Err(Ending::ProfileSwitched));
+        }
+        let Some(title) = find_title(db, &self.title_id, &person).await? else {
+            return Ok(Err(Ending::AccessLost));
+        };
+        // Last, because these two don't end the playback session: anything above does.
+        if now - self.pass_made_at >= LONGEST {
+            return Ok(Err(Ending::TimeLimit));
+        }
+        if now - self.used_at >= SILENCE {
+            return Ok(Err(Ending::Silence));
+        }
+        Ok(Ok(title))
+    }
+}
+
+/// Counts as use of the pass. None: it doesn't work, and nobody hears why. The app that started it can
+/// ask with `getPlayback`.
+async fn use_pass(app: &App, pass: &TokenHash) -> Result<Option<Title>, Failure> {
+    let now = app.clock.now();
+    let mut db = app.db.begin().await?;
+    let playback: Option<Playback> = sqlx::query_as("SELECT * FROM playbacks WHERE pass_hash = ?")
+        .bind(&pass[..])
+        .fetch_optional(&mut *db)
+        .await?;
+    let Some(playback) = playback else {
+        return Ok(None);
+    };
+    let found = playback.look(&mut db, now).await?;
+    // Before the writes below: they take another connection.
+    db.rollback().await?;
+    match found {
+        Ok(title) => {
+            // Also when it is in the future, after the clock was set back.
+            if !(0..MINUTE).contains(&(now - playback.used_at)) {
+                // A full disk, for example, is no reason to cut off a film.
+                let _logged = save_use(app, &playback, now).await.map_err(Failure::from);
+            }
+            Ok(Some(title))
+        }
+        Err(ended) => {
+            // Kept, or someone who gets their access back would have a stopped film start again.
+            if !ended.is_renewable() {
+                sqlx::query("UPDATE playbacks SET ended = ? WHERE pass_hash = ? AND ended IS NULL")
+                    .bind(ended)
+                    .bind(&pass[..])
+                    .execute(&app.db)
+                    .await?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+async fn save_use(app: &App, playback: &Playback, now: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE playbacks SET used_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(&playback.id)
+        .execute(&app.db)
+        .await?;
+    // A film on the TV says nothing about who holds the phone it came from.
+    if !playback.on_chromecast {
+        let (id, number) = (&playback.session_id, playback.switch_number);
+        sessions::save_watching(&mut *app.db.acquire().await?, id, number, now).await?;
+    }
+    Ok(())
+}
+
+/// Sends the title of a pass, or the part of it that was asked for.
+async fn send(State(app): State<App>, Id(pass): Id, request: Request) -> Result<Response, Failure> {
+    let pass: TokenHash = Sha256::digest(pass).into();
+    let checked_at = app.clock.now();
+    let title = use_pass(&app, &pass).await?;
+    let title = title.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
+
+    let answer = ServeFile::new(&title.file).try_call(request).await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            tracing::error!(%error, title = title.id, "can't read the file of a title");
+            return Err(match error.kind() {
+                io::ErrorKind::NotFound => ErrorCode::NotFound.into(),
+                _ => ErrorCode::InternalServerError.into(),
+            });
+        }
+    };
+    Ok(answer.map(|body| while_it_works(app, pass, checked_at, Body::new(body))))
+}
+
+/// Passes `body` on, and cuts it off once the pass doesn't work any more.
+fn while_it_works(app: App, pass: TokenHash, checked_at: i64, body: Body) -> Body {
+    let start = (body.into_data_stream(), checked_at);
+    Body::from_stream(stream::try_unfold(
+        start,
+        move |(mut pieces, checked_at)| {
+            let app = app.clone();
+            async move {
+                let next = pieces.try_next().await.map_err(io::Error::other)?;
+                let Some(piece) = next else {
+                    return Ok(None);
+                };
+                // With the piece in hand, not before: a slow disk or a player that stopped reading can
+                // take any time to get here.
+                let now = app.clock.now();
+                if (0..CHECK_EVERY).contains(&(now - checked_at)) {
+                    return Ok(Some((piece, (pieces, checked_at))));
+                }
+                // Without an answer from the database, nobody is allowed.
+                match use_pass(&app, &pass).await {
+                    Ok(Some(_)) => Ok(Some((piece, (pieces, now)))),
+                    // An error, so the player knows that it didn't get everything.
+                    _ => Err(io::Error::other("the pass has ended")),
+                }
+            }
+        },
+    ))
+}
+
+fn new_pass() -> (Secret, TokenHash) {
+    sessions::new_token("rf_v_")
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct NewPlayback {
+    title_id: String,
+    /// The film goes to a Chromecast, and not to this device.
+    #[serde(default)]
+    on_chromecast: bool,
+}
+
+/// A playback session with its new pass.
+#[derive(Serialize, ToSchema)]
+struct PlaybackPass {
+    /// Of the playback session, for `getPlayback`, `stopPlayback` and `renewPass`.
+    id: String,
+    /// What comes after the server's address, such as `/s/rf_v_.../video`. It is shown only now.
+    address: String,
+}
+
+impl PlaybackPass {
+    fn new(id: String, pass: &Secret) -> Self {
+        #[expect(clippy::disallowed_methods, reason = "this is how the app gets it")]
+        let address = format!("/s/{}/video", pass.expose_secret());
+        Self { id, address }
+    }
+}
+
+/// Start playing a title: makes a playback session, and an address with a video pass in it.
+///
+/// Put the server's address in front of `address`, and give it to a player. It opens the file of this one
+/// title, with `GET` and `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and
+/// `Authorization`, and any website may read its answers. So don't show it or write it to a log. A player
+/// can ask for a part with `Range`, but only for one part at a time: more than one gets a 416.
+///
+/// The pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key
+/// does, when someone else is picked on this device or its profile closes, when the person is switched
+/// off or may not watch the title any more, when they or an admin stop it, after 2 hours without a
+/// request or an answer under way that is being read (at most a minute sooner), and 24 hours after it
+/// was made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a
+/// wrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.
+///
+/// Playing keeps the person's profile open on a household's device.
+///
+/// With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
+/// closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
+/// send a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second
+/// film doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.
+#[utoipa::path(
+    post,
+    path = "/me/playback",
+    operation_id = "startPlayback",
+    request_body = NewPlayback,
+    responses(
+        (status = 201, description = "The playback session, with its pass", body = PlaybackPass),
+        (status = 404, description = "No such title, or you may not watch it", body = ApiError),
+        GuardErrors,
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn start(
+    OrKey(by): OrKey<SignedIn>,
+    State(app): State<App>,
+    Input(new): Input<NewPlayback>,
+) -> Result<(StatusCode, Json<PlaybackPass>), Failure> {
+    let mut change = Change::start(&app, &by).await?;
+    let person = change.account(&by.account.id).await?;
+    let title = find_title(&mut change, &new.title_id, &person).await?;
+    let title = title.ok_or_else(|| {
+        Failure::from(ErrorCode::NotFound).message("There is no such title in your libraries.")
+    })?;
+    let (pass, hash) = new_pass();
+    let (id, now) = (db::random_id(), app.clock.now());
+    let session = &by.session;
+    let signed_in_by = session
+        .household
+        .as_ref()
+        .map_or(&person.id, |home| &home.id);
+    sqlx::query(
+        "INSERT INTO playbacks (id, session_id, signed_in_by, person_id, title_id, on_chromecast,
+             switch_number, started_at, pass_hash, pass_made_at, used_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?8)",
+    )
+    .bind(&id)
+    .bind(&session.id)
+    .bind(signed_in_by)
+    .bind(&person.id)
+    .bind(&new.title_id)
+    .bind(new.on_chromecast)
+    .bind(session.switch_number)
+    .bind(now)
+    .bind(&hash[..])
+    .execute(&mut **change)
+    .await?;
+    if !new.on_chromecast {
+        sessions::save_watching(&mut change, &session.id, session.switch_number, now).await?;
+    }
+    let about = (&*new.title_id, &*title.name);
+    change.save(What::PlaybackStarted, about).await?;
+    Ok((StatusCode::CREATED, Json(PlaybackPass::new(id, &pass))))
+}
+
+fn not_found() -> Failure {
+    Failure::from(ErrorCode::NotFound).message("There is no such playback session.")
+}
+
+async fn find_mine(
+    db: &mut SqliteConnection,
+    id: &str,
+    person: &Account,
+) -> Result<Playback, Failure> {
+    let found = sqlx::query_as("SELECT * FROM playbacks WHERE id = ? AND person_id = ?")
+        .bind(id)
+        .bind(&person.id)
+        .fetch_optional(db)
+        .await?;
+    found.ok_or_else(not_found)
+}
+
+/// One of your own playback sessions.
+#[derive(Serialize, ToSchema)]
+struct MyPlayback {
+    id: String,
+    title_id: String,
+    on_chromecast: bool,
+    /// Milliseconds since 1970.
+    started_at: i64,
+    /// Why its pass doesn't work any more. None: it works.
+    ended: Option<Ending>,
+}
+
+/// Whether one of your playback sessions still goes on, and if not, why. From any of your devices.
+///
+/// Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with
+/// `renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7
+/// days after its last use.
+#[utoipa::path(
+    get,
+    path = "/me/playback/{id}",
+    operation_id = "getPlayback",
+    params(("id" = String, Path)),
+    responses(
+        (status = 200, description = "The playback session", body = MyPlayback),
+        (status = 404, description = "Not one of yours", body = ApiError),
+        GuardErrors,
+        CommonErrors,
+    )
+)]
+async fn mine(
+    OrKey(by): OrKey<SignedIn>,
+    State(app): State<App>,
+    Id(id): Id,
+) -> Result<Json<MyPlayback>, Failure> {
+    let mut db = app.db.begin().await?;
+    let playback = find_mine(&mut db, &id, &by.account).await?;
+    let ended = playback.look(&mut db, app.clock.now()).await?.err();
+    Ok(Json(MyPlayback {
+        id: playback.id,
+        title_id: playback.title_id,
+        on_chromecast: playback.on_chromecast,
+        started_at: playback.started_at,
+        ended,
+    }))
+}
+
+/// Stop one of your playback sessions, from any of your devices. It can't go on after that.
+#[utoipa::path(
+    delete,
+    path = "/me/playback/{id}",
+    operation_id = "stopPlayback",
+    params(("id" = String, Path)),
+    responses(
+        (status = 204, description = "Stopped, or it had ended already"),
+        (status = 404, description = "Not one of yours", body = ApiError),
+        GuardErrors,
+        CommonErrors,
+    )
+)]
+async fn stop_mine(
+    OrKey(by): OrKey<SignedIn>,
+    State(app): State<App>,
+    Id(id): Id,
+) -> Result<StatusCode, Failure> {
+    let mut db = db::change(&app.db).await?;
+    by.again(&mut db, app.clock.now()).await?;
+    find_mine(&mut db, &id, &by.account).await?;
+    stop(&mut db, &id, Ending::Stopped).await?;
+    db.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether there was something left to stop. Also one that only waits for a new pass.
+async fn stop(db: &mut SqliteConnection, id: &str, how: Ending) -> sqlx::Result<bool> {
+    let stopped = sqlx::query("UPDATE playbacks SET ended = ? WHERE id = ? AND ended IS NULL")
+        .bind(how)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(stopped.rows_affected() > 0)
+}
+
+/// Go on with a playback session after `silence` or `time_limit`, with a new pass.
+///
+/// Only from the sign-in or API key that started it, for the same person, and only if they may still watch
+/// the title. The old address never works again.
+#[utoipa::path(
+    post,
+    path = "/me/playback/{id}/pass",
+    operation_id = "renewPass",
+    params(("id" = String, Path)),
+    responses(
+        (status = 200, description = "The new pass", body = PlaybackPass),
+        (status = 404, description = "Not one of yours, or started on another device", body = ApiError),
+        (status = 409, description = "The pass still works, or this playback session is over", body = ApiError),
+        GuardErrors,
+        CommonErrors,
+    )
+)]
+async fn renew(
+    OrKey(by): OrKey<SignedIn>,
+    State(app): State<App>,
+    Id(id): Id,
+) -> Result<Json<PlaybackPass>, Failure> {
+    let mut db = db::change(&app.db).await?;
+    let now = app.clock.now();
+    by.again(&mut db, now).await?;
+    let playback = find_mine(&mut db, &id, &by.account).await?;
+    if playback.session_id != by.session.id {
+        return Err(not_found());
+    }
+    let refuse = |message| Err(Failure::from(ErrorCode::Conflict).message(message));
+    match playback.look(&mut db, now).await? {
+        Ok(_) => return refuse("The pass of this playback session still works."),
+        Err(ended) if ended.is_renewable() => {}
+        Err(_) => return refuse("This playback session is over. Start the title again."),
+    }
+    let (pass, hash) = new_pass();
+    sqlx::query(
+        "UPDATE playbacks SET pass_hash = ?1, pass_made_at = ?2, used_at = ?2 WHERE id = ?3",
+    )
+    .bind(&hash[..])
+    .bind(now)
+    .bind(&id)
+    .execute(&mut *db)
+    .await?;
+    if !playback.on_chromecast {
+        let (session, number) = (&playback.session_id, playback.switch_number);
+        sessions::save_watching(&mut db, session, number, now).await?;
+    }
+    db.commit().await?;
+    Ok(Json(PlaybackPass::new(id, &pass)))
+}
+
+/// Something that is being played.
+#[derive(Serialize, ToSchema)]
+struct NowPlaying {
+    id: String,
+    title_id: String,
+    title_name: String,
+    person_id: String,
+    person_name: String,
+    /// The device it was started on, or the name of the API key.
+    device: String,
+    /// It was sent from that device to a Chromecast.
+    on_chromecast: bool,
+    /// Milliseconds since 1970.
+    started_at: i64,
+    /// Milliseconds since 1970, up to a minute behind.
+    last_used_at: i64,
+}
+
+/// Who is watching what, and on which device: every playback session with a pass that works. A player that
+/// was closed without `stopPlayback` stays in it for 2 hours. For admins.
+#[utoipa::path(
+    get,
+    path = "/playback",
+    operation_id = "listPlayback",
+    responses((status = 200, description = "The last started first", body = Vec<NowPlaying>), GuardErrors, CommonErrors)
+)]
+async fn playing(
+    OrKey(_by): OrKey<Admin>,
+    State(app): State<App>,
+) -> Result<Json<Vec<NowPlaying>>, Failure> {
+    let now = app.clock.now();
+    let mut db = app.db.begin().await?;
+    // `look` decides. This only leaves out what it would refuse anyway.
+    let open: Vec<Playback> = sqlx::query_as(
+        "SELECT * FROM playbacks WHERE ended IS NULL AND used_at > ? ORDER BY started_at DESC, id",
+    )
+    .bind(now - SILENCE)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut playing = Vec::new();
+    for playback in open {
+        let Ok(title) = playback.look(&mut db, now).await? else {
+            continue;
+        };
+        let (person_name, device) = sqlx::query_as(
+            "SELECT (SELECT name FROM accounts WHERE id = ?1),
+                 (SELECT device FROM sessions WHERE id = ?2 UNION ALL SELECT name FROM api_keys WHERE id = ?2)",
+        )
+        .bind(&playback.person_id)
+        .bind(&playback.session_id)
+        .fetch_one(&mut *db)
+        .await?;
+        playing.push(NowPlaying {
+            id: playback.id,
+            title_id: playback.title_id,
+            title_name: title.name,
+            person_id: playback.person_id,
+            person_name,
+            device,
+            on_chromecast: playback.on_chromecast,
+            started_at: playback.started_at,
+            last_used_at: playback.used_at,
+        });
+    }
+    Ok(Json(playing))
+}
+
+/// Stop anyone's playback session. It can't go on after that, but they can start the title again. For admins.
+#[utoipa::path(
+    delete,
+    path = "/playback/{id}",
+    operation_id = "stopAnyPlayback",
+    params(("id" = String, Path)),
+    responses(
+        (status = 204, description = "Stopped, or it had ended already"),
+        (status = 404, description = "No such playback session", body = ApiError),
+        GuardErrors,
+        CommonErrors,
+    )
+)]
+async fn stop_any(
+    OrKey(by): OrKey<Admin>,
+    State(app): State<App>,
+    Id(id): Id,
+) -> Result<StatusCode, Failure> {
+    let mut change = Change::start(&app, &by).await?;
+    let person: Option<String> = sqlx::query_scalar("SELECT person_id FROM playbacks WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&mut **change)
+        .await?;
+    let person = person.ok_or_else(not_found)?;
+    if stop(&mut change, &id, Ending::StoppedByAdmin).await? {
+        // Someone who was removed has no name any more.
+        let name = accounts::find(&mut change, &person).await?;
+        let name = name.map(|person| person.name).unwrap_or_default();
+        change.save(What::PlaybackStopped, (&person, &name)).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_ended(db: &SqlitePool, now: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM playbacks WHERE used_at <= ?")
+        .bind(now - KEPT_FOR)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::SocketAddr, time::Duration};
+
+    use axum::{
+        body::{BodyDataStream, Bytes, to_bytes},
+        extract::ConnectInfo,
+        http::HeaderMap,
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::testing::{PASSWORD, TestServer, Tv};
+
+    const MINUTES: u64 = 60;
+    const HOURS: u64 = 60 * MINUTES;
+
+    /// More than one piece of a long answer, and more than is read ahead.
+    fn film() -> Vec<u8> {
+        (0..1_000_000_u32).map(|n| (n / 7) as u8).collect()
+    }
+
+    /// `robin` belongs to the household `home`, reaches one library, and it has the title `film`.
+    struct Home {
+        server: TestServer,
+        admin: String,
+        household: String,
+        robin: String,
+        library: String,
+        /// Shows robin's profile.
+        tv: Tv,
+    }
+
+    impl Home {
+        async fn new() -> Self {
+            let server = TestServer::new().await;
+            let admin = server.admin().await;
+            let household = server.add_household(&admin, "home").await;
+            let library = server.add_library(&admin, "Films").await;
+            server.add_title(&library, "film", Some(12), &film()).await;
+            let robin = server.add(&admin, "robin", "regular").await;
+            let rights = json!({"household_id": household, "libraries": [library]});
+            server.change(&admin, &robin, rights).await;
+            let mut tv = server.tv("home").await;
+            assert_eq!(server.switch(&mut tv, &robin, json!({})).await.status, 200);
+            Self {
+                server,
+                admin,
+                household,
+                robin,
+                library,
+                tv,
+            }
+        }
+
+        async fn play(&self, on_chromecast: bool) -> (String, String) {
+            let new = json!({"title_id": "film", "on_chromecast": on_chromecast});
+            let started = self.server.ask_tv(&self.tv, "POST /v1/me/playback", new);
+            started_with(&started.await.body)
+        }
+
+        async fn admin(&self, what: &str, body: Value) {
+            let answer = self.server.ask(&self.admin, what, body).await;
+            assert!(answer.status < 300, "{what}: {}", answer.body);
+        }
+
+        async fn sql(&self, query: &'static str) {
+            let done = sqlx::raw_sql(query).execute(&self.server.app.db).await;
+            done.unwrap();
+        }
+
+        async fn status(&self, address: &str) -> u16 {
+            ask(&self.server, "HEAD", address, &[])
+                .await
+                .status()
+                .as_u16()
+        }
+
+        fn wait(&self, seconds: u64) {
+            self.server.app.clock.move_on(Duration::from_secs(seconds));
+        }
+
+        /// As nobody could ask any more once they are signed out.
+        async fn ended(&self, id: &str) -> Option<Ending> {
+            let mut db = self.server.app.db.begin().await.unwrap();
+            let playback = sqlx::query_as::<_, Playback>("SELECT * FROM playbacks WHERE id = ?");
+            let playback = playback.bind(id).fetch_one(&mut *db).await.unwrap();
+            let now = self.server.app.clock.now();
+            playback.look(&mut db, now).await.unwrap().err()
+        }
+
+        /// Opens the film and reads the first piece.
+        async fn long_answer(&self, address: &str) -> BodyDataStream {
+            let mut pieces = ask(&self.server, "GET", address, &[])
+                .await
+                .into_body()
+                .into_data_stream();
+            assert!(!pieces.try_next().await.unwrap().unwrap().is_empty());
+            pieces
+        }
+    }
+
+    fn started_with(body: &Value) -> (String, String) {
+        let text = |name: &str| body[name].as_str().unwrap().to_owned();
+        (text("id"), text("address"))
+    }
+
+    async fn ask(
+        server: &TestServer,
+        method: &str,
+        address: &str,
+        headers: &[(&str, &str)],
+    ) -> Response {
+        let peer = SocketAddr::from(([203, 0, 113, 9], 40000));
+        let mut request = Request::builder().method(method).uri(address);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.extension(ConnectInfo(peer)).body(Body::empty());
+        let answer = server.router.clone().oneshot(request.unwrap()).await;
+        answer.unwrap()
+    }
+
+    async fn read(answer: Response) -> (u16, HeaderMap, Bytes) {
+        let (parts, body) = answer.into_parts();
+        let body = to_bytes(body, 2_000_000).await.unwrap();
+        (parts.status.as_u16(), parts.headers, body)
+    }
+
+    #[tokio::test]
+    async fn a_pass_opens_its_title_for_any_website_and_in_parts() {
+        let home = Home::new().await;
+        let (server, film) = (&home.server, film());
+        let (_, address) = home.play(false).await;
+        assert!(address.starts_with("/s/rf_v_") && address.ends_with("/video"));
+
+        // What a browser adds doesn't matter, also when it is wrong.
+        let foreign = [
+            ("origin", "https://cast.example"),
+            ("cookie", "rustfin_http=rf_s_wrong"),
+            ("authorization", "Bearer rf_s_wrong"),
+        ];
+        let (status, headers, body) = read(ask(server, "GET", &address, &foreign).await).await;
+        assert_eq!((status, &body[..]), (200, &film[..]));
+        for (name, value) in [
+            ("access-control-allow-origin", "*"),
+            (
+                "access-control-expose-headers",
+                "accept-ranges,content-length,content-range",
+            ),
+            ("accept-ranges", "bytes"),
+            ("content-type", "video/mp4"),
+            ("content-length", "1000000"),
+        ] {
+            assert_eq!(headers[name], value, "{name}");
+        }
+        for name in ["access-control-allow-credentials", "set-cookie"] {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+
+        for (range, status, expected, size) in [
+            ("bytes=0-9", 206, &film[..10], "bytes 0-9/1000000"),
+            (
+                "bytes=999990-",
+                206,
+                &film[999_990..],
+                "bytes 999990-999999/1000000",
+            ),
+            (
+                "bytes=-5",
+                206,
+                &film[999_995..],
+                "bytes 999995-999999/1000000",
+            ),
+            (
+                "bytes=1000000-",
+                416,
+                &br#"{"error":"bad_request"}"#[..],
+                "bytes */1000000",
+            ),
+            (
+                "bytes=0-1,5-6",
+                416,
+                br#"{"error":"bad_request"}"#,
+                "bytes */1000000",
+            ),
+        ] {
+            let answer = read(ask(server, "GET", &address, &[("range", range)]).await).await;
+            assert_eq!((answer.0, &answer.2[..]), (status, expected), "{range}");
+            assert_eq!(answer.1["content-range"], size, "{range}");
+        }
+        let (status, headers, body) = read(ask(server, "HEAD", &address, &[]).await).await;
+        assert_eq!((status, body.len()), (200, 0));
+        assert_eq!(headers["content-length"], "1000000");
+
+        let before = [
+            ("origin", "https://cast.example"),
+            ("access-control-request-method", "GET"),
+            ("access-control-request-headers", "range,accept-encoding"),
+        ];
+        let (status, headers, _) = read(ask(server, "OPTIONS", &address, &before).await).await;
+        assert_eq!(status, 200);
+        assert_eq!(headers["access-control-allow-origin"], "*");
+        assert_eq!(
+            headers["access-control-allow-headers"],
+            "range,accept-encoding"
+        );
+        assert_eq!(ask(server, "POST", &address, &[]).await.status(), 405);
+
+        // Nothing tells a pass that ended from one that never was.
+        let (id, ended) = home.play(false).await;
+        let stop = format!("DELETE /v1/me/playback/{id}");
+        assert_eq!(
+            server.ask_tv(&home.tv, &stop, Value::Null).await.status,
+            204
+        );
+        let other_file = address.replace("/video", "/other");
+        for wrong in [
+            &*ended,
+            "/s/rf_v_made-up/video",
+            "/s/%FF/video",
+            &other_file,
+            "/s/",
+            "/s",
+        ] {
+            let (status, _, body) = read(ask(server, "GET", wrong, &[]).await).await;
+            assert_eq!(
+                (status, &body[..]),
+                (404, &br#"{"error":"not_found"}"#[..]),
+                "{wrong}"
+            );
+        }
+        assert_eq!(home.status(&address).await, 200);
+
+        let saved: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT pass_hash FROM playbacks ORDER BY rowid")
+                .fetch_all(&server.app.db)
+                .await
+                .unwrap();
+        let pass = address.split('/').nth(2).unwrap();
+        assert_eq!(saved[0], Sha256::digest(pass)[..]);
+    }
+
+    #[tokio::test]
+    async fn people_start_only_what_they_may_watch() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let films = server.add_library(&admin, "Films").await;
+        let others = server.add_library(&admin, "Others").await;
+        for (library, name, rating) in [
+            (&films, "for-6", Some(6)),
+            (&films, "for-12", Some(12)),
+            (&films, "unrated", None),
+            (&others, "elsewhere", Some(0)),
+        ] {
+            server.add_title(library, name, rating, b"film").await;
+        }
+        let sam = server.add(&admin, "sam", "regular").await;
+        let rights = json!({"libraries": [films], "rating_cap": 6});
+        server.change(&admin, &sam, rights).await;
+        let kid = server.sign_in("sam", PASSWORD).await;
+        let robin = server.add(&admin, "robin", "regular").await;
+        server
+            .change(&admin, &robin, json!({"libraries": [films]}))
+            .await;
+        let robin = server.sign_in("robin", PASSWORD).await;
+        let (key, _) = server.add_key(&robin).await;
+        for (title, expected) in [
+            ("for-6", [201, 201, 201, 201]),
+            ("for-12", [404, 201, 201, 201]),
+            ("unrated", [404, 201, 201, 201]),
+            ("elsewhere", [404, 404, 404, 201]),
+            ("none", [404, 404, 404, 404]),
+        ] {
+            for (token, expected) in [&kid, &robin, &key, &admin].into_iter().zip(expected) {
+                let new = json!({"title_id": title});
+                let answer = server.ask(token, "POST /v1/me/playback", new).await;
+                assert_eq!(answer.status, expected, "{title}: {}", answer.body);
+                if expected == 201 {
+                    let (_, address) = started_with(&answer.body);
+                    assert_eq!(ask(&server, "GET", &address, &[]).await.status(), 200);
+                }
+            }
+        }
+    }
+
+    /// What ends a film on the device itself, and what of that ends one on a Chromecast.
+    #[tokio::test]
+    async fn every_ending_cuts_off_a_long_answer_and_keeps_its_reason() {
+        for case in [
+            "sign out",
+            "sign out by an admin",
+            "new household password",
+            "household off",
+            "household removed",
+            "person off",
+            "person off and on again",
+            "person removed",
+            "library taken",
+            "library removed",
+            "lower cap",
+            "title gone",
+            "own stop",
+            "admin stop",
+            "silence",
+            "too long",
+            "another profile",
+            "same profile again",
+            "picker",
+            "nothing",
+        ] {
+            for on_chromecast in [false, true] {
+                let mut home = Home::new().await;
+                let (id, address) = home.play(on_chromecast).await;
+                let mut film = home.long_answer(&address).await;
+                let person = format!("/v1/accounts/{}", home.robin);
+                let household = format!("/v1/accounts/{}", home.household);
+                let none = Value::Null;
+                let expected = match case {
+                    "sign out" => {
+                        let out = home
+                            .server
+                            .ask_tv(&home.tv, "POST /v1/sign-out", none)
+                            .await;
+                        assert_eq!(out.status, 204);
+                        Some(Ending::SignedOut)
+                    }
+                    "sign out by an admin" => {
+                        let devices = home.server.ask(&home.admin, "GET /v1/devices", none).await;
+                        let devices = devices.body.as_array().unwrap().clone();
+                        let tv = devices.iter().find(|one| one["account_name"] == "home");
+                        let tv = tv.unwrap()["id"].as_str().unwrap();
+                        home.admin(&format!("DELETE /v1/devices/{tv}"), Value::Null)
+                            .await;
+                        Some(Ending::SignedOut)
+                    }
+                    "new household password" => {
+                        let what = format!("POST {household}/reset-link");
+                        let link = home.server.ask(&home.admin, &what, none).await;
+                        let path = link.body["path"].as_str().unwrap();
+                        let secret = path.split_once('#').unwrap().1;
+                        let new = json!({"secret": secret, "password": "nine purple kites"});
+                        let set = home
+                            .server
+                            .ask_with("POST /v1/reset-password", new, &[])
+                            .await;
+                        assert_eq!(set.status, 200);
+                        Some(Ending::SignedOut)
+                    }
+                    "household off" => {
+                        home.admin(&format!("POST {household}/switch-off"), none)
+                            .await;
+                        Some(Ending::SwitchedOff)
+                    }
+                    "household removed" => {
+                        home.admin(&format!("DELETE {household}"), none).await;
+                        Some(Ending::SignedOut)
+                    }
+                    "person off" => {
+                        home.admin(&format!("POST {person}/switch-off"), none).await;
+                        Some(Ending::SwitchedOff)
+                    }
+                    // Nobody asked for the film in between.
+                    "person off and on again" => {
+                        home.admin(&format!("POST {person}/switch-off"), none.clone())
+                            .await;
+                        home.admin(&format!("POST {person}/switch-on"), none).await;
+                        Some(Ending::SwitchedOff)
+                    }
+                    "person removed" => {
+                        home.admin(&format!("DELETE {person}"), none).await;
+                        Some(Ending::SwitchedOff)
+                    }
+                    "library taken" => {
+                        home.admin(&format!("PATCH {person}"), json!({"libraries": []}))
+                            .await;
+                        Some(Ending::AccessLost)
+                    }
+                    "library removed" => {
+                        let library = format!("DELETE /v1/libraries/{}", home.library);
+                        home.admin(&library, none).await;
+                        Some(Ending::AccessLost)
+                    }
+                    "lower cap" => {
+                        home.admin(&format!("PATCH {person}"), json!({"rating_cap": 11}))
+                            .await;
+                        Some(Ending::AccessLost)
+                    }
+                    "title gone" => {
+                        home.sql("DELETE FROM titles").await;
+                        Some(Ending::AccessLost)
+                    }
+                    "own stop" => {
+                        let what = format!("DELETE /v1/me/playback/{id}");
+                        let stopped = home.server.ask_tv(&home.tv, &what, none).await;
+                        assert_eq!(stopped.status, 204);
+                        Some(Ending::Stopped)
+                    }
+                    "admin stop" => {
+                        home.admin(&format!("DELETE /v1/playback/{id}"), none).await;
+                        Some(Ending::StoppedByAdmin)
+                    }
+                    "silence" => {
+                        home.wait(2 * HOURS);
+                        Some(Ending::Silence)
+                    }
+                    "too long" => {
+                        for _ in 0..23 {
+                            home.wait(HOURS);
+                            assert_eq!(home.status(&address).await, 200);
+                        }
+                        home.wait(HOURS);
+                        Some(Ending::TimeLimit)
+                    }
+                    "another profile" | "same profile again" | "picker" => {
+                        let to = match case {
+                            "another profile" => {
+                                home.server.add(&home.admin, "sam", "regular").await
+                            }
+                            "picker" => String::new(),
+                            _ => home.robin.clone(),
+                        };
+                        if case == "another profile" {
+                            let moved = json!({"household_id": home.household});
+                            home.server.change(&home.admin, &to, moved).await;
+                        }
+                        let switched = home.server.switch(&mut home.tv, &to, json!({})).await;
+                        assert_eq!(switched.status, 200, "{}", switched.body);
+                        (!on_chromecast).then_some(Ending::ProfileSwitched)
+                    }
+                    _ => None,
+                };
+                let case = format!("{case}, on a Chromecast: {on_chromecast}");
+                assert_eq!(home.ended(&id).await, expected, "{case}");
+                home.wait(5);
+                let next = film.try_next().await;
+                assert_eq!(next.is_err(), expected.is_some(), "{case}");
+                let status = if expected.is_some() { 404 } else { 200 };
+                assert_eq!(home.status(&address).await, status, "{case}");
+                assert_eq!(home.ended(&id).await, expected, "{case}");
+            }
+        }
+    }
+
+    /// The first check of a piece can be long ago when it is ready to go.
+    #[tokio::test]
+    async fn a_piece_is_checked_when_it_is_sent_not_when_it_was_asked_for() {
+        let home = Home::new().await;
+        let (id, address) = home.play(false).await;
+        let pass = Sha256::digest(address.split('/').nth(2).unwrap()).into();
+        let app = home.server.app.clone();
+        // A disk that takes 5 seconds, and in that time the film is stopped.
+        let slow = stream::once(async move {
+            app.clock.move_on(Duration::from_secs(5));
+            stop(&mut app.db.acquire().await.unwrap(), &id, Ending::Stopped)
+                .await
+                .unwrap();
+            Ok::<_, io::Error>("piece")
+        });
+        let app = home.server.app.clone();
+        let now = app.clock.now();
+        let sent = while_it_works(app, pass, now, Body::from_stream(slow));
+        assert!(to_bytes(sent, 100).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reading_on_keeps_a_pass_and_a_profile_in_use() {
+        let mut home = Home::new().await;
+        let (id, address) = home.play(false).await;
+        let mut film = home.long_answer(&address).await;
+        // Five hours of one answer, with no other request.
+        for _ in 0..5 {
+            home.wait(HOURS);
+            assert!(film.try_next().await.unwrap().is_some());
+        }
+        assert_eq!(home.ended(&id).await, None);
+        assert_eq!(home.server.watching(&mut home.tv).await, "robin");
+
+        // Written once a minute, whatever the player does.
+        let used = async || -> (i64, i64) {
+            let query =
+                "SELECT p.used_at, s.used_at FROM playbacks p JOIN sessions s ON s.id = session_id";
+            let query = sqlx::query_as(query);
+            query.fetch_one(&home.server.app.db).await.unwrap()
+        };
+        let before = used().await;
+        home.wait(50);
+        assert_eq!(home.status(&address).await, 200);
+        assert_eq!(used().await, before);
+        home.wait(10);
+        assert_eq!(home.status(&address).await, 200);
+        let after = used().await;
+        assert!(after.0 >= before.0 + MINUTE && after.1 >= before.1 + MINUTE);
+    }
+
+    #[tokio::test]
+    async fn a_start_the_app_calls_background_still_keeps_the_profile_open() {
+        let mut home = Home::new().await;
+        home.wait(4 * HOURS - 30);
+        let token = format!("Bearer {}", home.tv.token);
+        let headers = [
+            ("authorization", &*token),
+            ("rustfin-switch-number", &home.tv.number),
+            ("rustfin-background", "1"),
+        ];
+        let new = json!({"title_id": "film"});
+        let started = home
+            .server
+            .ask_with("POST /v1/me/playback", new, &headers)
+            .await;
+        let (_, address) = started_with(&started.body);
+        home.wait(40);
+        assert_eq!(home.server.watching(&mut home.tv).await, "robin");
+        assert_eq!(home.status(&address).await, 200);
+    }
+
+    #[tokio::test]
+    async fn a_film_on_a_chromecast_outlives_the_profile_and_doesnt_hold_it_open() {
+        let mut home = Home::new().await;
+        let (id, address) = home.play(true).await;
+        // Paused all evening. Only the page on the Chromecast says something.
+        for _ in 0..10 {
+            home.wait(HOURS / 2);
+            assert_eq!(home.status(&address).await, 200);
+        }
+        assert_eq!(
+            home.server.watching(&mut home.tv).await,
+            "",
+            "back to the picker"
+        );
+        assert_eq!(home.status(&address).await, 200);
+
+        // A second film, perhaps on another TV. The one it replaces goes silent.
+        let robin = home.robin.clone();
+        home.server.switch(&mut home.tv, &robin, json!({})).await;
+        let (_, second) = home.play(true).await;
+        home.wait(HOURS + HOURS / 2);
+        assert_eq!(home.status(&second).await, 200);
+        home.wait(HOURS / 2);
+        assert_eq!(home.ended(&id).await, Some(Ending::Silence));
+        assert_eq!(home.status(&second).await, 200);
+
+        // The person themselves can stop it from another device.
+        let phone = home.server.sign_in("robin", PASSWORD).await;
+        let (id, address) = home.play(true).await;
+        let what = format!("DELETE /v1/me/playback/{id}");
+        assert_eq!(
+            home.server.ask(&phone, &what, Value::Null).await.status,
+            204
+        );
+        assert_eq!(home.status(&address).await, 404);
+    }
+
+    #[tokio::test]
+    async fn lost_access_that_a_player_ran_into_stays_the_end() {
+        let home = Home::new().await;
+        let (id, address) = home.play(false).await;
+        let person = format!("PATCH /v1/accounts/{}", home.robin);
+        home.admin(&person, json!({"libraries": []})).await;
+        assert_eq!(home.status(&address).await, 404);
+        home.admin(&person, json!({"libraries": [home.library]}))
+            .await;
+        assert_eq!(home.status(&address).await, 404);
+        assert_eq!(home.ended(&id).await, Some(Ending::AccessLost));
+    }
+
+    /// The device goes back to the picker after the guard let the request in.
+    #[tokio::test]
+    async fn nothing_is_done_for_someone_who_left_a_moment_ago() {
+        let mut home = Home::new().await;
+        let (id, _) = home.play(true).await;
+        home.wait(2 * HOURS);
+        let mut guards = Vec::new();
+        for _ in 0..3 {
+            guards.push(home.tv.guard::<OrKey<SignedIn>>(&home.server).await);
+        }
+        let mut by = guards.into_iter();
+        let mut by = || by.next().unwrap();
+        let left = home.server.switch(&mut home.tv, "", json!({})).await;
+        assert_eq!(left.status, 200);
+        let app = || State(home.server.app.clone());
+        let new = Input(NewPlayback {
+            title_id: "film".into(),
+            on_chromecast: false,
+        });
+        let errors = [
+            start(by(), app(), new).await.err(),
+            renew(by(), app(), Id(id.clone())).await.err(),
+            stop_mine(by(), app(), Id(id.clone())).await.err(),
+        ];
+        for error in errors {
+            assert!(matches!(error.unwrap().error, ErrorCode::ProfileChanged));
+        }
+        assert_eq!(home.ended(&id).await, Some(Ending::Silence));
+    }
+
+    #[tokio::test]
+    async fn a_key_plays_until_it_is_removed() {
+        let home = Home::new().await;
+        let phone = home.server.sign_in("robin", PASSWORD).await;
+        let (key, key_id) = home.server.add_key(&phone).await;
+        let new = json!({"title_id": "film"});
+        let started = home.server.ask(&key, "POST /v1/me/playback", new).await;
+        let (id, address) = started_with(&started.body);
+        assert_eq!(home.status(&address).await, 200);
+        let remove = format!("DELETE /v1/me/api-keys/{key_id}");
+        assert_eq!(
+            home.server.ask(&phone, &remove, Value::Null).await.status,
+            204
+        );
+        assert_eq!(home.status(&address).await, 404);
+        assert_eq!(home.ended(&id).await, Some(Ending::SignedOut));
+    }
+
+    #[tokio::test]
+    async fn a_new_pass_comes_only_after_silence_or_the_time_limit() {
+        let home = Home::new().await;
+        let renew = async |home: &Home, tv: &Tv, id: &str| {
+            let what = format!("POST /v1/me/playback/{id}/pass");
+            home.server.ask_tv(tv, &what, Value::Null).await
+        };
+        let (id, old) = home.play(false).await;
+        assert_eq!(renew(&home, &home.tv, &id).await.status, 409, "it works");
+        let mut film = home.long_answer(&old).await;
+        home.wait(2 * HOURS);
+        let what = format!("GET /v1/me/playback/{id}");
+        let mine = home.server.ask_tv(&home.tv, &what, Value::Null).await;
+        assert_eq!(mine.body["ended"], "silence");
+
+        // The same person on another device of theirs may look, but not go on with it.
+        let phone = home.server.sign_in("robin", PASSWORD).await;
+        assert_eq!(
+            home.server.ask(&phone, &what, Value::Null).await.status,
+            200
+        );
+        let pass = format!("POST /v1/me/playback/{id}/pass");
+        assert_eq!(
+            home.server.ask(&phone, &pass, Value::Null).await.status,
+            404
+        );
+        // For anyone else it isn't there.
+        assert_eq!(
+            home.server
+                .ask(&home.admin, &what, Value::Null)
+                .await
+                .status,
+            404
+        );
+        let stop = format!("DELETE /v1/me/playback/{id}");
+        assert_eq!(
+            home.server
+                .ask(&home.admin, &stop, Value::Null)
+                .await
+                .status,
+            404
+        );
+
+        let renewed = renew(&home, &home.tv, &id).await;
+        assert_eq!(renewed.status, 200, "{}", renewed.body);
+        let (same, new) = started_with(&renewed.body);
+        assert_eq!(same, id);
+        assert_eq!(
+            (home.status(&old).await, home.status(&new).await),
+            (404, 200)
+        );
+        assert!(film.try_next().await.is_err(), "sent with the old pass");
+
+        // Access as it is at that moment.
+        home.wait(2 * HOURS);
+        home.sql("UPDATE accounts SET rating_cap = 6 WHERE name = 'robin'")
+            .await;
+        assert_eq!(renew(&home, &home.tv, &id).await.status, 409);
+
+        // An admin's stop is final, also when the pass had ended already.
+        let mut home = Home::new().await;
+        let (id, _) = home.play(false).await;
+        home.wait(2 * HOURS);
+        home.admin(&format!("DELETE /v1/playback/{id}"), Value::Null)
+            .await;
+        assert_eq!(renew(&home, &home.tv, &id).await.status, 409);
+        assert_eq!(home.ended(&id).await, Some(Ending::StoppedByAdmin));
+
+        // Silence, and then a switch to someone else and back.
+        let (id, _) = home.play(false).await;
+        let (cast, _) = home.play(true).await;
+        home.wait(2 * HOURS);
+        let robin = home.robin.clone();
+        assert_eq!(
+            home.server
+                .switch(&mut home.tv, &robin, json!({}))
+                .await
+                .status,
+            200
+        );
+        assert_eq!(renew(&home, &home.tv, &id).await.status, 409);
+        assert_eq!(renew(&home, &home.tv, &cast).await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn admins_see_who_is_watching_what_and_can_stop_it() {
+        let home = Home::new().await;
+        let (id, address) = home.play(true).await;
+        let (_, stopped) = home.play(false).await;
+        let list = async || {
+            let answer = home
+                .server
+                .ask(&home.admin, "GET /v1/playback", Value::Null)
+                .await;
+            answer.body.as_array().unwrap().clone()
+        };
+        assert_eq!(list().await.len(), 2);
+        // A person who loses access is no longer watching, also before the player notices.
+        home.sql("UPDATE playbacks SET title_id = 'gone' WHERE on_chromecast = 0")
+            .await;
+        assert_eq!(home.status(&stopped).await, 404);
+        let playing = list().await;
+        assert_eq!(playing.len(), 1);
+        let shown = &playing[0];
+        assert_eq!(
+            json!([
+                shown["id"],
+                shown["title_name"],
+                shown["person_name"],
+                shown["device"],
+                shown["on_chromecast"]
+            ]),
+            json!([id, "film", "robin", "Unknown device", true])
+        );
+        let stop = format!("DELETE /v1/playback/{id}");
+        // The second time there is nothing left to stop, and nothing to write down.
+        home.admin(&stop, Value::Null).await;
+        home.admin(&stop, Value::Null).await;
+        assert_eq!(home.status(&address).await, 404);
+        assert!(list().await.is_empty());
+        let none = home
+            .server
+            .ask(&home.admin, "DELETE /v1/playback/none", Value::Null)
+            .await;
+        assert_eq!(none.status, 404);
+
+        let activity = home
+            .server
+            .ask(&home.admin, "GET /v1/activity", Value::Null)
+            .await;
+        let lines = activity.body["activity"].as_array().unwrap()[..3].iter();
+        let lines = lines.map(|line| json!([line["what"], line["subject_name"], line["by_name"]]));
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            [
+                json!(["playback_stopped", "robin", "alex"]),
+                json!(["playback_started", "film", "robin"]),
+                json!(["playback_started", "film", "robin"]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn old_playback_sessions_are_forgotten_a_week_after_their_last_use() {
+        let home = Home::new().await;
+        home.play(false).await;
+        let left = async || -> i64 {
+            let app = &home.server.app;
+            remove_ended(&app.db, app.clock.now()).await.unwrap();
+            let count = sqlx::query_scalar("SELECT count(*) FROM playbacks");
+            count.fetch_one(&app.db).await.unwrap()
+        };
+        home.wait(7 * 24 * HOURS - MINUTES);
+        assert_eq!(left().await, 1);
+        home.wait(MINUTES);
+        assert_eq!(left().await, 0);
+    }
+
+    /// Our own routes sign out whoever is switched off. A restored database can hold it otherwise.
+    #[tokio::test]
+    async fn a_household_that_is_off_plays_nothing() {
+        let home = Home::new().await;
+        let (id, address) = home.play(true).await;
+        home.sql(
+            "DROP TRIGGER off_signs_out;
+             INSERT INTO account_off SELECT id, 'restore_review' FROM accounts WHERE is_household",
+        )
+        .await;
+        assert_eq!(home.status(&address).await, 404);
+        assert_eq!(home.ended(&id).await, Some(Ending::SwitchedOff));
+    }
+}

@@ -39,7 +39,7 @@ pub struct TestServer {
     pub app: App,
     pub router: Router,
     settings: Settings,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
 }
 
 pub struct Answer {
@@ -98,7 +98,7 @@ impl TestServer {
             router: crate::http::router(db, app.clone(), Vec::new()),
             app,
             settings,
-            _folder: folder,
+            folder,
         }
     }
 
@@ -208,6 +208,21 @@ impl TestServer {
         let answer = self.ask(admin, "POST /v1/libraries", new).await;
         assert_eq!(answer.status, 201, "{}", answer.body);
         answer.body["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Puts a title in the database, because no route does yet, with `file` as what is in its file.
+    /// Its ID is its name.
+    pub async fn add_title(&self, library: &str, name: &str, rating: Option<u8>, file: &[u8]) {
+        let path = self.folder.path().join(format!("{name}.mp4"));
+        std::fs::write(&path, file).unwrap();
+        sqlx::query("INSERT INTO titles (id, name, library_id, age_rating, file) VALUES (?1, ?1, ?2, ?3, ?4)")
+            .bind(name)
+            .bind(library)
+            .bind(rating)
+            .bind(path.to_str())
+            .execute(&self.app.db)
+            .await
+            .unwrap();
     }
 
     /// Makes an API key for whoever `token` belongs to, and returns it with its ID.

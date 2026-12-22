@@ -61,7 +61,9 @@ Several people can share a TV through a household. An admin adds one through `/v
 
 An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 
-An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates and, for an admin, listing and starting jobs. Everything else needs a sign-in.
+An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates, playing titles and, for an admin, listing and starting jobs, and seeing and stopping what is being played. Everything else needs a sign-in.
+
+Playing works through `/v1` too, but there are no titles to play yet. An app starts one with `startPlayback` and gets an address with a video pass in it, which a player, TV or Chromecast can open without signing in. Whoever has that address can watch that one title until the pass ends: when the person stops, signs out, leaves their profile or may not watch it any more, after 2 hours without use, and after 24 hours at the latest. A film sent to a Chromecast goes on when someone else is picked on the phone it came from. Admins see who is watching what through `/v1/playback`, and can stop it. If you use a reverse proxy, turn its log off for addresses that start with `/s/`: they hold the passes.
 
 Settings are optional. They go in `rustfin.toml` in the config folder, or in the file named with `--config` or `RUSTFIN_CONFIG`. A variable overrides the file: `RUSTFIN_` and the setting's name, with two underscores for the dot, such as `RUSTFIN_HTTP__PORT=9000`. A list in a variable has commas between its items.
 

@@ -72,6 +72,8 @@ docker build -t rustfin docker
   | `src/sessions.rs` | Tokens and the cookie, who signed a device in and who is watching, the guards for routes, signed-in devices |
   | `src/links.rs` | Invites and reset links, joining, and setting a new password with a link |
   | `src/api_keys.rs` | API keys |
+  | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
+  | `src/abilities.rs` | What a signed-in device can play, as it says itself |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
   | `src/passwords.rs` | Hashing passwords and PINs, Jellyfin's old format, which rule each one meets |
   | `src/tries.rs` | How long to wait after wrong passwords, PINs, setup codes and links |
@@ -86,7 +88,7 @@ docker build -t rustfin docker
   | `src/testing.rs` | For tests of routes: a server with a real database, a first admin (or none yet) and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
   | `src/live.rs` | `/v1/live`, the live updates |
-  | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1` and `/health` |
+  | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1`, `/s` and `/health` |
   | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table, and their routes |
   | `src/logging.rs` | The log on the console and in files, and what keeps secrets out of it |
   | `src/logs.rs` | Reading the log files, for admins |
@@ -174,6 +176,17 @@ Access is a role, a rating cap, libraries, a password, a PIN, a household, a rea
 - The first admin ends setup: a trigger does it in the same write, also for `recover-admin`. Nothing may open setup again.
 - Don't keep access in memory. A command can change the database while the server runs, and the next request has to know.
 - Take the time from `App::clock`, so tests can move it.
+
+## Playing a video
+
+A film goes out through a **playback session**: one sign-in or API key, one person, one title. Its **pass** is a token in the address, `/s/<pass>/video`, because a TV has no sign-in and a Chromecast asks from its own website.
+
+- `Playback::look` in `playback.rs` is the one place that says whether a pass works, and if not, why. It works that out from the tables each time: the person is on, the sign-in is there, the switch number is the same, they reach the library and the rating fits, no 24 hours since the pass was made, no 2 hours of silence. A new way to lose access goes there, with a line in the test `every_ending_cuts_off_a_long_answer_and_keeps_its_reason`.
+- `playbacks.ended` only keeps a final reason: a stop, one that a request ran into, and, by a trigger, that an account was off which is switched on again. Silence and the time limit are never saved: after those `renewPass` gives the same session a new pass, which takes the place of the old one.
+- `on_chromecast` skips the switch number and nothing else, and doesn't keep the profile open on the device it came from.
+- **To send a file**, take its path from the `titles` table and nowhere else, answer with `ServeFile`, and put the body through `while_it_works`. That looks again every 5 seconds, right before a piece goes out, and counts as use. What the web server and the system have already taken over can still arrive.
+- Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
+- `titles` has only what this needs, and no route fills it yet. Tests use `TestServer::add_title`.
 
 ## Backup and restore
 

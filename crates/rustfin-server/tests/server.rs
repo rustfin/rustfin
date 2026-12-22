@@ -456,6 +456,86 @@ fn recover_admin_lets_the_owner_back_in_while_the_server_runs() {
     server.stop("-TERM");
 }
 
+/// Reads an answer up to the end of its headers.
+fn read_head(answer: &mut impl BufRead) -> String {
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert!(answer.read_line(&mut head).unwrap() > 0, "{head}");
+    }
+    head
+}
+
+#[tokio::test]
+async fn a_video_pass_sends_parts_outlives_a_restart_and_is_cut_off_in_the_middle() {
+    let dir = TempDir::new().unwrap();
+    let server = Server::start(dir.path());
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    let answer = server.sign_in("alex", PASSWORD);
+    let token = token(&answer);
+    // Far more than what fits between the server and a player that doesn't read.
+    let size = 64 * 1024 * 1024;
+    let film: Vec<u8> = (0..size).map(|n: usize| (n / 1000) as u8).collect();
+    let file = dir.path().join("film.mkv");
+    fs::write(&file, &film).unwrap();
+    let db = database(dir.path()).await;
+    sqlx::query("INSERT INTO libraries VALUES ('films', 'Films')")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO titles VALUES ('film', 'Film', 'films', NULL, ?)")
+        .bind(file.to_str())
+        .execute(&db)
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /v1/me/playback HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+    );
+    let started = server.send(&head, r#"{"title_id":"film"}"#);
+    assert!(started.contains(" 201 "), "{started}");
+    let (_, address) = started.split_once(r#""address":""#).unwrap();
+    let address = address.split('"').next().unwrap();
+    server.stop("-TERM");
+
+    let server = Server::start(dir.path());
+    let part = |method: &str, range: &str| {
+        let mut stream = server.connect();
+        write!(
+            stream,
+            "{method} {address} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nRange: {range}\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = BufReader::new(stream);
+        (read_head(&mut answer), answer)
+    };
+    let from = size / 2;
+    let (head, mut answer) = part("GET", &format!("bytes={from}-{}", from + 1999));
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    let range = format!("content-range: bytes {from}-{}/{size}\r\n", from + 1999);
+    assert!(head.contains(&range) && head.contains("content-type: video/x-matroska"));
+    let mut body = Vec::new();
+    answer.read_to_end(&mut body).unwrap();
+    assert!(body == film[from..from + 2000]);
+    let (head, mut answer) = part("HEAD", "bytes=0-9");
+    assert!(head.contains("content-length: 10\r\n"), "{head}");
+    assert_eq!(answer.read_to_end(&mut body).unwrap(), 0);
+
+    // All of it, but the player stops reading and the person signs out.
+    let (head, mut answer) = part("GET", "bytes=0-");
+    assert!(head.contains(&format!("content-length: {size}\r\n")));
+    let mut first = [0; 1000];
+    answer.read_exact(&mut first).unwrap();
+    let head = format!("POST /v1/sign-out HTTP/1.1\r\nAuthorization: Bearer {token}\r\n");
+    assert!(server.send(&head, "").contains(" 204 "));
+    // The time after which the server has to look again.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let mut rest = Vec::new();
+    // Closed or reset, that is up to the system.
+    let _ = answer.read_to_end(&mut rest);
+    assert!(rest.len() < size - 1000, "it got the whole film");
+    assert!(film[1000..].starts_with(&rest));
+    server.stop("-TERM");
+}
+
 /// Runs `rustfin setup-code`, and returns whether it worked and what it said.
 fn setup_code(dir: &Path) -> (bool, String) {
     let output = rustfin(dir, 1).arg("setup-code").output().unwrap();
