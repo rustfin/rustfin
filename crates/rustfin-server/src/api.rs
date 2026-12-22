@@ -3,43 +3,65 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use axum::{
     Json, Router,
-    extract::{FromRequest, Request, rejection::JsonRejection},
-    http::{StatusCode, header::CONTENT_TYPE},
+    extract::{FromRequest, FromRequestParts, Path, Request, rejection::JsonRejection},
+    http::{
+        HeaderValue, StatusCode,
+        header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE},
+        request::Parts,
+    },
+    middleware,
     response::{IntoResponse, Response},
 };
 use serde::{Serialize, de::DeserializeOwned};
+use sqlx::SqlitePool;
 use utoipa::{
-    IntoResponses, OpenApi, ToSchema,
-    openapi::{Content, Ref, RefOr, ResponseBuilder},
+    IntoResponses, Modify, OpenApi, ToSchema,
+    openapi::{
+        Content, Ref, RefOr, ResponseBuilder,
+        security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+    },
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
+    accounts,
+    clock::Clock,
     live::{self, Live},
+    passwords::Passwords,
+    sessions,
     settings::Http,
+    sign_in,
+    tries::Tries,
     visitor::{Place, Visitor, Visitors},
 };
 
 /// What the routes share.
 #[derive(Clone)]
 pub struct App {
+    pub db: SqlitePool,
+    pub clock: Clock,
     pub live: Live,
+    pub passwords: Passwords,
+    pub public_address: Option<Arc<str>>,
+    pub tries: Arc<Tries>,
     pub visitors: Arc<Visitors>,
 }
 
 impl App {
-    pub fn new(settings: &Http) -> Self {
-        let visitors = Visitors::new(
-            settings.trusted_proxies.clone(),
-            settings.home_networks.clone(),
-        );
+    pub fn new(settings: &Http, db: SqlitePool) -> Self {
         Self {
+            db,
+            clock: Clock::default(),
             live: Live::new(),
-            visitors: Arc::new(visitors),
+            passwords: Passwords::new(),
+            public_address: settings.public_address.as_deref().map(Into::into),
+            tries: Arc::default(),
+            visitors: Arc::new(Visitors::new(settings)),
         }
     }
 }
@@ -53,9 +75,27 @@ impl App {
         version = "1",
         license(name = "MIT", identifier = "MIT")
     ),
-    components(schemas(ApiError))
+    components(schemas(ApiError)),
+    modifiers(&SignInWithToken),
+    // For every route that doesn't say otherwise.
+    security(("token" = []))
 )]
 struct Description;
+
+struct SignInWithToken;
+
+impl Modify for SignInWithToken {
+    fn modify(&self, description: &mut utoipa::openapi::OpenApi) {
+        let token = HttpBuilder::new()
+            .scheme(HttpAuthScheme::Bearer)
+            .description(Some(
+                "A token from `createToken`. Rustfin's own web app signs in with a cookie instead.",
+            ))
+            .build();
+        let components = description.components.get_or_insert_default();
+        components.add_security_scheme("token", SecurityScheme::Http(token));
+    }
+}
 
 /// Every route, with paths as seen from inside `/v1`. Naming one here also describes it.
 fn routes() -> OpenApiRouter<App> {
@@ -63,12 +103,17 @@ fn routes() -> OpenApiRouter<App> {
         .routes(routes!(server))
         .routes(routes!(description))
         .routes(routes!(live::open))
+        .merge(sign_in::routes())
+        .merge(sessions::routes())
+        .merge(accounts::routes())
 }
 
 pub fn router(app: App) -> Router {
     // Its own, so the layers put around `/v1` reach unknown addresses in it too.
     Router::from(routes())
         .fallback(async || StatusCode::NOT_FOUND)
+        .layer(sessions::only_from_our_pages(app.public_address.as_deref()))
+        .layer(middleware::map_request(sessions::a_token_hides_the_cookie))
         .with_state(app)
 }
 
@@ -87,11 +132,23 @@ pub fn openapi() -> &'static str {
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     BadRequest,
+    /// Not signed in, or not any more. Also a wrong name or password.
+    Unauthorized,
+    Forbidden,
+    /// The account is switched off. The message says why.
+    AccountOff,
+    /// Let the person type their password for `confirmPassword`, then try again.
+    PasswordNeeded,
+    /// Someone who is signed in typed their own password wrong.
+    WrongPassword,
     NotFound,
     MethodNotAllowed,
+    Conflict,
     PayloadTooLarge,
     UnsupportedMediaType,
     UnprocessableEntity,
+    PasswordTooWeak,
+    TooManyRequests,
     InternalServerError,
     ServiceUnavailable,
 }
@@ -99,14 +156,39 @@ pub enum ErrorCode {
 impl From<StatusCode> for ErrorCode {
     fn from(status: StatusCode) -> Self {
         match status {
+            StatusCode::UNAUTHORIZED => Self::Unauthorized,
+            StatusCode::FORBIDDEN => Self::Forbidden,
             StatusCode::NOT_FOUND => Self::NotFound,
             StatusCode::METHOD_NOT_ALLOWED => Self::MethodNotAllowed,
+            StatusCode::CONFLICT => Self::Conflict,
             StatusCode::PAYLOAD_TOO_LARGE => Self::PayloadTooLarge,
             StatusCode::UNSUPPORTED_MEDIA_TYPE => Self::UnsupportedMediaType,
             StatusCode::UNPROCESSABLE_ENTITY => Self::UnprocessableEntity,
+            StatusCode::TOO_MANY_REQUESTS => Self::TooManyRequests,
             StatusCode::SERVICE_UNAVAILABLE => Self::ServiceUnavailable,
             other if other.is_server_error() => Self::InternalServerError,
             _ => Self::BadRequest,
+        }
+    }
+}
+
+impl ErrorCode {
+    fn status(self) -> StatusCode {
+        match self {
+            Self::BadRequest => StatusCode::BAD_REQUEST,
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Forbidden | Self::AccountOff | Self::PasswordNeeded | Self::WrongPassword => {
+                StatusCode::FORBIDDEN
+            }
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::Conflict => StatusCode::CONFLICT,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::UnprocessableEntity | Self::PasswordTooWeak => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            Self::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }
@@ -126,6 +208,80 @@ impl ApiError {
     pub fn new(status: StatusCode, message: Option<&'static str>) -> (StatusCode, Json<Self>) {
         let error = status.into();
         (status, Json(Self { error, message }))
+    }
+}
+
+/// What a handler returns when it can't do what was asked. It becomes an `ApiError`.
+#[derive(Debug)]
+pub struct Failure {
+    pub error: ErrorCode,
+    pub message: Option<&'static str>,
+    retry_after: Option<Duration>,
+}
+
+impl From<ErrorCode> for Failure {
+    fn from(error: ErrorCode) -> Self {
+        Self {
+            error,
+            message: None,
+            retry_after: None,
+        }
+    }
+}
+
+impl From<sqlx::Error> for Failure {
+    fn from(error: sqlx::Error) -> Self {
+        tracing::error!(%error, "the database refused");
+        ErrorCode::InternalServerError.into()
+    }
+}
+
+impl Failure {
+    /// `message` is what a person can do about it.
+    pub fn message(self, message: &'static str) -> Self {
+        Self {
+            message: Some(message),
+            ..self
+        }
+    }
+
+    pub fn retry_after(self, wait: Duration) -> Self {
+        Self {
+            retry_after: Some(wait),
+            ..self
+        }
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let Self { error, message, .. } = self;
+        let mut response = (error.status(), Json(ApiError { error, message })).into_response();
+        if let Some(wait) = self.retry_after {
+            // Rounded up, so a try after that time is never too early.
+            let seconds = wait.as_millis().div_ceil(1000) as u64;
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        if let ErrorCode::Unauthorized = error {
+            let how = HeaderValue::from_static("Bearer");
+            response.headers_mut().insert(WWW_AUTHENTICATE, how);
+        }
+        response
+    }
+}
+
+/// The ID in a route's address. Text that can't be one is not found, like any other wrong ID.
+pub struct Id(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Id {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
+        let id = Path::from_request_parts(parts, state).await;
+        id.map(|Path(id)| Self(id))
+            .map_err(|_| ErrorCode::NotFound.into())
     }
 }
 
@@ -155,11 +311,19 @@ fn errors<const N: usize>(
     .into()
 }
 
+/// What the guards in `sessions.rs` can answer. A route behind one names it in its `responses`.
+pub enum GuardErrors {}
+
+impl IntoResponses for GuardErrors {
+    fn responses() -> BTreeMap<String, RefOr<utoipa::openapi::Response>> {
+        errors([
+            (StatusCode::UNAUTHORIZED, "Not signed in"),
+            (StatusCode::FORBIDDEN, "Not allowed, or not right now"),
+        ])
+    }
+}
+
 /// The JSON a request brings. A route that takes it names `InputErrors` in its `responses`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "accounts bring the first route with input")
-)]
 pub struct Input<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Input<T> {
@@ -186,10 +350,6 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Input<T> {
 }
 
 /// What `Input` can answer.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "accounts bring the first route with input")
-)]
 pub enum InputErrors {}
 
 impl IntoResponses for InputErrors {
@@ -216,6 +376,7 @@ struct Server {
     get,
     path = "/server",
     operation_id = "getServer",
+    security(()),
     responses((status = 200, description = "The server", body = Server), CommonErrors)
 )]
 async fn server(visitor: Visitor) -> Json<Server> {
@@ -231,6 +392,7 @@ async fn server(visitor: Visitor) -> Json<Server> {
     get,
     path = "/openapi.json",
     operation_id = "getDescription",
+    security(()),
     responses(
         (status = 200, description = "An OpenAPI document", body = serde_json::Value),
         CommonErrors,

@@ -13,6 +13,8 @@ use std::{
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 
+const PASSWORD: &str = "seven green lamps by the harbour";
+
 const BINARY: &str = env!("CARGO_BIN_EXE_rustfin");
 
 /// The program with every folder inside `dir`, and none of the caller's own settings.
@@ -82,15 +84,47 @@ impl Server {
     }
 
     fn ask(&self, path: &str) -> String {
+        self.send(&format!("GET {path} HTTP/1.1\r\n"), "")
+    }
+
+    /// `head` is the first line and any headers of its own.
+    fn send(&self, head: &str, body: &str) -> String {
         let mut stream = self.connect();
+        let length = body.len();
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            "{head}Host: x\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
         )
         .unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
         answer
+    }
+
+    /// Asks for a token, and returns the whole answer.
+    fn sign_in(&self, name: &str, password: &str) -> String {
+        let head = "POST /v1/tokens HTTP/1.1\r\nContent-Type: application/json\r\n";
+        self.send(
+            head,
+            &format!(r#"{{"name":"{name}","password":"{password}"}}"#),
+        )
+    }
+
+    /// Opens the live updates and reads the first one.
+    fn live(&self, token: &str) -> BufReader<TcpStream> {
+        let mut live = self.connect();
+        write!(
+            live,
+            "GET /v1/live HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n"
+        )
+        .unwrap();
+        let mut live = BufReader::new(live);
+        let mut line = String::new();
+        while !line.contains(r#""type":"hello""#) {
+            line.clear();
+            assert!(live.read_line(&mut line).unwrap() > 0);
+        }
+        live
     }
 
     fn signal(&self, name: &str) {
@@ -129,6 +163,22 @@ async fn server_id(dir: &Path) -> String {
         .fetch_one(&db)
         .await
         .unwrap()
+}
+
+fn token(answer: &str) -> &str {
+    let (_, rest) = answer.split_once(r#""token":""#).expect(answer);
+    rest.split('"').next().unwrap()
+}
+
+/// Runs `rustfin recover-admin` with the password on its standard input.
+fn recover_admin(dir: &Path, name: &str, password: &str) -> Output {
+    let mut command = rustfin(dir, 1);
+    command.args(["recover-admin", name]).stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut process = command.spawn().unwrap();
+    // It can have ended already, without reading.
+    let _ = writeln!(process.stdin.take().unwrap(), "{password}");
+    process.wait_with_output().unwrap()
 }
 
 /// Runs a start that must fail, and returns what it said.
@@ -198,14 +248,9 @@ fn v1_says_what_it_is_and_live_updates_end_at_the_stop() {
     assert!(answer.ends_with(&expected), "{answer}");
     assert!(server.ask("/v1/openapi.json").contains("openLive"));
 
-    let mut live = server.connect();
-    write!(live, "GET /v1/live HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-    let mut live = BufReader::new(live);
-    let mut line = String::new();
-    while !line.contains(r#""type":"hello""#) {
-        line.clear();
-        assert!(live.read_line(&mut line).unwrap() > 0);
-    }
+    assert!(server.ask("/v1/live").starts_with("HTTP/1.1 401"));
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    let mut live = server.live(token(&server.sign_in("alex", PASSWORD)));
     let start = Instant::now();
     server.stop("-TERM");
     // Well before open requests are cut off, which is after 4 seconds.
@@ -336,4 +381,95 @@ async fn a_job_that_came_due_while_off_runs_at_the_next_start() {
     let server = Server::start(dir.path());
     wait_for_run(&db, long_ago).await;
     server.stop("-TERM");
+}
+
+#[test]
+fn recover_admin_lets_the_owner_back_in_while_the_server_runs() {
+    let dir = TempDir::new().unwrap();
+    let said = |output: Output| String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    // The wrong folder: it must not make a server there.
+    let output = recover_admin(dir.path(), "alex", PASSWORD);
+    assert_eq!(output.status.code(), Some(1));
+    let text = said(output);
+    let folder = dir.path().join("config");
+    let expected = format!("no server found in {}", folder.display());
+    assert!(text.contains(&expected), "{text}");
+    assert!(!folder.exists());
+
+    let server = Server::start(dir.path());
+    let text = said(recover_admin(dir.path(), "alex", "too short"));
+    assert!(text.contains("at least 15 characters"), "{text}");
+    assert!(server.sign_in("alex", "too short").contains(" 401 "));
+    let text = said(recover_admin(dir.path(), " alex", PASSWORD));
+    assert!(text.contains("no account called alex"), "{text}");
+
+    let first = server.sign_in("alex", PASSWORD);
+    let mut live = server.live(token(&first));
+    for _ in 0..5 {
+        assert!(server.sign_in("alex", "wrong").contains(" 401 "));
+    }
+    assert!(server.sign_in("alex", PASSWORD).contains(" 429 "));
+
+    let new = "eight blue lamps by the station";
+    let text = said(recover_admin(dir.path(), "ALEX", new));
+    assert!(
+        text.contains("alex is an admin") && !text.contains(new),
+        "{text}"
+    );
+    let start = Instant::now();
+    // The open live updates end by themselves, because that sign-in is gone.
+    let mut line = String::new();
+    while live.read_line(&mut line).unwrap() > 0 {
+        // An open one says something every 15 seconds, so this can't wait for ever.
+        assert!(start.elapsed() < Duration::from_secs(5), "{line}");
+    }
+    // And the wait is over.
+    assert!(server.sign_in("alex", new).contains(" 200 "));
+    server.stop("-TERM");
+}
+
+#[tokio::test]
+async fn recover_admin_leaves_an_older_server_alone() {
+    let dir = TempDir::new().unwrap();
+    Server::start(dir.path()).stop("-TERM");
+    let db = database(dir.path()).await;
+    let forget = "DELETE FROM _sqlx_migrations WHERE version > 1";
+    sqlx::query(forget).execute(&db).await.unwrap();
+    db.close().await;
+    let output = recover_admin(dir.path(), "alex", PASSWORD);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("not the same version"), "{text}");
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn password_checks_give_their_memory_back() {
+    let dir = TempDir::new().unwrap();
+    let server = Server::start(dir.path());
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    let memory = || -> i64 {
+        let status = fs::read_to_string(format!("/proc/{}/status", server.process.id())).unwrap();
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"));
+        let line = line.unwrap().split_whitespace().nth(1);
+        line.unwrap().parse::<i64>().unwrap() / 1024
+    };
+    // The first one loads the word lists, and those stay.
+    assert!(server.sign_in("alex", PASSWORD).contains(" 200 "));
+    let before = memory();
+    for _ in 0..5 {
+        // As many at once as are let through before one of them turned out right.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert!(server.sign_in("alex", PASSWORD).contains(" 200 ")));
+            }
+        });
+    }
+    let after = memory();
+    println!("{before} MiB before, {after} MiB after");
+    // Each check takes 19 MiB, on whichever thread it runs.
+    assert!(
+        after - before < 10,
+        "{before} MiB before, {after} MiB after"
+    );
 }

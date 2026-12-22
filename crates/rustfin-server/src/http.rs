@@ -15,7 +15,7 @@ use axum::{
         HeaderValue, Method, StatusCode,
         header::{
             AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
-            HeaderName, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+            HeaderName, REFERRER_POLICY, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS,
         },
     },
     middleware::{self, Next},
@@ -101,16 +101,18 @@ pub async fn serve(
 /// `websites` are the ones that may read answers from `/v1`.
 pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
     // Outside the limits, so a listed website can read their errors too. Never with credentials: a
-    // website needs a token of its own. Nothing to expose: browsers show Content-Type anyway.
+    // website needs a token of its own.
     let cors = CorsLayer::new()
         .allow_origin(websites)
-        .allow_methods([Method::GET])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
         // The last one is how a live updates client says where it was cut off.
         .allow_headers([
             AUTHORIZATION,
             CONTENT_TYPE,
             HeaderName::from_static("last-event-id"),
-        ]);
+        ])
+        // Browsers hide it otherwise, and then an app can't say how long to wait.
+        .expose_headers([RETRY_AFTER]);
     let v1 = with_limits(api::router(app)).layer(cors);
     let others = Router::new()
         .route("/health", get(health))
@@ -234,10 +236,10 @@ pub mod tests {
     use super::*;
 
     /// Everything but a working database, with one website that may call.
-    pub fn app(shared: &App) -> Router {
+    pub fn app() -> Router {
         let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
         let website = HeaderValue::from_static("https://app.example.com");
-        router(db, shared.clone(), vec![website])
+        router(db.clone(), App::new(&Http::default(), db), vec![website])
     }
 
     /// A request as it comes from a neighbor at home.
@@ -262,7 +264,11 @@ pub mod tests {
     async fn health_follows_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(dir.path()).await.unwrap();
-        let app = router(db.clone(), App::new(&Http::default()), Vec::new());
+        let app = router(
+            db.clone(),
+            App::new(&Http::default(), db.clone()),
+            Vec::new(),
+        );
         let answer = ask(app.clone(), get_request("/health")).await;
         assert_eq!(answer, (200, r#"{"status":"ok"}"#.into()));
         db.close().await;
@@ -300,8 +306,9 @@ pub mod tests {
 
     #[tokio::test]
     async fn only_a_listed_website_can_read_answers_and_only_from_v1() {
-        let app = app(&App::new(&Http::default()));
+        let app = app();
         let allowed = async |method: Method, path: &str, origin: &'static str| {
+            let is_preflight = method == Method::OPTIONS;
             let mut request = from_home(path);
             *request.method_mut() = method;
             let headers = request.headers_mut();
@@ -310,11 +317,16 @@ pub mod tests {
             let response = app.clone().oneshot(request).await.unwrap();
             let headers = response.headers();
             assert!(!headers.contains_key("access-control-allow-credentials"));
-            headers.get("access-control-allow-origin").cloned()
+            let website = headers.get("access-control-allow-origin").cloned();
+            // Not in the answer a browser asks for beforehand.
+            if website.is_some() && !is_preflight {
+                assert_eq!(headers["access-control-expose-headers"], "retry-after");
+            }
+            website
         };
         let listed = "https://app.example.com";
         for path in ["/v1/server", "/v1/live", "/v1/no-such-route", "/v1"] {
-            for method in [Method::GET, Method::OPTIONS, Method::DELETE] {
+            for method in [Method::GET, Method::OPTIONS, Method::POST] {
                 let answer = allowed(method.clone(), path, listed).await;
                 assert_eq!(answer.as_ref().unwrap(), listed, "{method} {path}");
                 for origin in [
@@ -345,7 +357,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn every_answer_has_the_security_headers() {
-        let app = app(&App::new(&Http::default()));
+        let app = app();
         for path in [
             "/v1/server",
             "/v1/live",

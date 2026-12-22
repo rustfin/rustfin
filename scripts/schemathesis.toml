@@ -1,0 +1,7 @@
+# What scripts/check-api.sh accepts beyond Schemathesis' own defaults.
+
+[checks]
+# The defaults leave out 413, which a sign-in longer than any name and password gets.
+negative_data_rejection.expected-statuses = [400, 401, 403, 404, 405, 409, 413, 415, 422, 429]
+# Some rules don't fit in a description: an admin has no rating cap, a password must be hard to guess.
+positive_data_acceptance.expected-statuses = ["2xx", 401, 403, 404, 409, 422, 429]

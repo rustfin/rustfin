@@ -1,12 +1,22 @@
 //! The `rustfin` program: its commands, and the order the server starts and stops in.
 
+mod accounts;
+mod activity;
 mod api;
+mod clock;
 mod db;
 mod http;
 mod jobs;
 mod live;
 mod logging;
+mod passwords;
+mod recover;
+mod sessions;
 mod settings;
+mod sign_in;
+#[cfg(test)]
+mod testing;
+mod tries;
 mod visitor;
 mod web;
 
@@ -47,6 +57,11 @@ enum Command {
     Serve,
     /// Ask the running server if it is healthy: exit code 0 if so, 1 if not
     Health,
+    /// Let an admin back in: asks for a new password, and makes the account if there is none
+    RecoverAdmin {
+        /// Whose account
+        name: String,
+    },
     /// Print the description of the app connection (OpenAPI)
     Openapi,
 }
@@ -57,6 +72,9 @@ fn main() -> ExitCode {
     let result = match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => settings().and_then(serve),
         Command::Health => settings().and_then(|settings| http::check_health(&settings.http)),
+        Command::RecoverAdmin { name } => {
+            settings().and_then(|settings| recover::recover_admin(settings, name))
+        }
         Command::Openapi => io::stdout()
             .write_all(api::openapi().as_bytes())
             .map_err(Into::into),
@@ -74,6 +92,7 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn serve(settings: Settings) -> Result<()> {
     logging::init(&settings.log);
+    give_memory_back();
     // Listened for from the start: in a container nothing else would act on a stop during startup.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -95,8 +114,9 @@ async fn serve(settings: Settings) -> Result<()> {
         listener.local_addr()?,
         settings.folders.config.display()
     );
-    let app = api::App::new(&settings.http);
+    let app = api::App::new(&settings.http, db.clone());
     let live = app.live.clone();
+    let watch = tokio::spawn(live.clone().watch(db.clone()));
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let stop = async move {
         tokio::select! {
@@ -107,6 +127,8 @@ async fn serve(settings: Settings) -> Result<()> {
         live.stop();
     };
     http::serve(listener, router, stop, REQUESTS_GRACE).await?;
+    // It holds a connection to the database.
+    watch.abort();
     jobs.stop(JOBS_GRACE).await;
     if tokio::time::timeout(DATABASE_GRACE, db.close())
         .await
@@ -115,4 +137,16 @@ async fn serve(settings: Settings) -> Result<()> {
         tracing::warn!("the database was still in use at exit");
     }
     Ok(())
+}
+
+/// Left alone, glibc keeps the 19 MiB of every password check, once per thread. Above this size it
+/// asks the system for memory of its own and returns it at once.
+fn give_memory_back() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: it only sets a number in the allocator.
+    let is_set = unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1024 * 1024) } == 1;
+    #[cfg(target_env = "gnu")]
+    if !is_set {
+        tracing::warn!("memory used by password checks will not be given back");
+    }
 }

@@ -17,7 +17,8 @@ concurrency:
 
 jobs:
   # Once for both processors, and outside the container below, which has no Bun.
-  web:
+  # Not `web`: that is a job in ci.yml, and required checks go by name.
+  web-files:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -36,7 +37,7 @@ jobs:
           retention-days: 1
 
   program:
-    needs: web
+    needs: web-files
     strategy:
       matrix:
         include:

@@ -65,6 +65,15 @@ docker build -t rustfin docker
   | `src/db.rs` | Opens the database, runs migrations, daily upkeep |
   | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
+  | `src/accounts.rs` | Accounts, libraries, and every change to who may do what |
+  | `src/sign_in.rs` | Signing in and out, one's own password |
+  | `src/sessions.rs` | Tokens and the cookie, the guards for routes, signed-in devices |
+  | `src/passwords.rs` | Hashing, Jellyfin's old format, which rule a password meets |
+  | `src/tries.rs` | How long to wait after wrong passwords |
+  | `src/activity.rs` | Who did what, when and from where |
+  | `src/recover.rs` | `rustfin recover-admin` |
+  | `src/clock.rs` | The time, which tests can move |
+  | `src/testing.rs` | For tests of routes: a server with a real database, a first admin and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
   | `src/live.rs` | `/v1/live`, the live updates |
   | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1` and `/health` |
@@ -102,12 +111,32 @@ docker build -t rustfin docker
 ## Adding a `/v1` route
 
 1. Write the handler with `#[utoipa::path]` above it and an `operation_id`, and name it in `routes()` in `api.rs`. That adds it to the server and to the description.
-2. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`.
-3. Fail with `ApiError`, the only error form. Its message is fixed text a person can act on.
-4. Ask who is calling with `Visitor`. Never read a forwarding header yourself. Treat `NotSure` as not home.
-5. An enum whose variants have fields needs `rename_all` on each variant: `utoipa` ignores `rename_all_fields`.
-6. A new method or request header also goes in the list for other websites in `http.rs`.
-7. Write the description again, then the toolkit (see "Commands").
+2. Guard it: the first argument of the handler is one of the guards below. Add the matching errors, `GuardErrors`. The test `every_route_is_guarded` in `sessions.rs` fails for a route that anyone but an admin with a fresh password can call, unless you add it to one of its three lists.
+
+   | First argument | Who gets in |
+   |---|---|
+   | `ConfirmedAdmin` | An admin who typed their own password on this device in the last 15 minutes. For accounts, rights, API keys, backups and security settings |
+   | `Admin` | Any admin |
+   | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
+   | none, and `security(())` | Anyone |
+
+3. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`. Take the ID in an address with `Id`.
+4. Fail with `Failure`, which becomes an `ApiError`, the only error form. Its message is fixed text a person can act on.
+5. Ask where a call comes from with `Visitor`. Never read a forwarding header yourself. Treat `NotSure` as not home.
+6. An enum whose variants have fields needs `rename_all` on each variant: `utoipa` ignores `rename_all_fields`.
+7. A new method or request header also goes in the list for other websites in `http.rs`.
+8. Write the description again, then the toolkit (see "Commands").
+
+## Changing access
+
+Access is a role, a rating cap, libraries, a password, or a reason an account is off.
+
+- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. `start` looks again at who is asking, and `save` refuses to lose the last working admin and writes the activity line.
+- Never write the `access_record` table: triggers in the migration keep it equal to the tables, in the same write. A new kind of access needs a column in the view `access_now` and in the table, triggers on the table it lives in, and a line in the test `the_access_record_follows_every_change`.
+- A new password goes through `accounts::set_password` only. It signs out the other devices and changes the stamp, which also ends the wait after wrong passwords.
+- An account is off while it has a row in `account_off`. Add or clear only your own reason. Adding one signs the account out.
+- Don't keep access in memory. A command can change the database while the server runs, and the next request has to know.
+- Take the time from `App::clock`, so tests can move it.
 
 ## Adding a screen
 

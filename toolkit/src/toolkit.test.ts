@@ -12,18 +12,17 @@ afterEach(async () => {
   for (const cleanUp of cleanUps.splice(0).reverse()) await cleanUp();
 });
 
+const settings = (folder: string, port: number) => ({
+  RUSTFIN_HTTP__ADDRESS: "127.0.0.1",
+  RUSTFIN_HTTP__PORT: String(port),
+  RUSTFIN_FOLDERS__CONFIG: join(folder, "config"),
+  RUSTFIN_FOLDERS__CACHE: join(folder, "cache"),
+  RUSTFIN_FOLDERS__TRANSCODE: join(folder, "transcode"),
+});
+
 /** Starts the server and waits until it listens. */
 async function startServer(folder: string, port: number) {
-  const server = Bun.spawn([program], {
-    env: {
-      RUSTFIN_HTTP__ADDRESS: "127.0.0.1",
-      RUSTFIN_HTTP__PORT: String(port),
-      RUSTFIN_FOLDERS__CONFIG: join(folder, "config"),
-      RUSTFIN_FOLDERS__CACHE: join(folder, "cache"),
-      RUSTFIN_FOLDERS__TRANSCODE: join(folder, "transcode"),
-    },
-    stderr: "pipe",
-  });
+  const server = Bun.spawn([program], { env: settings(folder, port), stderr: "pipe" });
   const stop = async () => {
     server.kill();
     await server.exited;
@@ -60,7 +59,7 @@ function counter() {
   };
 }
 
-test("reads the version, and live updates come back after the server was away", async () => {
+test("signs in, and live updates come back after the server was away but not after a sign-out", async () => {
   if (!existsSync(program)) throw new Error("build the server first: cargo build");
   const folder = mkdtempSync(join(tmpdir(), "rustfin-toolkit-"));
   cleanUps.push(() => rmSync(folder, { recursive: true }));
@@ -69,7 +68,18 @@ test("reads the version, and live updates come back after the server was away", 
   await free.stop(true);
 
   const stopServer = await startServer(folder, port);
-  const client = createClient({ baseUrl: `http://127.0.0.1:${port}` });
+  const password = "seven green lamps by the harbour";
+  const made = Bun.spawnSync([program, "recover-admin", "alex"], {
+    env: settings(folder, port),
+    stdin: Buffer.from(password),
+  });
+  expect(made.exitCode).toBe(0);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const nobody = createClient({ baseUrl });
+  expect((await nobody.getMe()).status).toBe(401);
+  const signIn = await nobody.createToken({ name: "alex", password });
+  if (signIn.status !== 200) throw new Error(`refused: ${signIn.data.error}`);
+  const client = createClient({ baseUrl, token: signIn.data.token });
   const reply = await client.getServer();
   if (reply.status !== 200) throw new Error(`refused: ${reply.data.error}`);
   expect(reply.data.name).toBe("Rustfin");
@@ -77,6 +87,7 @@ test("reads the version, and live updates come back after the server was away", 
   const events: LiveEvent[] = [];
   const hellos = counter();
   const reloads = counter();
+  const signedOut = counter();
   cleanUps.push(
     subscribe(client, {
       onEvent(event) {
@@ -84,6 +95,7 @@ test("reads the version, and live updates come back after the server was away", 
         hellos.count();
       },
       onReload: reloads.count,
+      onSignedOut: signedOut.count,
     }),
   );
   await hellos.reaches(1);
@@ -110,6 +122,10 @@ test("reads the version, and live updates come back after the server was away", 
   await hellos.reaches(2);
   await reloads.reaches(1);
   expect(reloads.times).toHaveLength(1);
+
+  expect(signedOut.times).toHaveLength(0);
+  expect((await client.signOut()).status).toBe(204);
+  await signedOut.reaches(1);
 }, 30_000);
 
 test("a refusal is a value, and live updates rest while the page is hidden", async () => {
@@ -125,6 +141,7 @@ test("a refusal is a value, and live updates rest while the page is hidden", asy
   const closed = counter();
   let send = (_event: LiveEvent) => {};
   const sent: string[] = [];
+  let isSignedIn = true;
   const standIn = Bun.serve({
     port: 0,
     fetch(request) {
@@ -132,6 +149,7 @@ test("a refusal is a value, and live updates rest while the page is hidden", asy
       if (!request.url.endsWith("/v1/live")) {
         return Response.json({ error: "service_unavailable" }, { status: 503 });
       }
+      if (!isSignedIn) return Response.json({ error: "unauthorized" }, { status: 401 });
       const body = new ReadableStream({
         start(stream) {
           send = (event) => stream.enqueue(`data: ${JSON.stringify(event)}\n\n`);
@@ -153,7 +171,13 @@ test("a refusal is a value, and live updates rest while the page is hidden", asy
 
   const hellos = counter();
   const reloads = counter();
-  const stop = subscribe(client, { onEvent: hellos.count, onReload: reloads.count });
+  const signedOut = counter();
+  const handlers = {
+    onEvent: hellos.count,
+    onReload: reloads.count,
+    onSignedOut: signedOut.count,
+  };
+  const stop = subscribe(client, handlers);
   cleanUps.push(stop);
   await hellos.reaches(1);
   send({ type: "reload" });
@@ -178,9 +202,23 @@ test("a refusal is a value, and live updates rest while the page is hidden", asy
 
   // Started on a hidden page: what the app loaded may be old by the time it is looked at.
   show(false);
-  cleanUps.push(subscribe(client, { onEvent: hellos.count, onReload: reloads.count }));
+  cleanUps.push(subscribe(client, handlers));
   show(true);
   await reloads.reaches(3);
+
+  // Told that nobody is signed in: it says so once and asks no more, also when the page comes back.
+  show(false);
+  isSignedIn = false;
+  sent.length = 0;
+  expect(signedOut.times).toHaveLength(0);
+  show(true);
+  await signedOut.reaches(1);
+  await Bun.sleep(1_500);
+  show(false);
+  show(true);
+  await Bun.sleep(100);
+  expect(sent).toHaveLength(1);
+  expect(signedOut.times).toHaveLength(1);
 });
 
 test("the example in the README is the one the type check reads", async () => {

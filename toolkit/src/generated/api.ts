@@ -6,8 +6,19 @@
  * OpenAPI spec version: 1
  */
 import type {
+  Account,
+  AccountChange,
   ApiError,
+  Credentials,
+  Device,
+  Library,
   LiveEvent,
+  Me,
+  NewAccount,
+  NewLibrary,
+  NewToken,
+  PasswordAgain,
+  PasswordChange,
   Server
 } from './models';
 
@@ -22,7 +33,151 @@ import type {
 } from './runtime';
 
 
-export type openLiveResponse = ResponseOf<{ 200: EventStream<LiveEvent>; 413: ApiError; 500: ApiError; 503: ApiError }>;
+export type listAccountsResponse = ResponseOf<{ 200: Account[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListAccountsUrl = () => {
+
+
+
+
+  return `/v1/accounts`
+}
+
+
+
+export type addAccountResponse = ResponseOf<{ 201: Account; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAddAccountUrl = () => {
+
+
+
+
+  return `/v1/accounts`
+}
+
+
+
+export type removeAccountResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemoveAccountUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type changeAccountResponse = ResponseOf<{ 200: Account; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getChangeAccountUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type requireNewPasswordResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRequireNewPasswordUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}/require-password`
+}
+
+
+
+export type switchAccountOffResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSwitchAccountOffUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}/switch-off`
+}
+
+
+
+export type switchAccountOnResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSwitchAccountOnUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}/switch-on`
+}
+
+
+
+export type listDevicesResponse = ResponseOf<{ 200: Device[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListDevicesUrl = () => {
+
+
+
+
+  return `/v1/devices`
+}
+
+
+
+export type signOutDeviceResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSignOutDeviceUrl = (id: string,) => {
+
+
+
+
+  return `/v1/devices/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type listLibrariesResponse = ResponseOf<{ 200: Library[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListLibrariesUrl = () => {
+
+
+
+
+  return `/v1/libraries`
+}
+
+
+
+export type addLibraryResponse = ResponseOf<{ 201: Library; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAddLibraryUrl = () => {
+
+
+
+
+  return `/v1/libraries`
+}
+
+
+
+export type removeLibraryResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemoveLibraryUrl = (id: string,) => {
+
+
+
+
+  return `/v1/libraries/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type openLiveResponse = ResponseOf<{ 200: EventStream<LiveEvent>; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getOpenLiveUrl = () => {
 
@@ -30,6 +185,66 @@ export const getOpenLiveUrl = () => {
 
 
   return `/v1/live`
+}
+
+
+
+export type getMeResponse = ResponseOf<{ 200: Me; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetMeUrl = () => {
+
+
+
+
+  return `/v1/me`
+}
+
+
+
+export type confirmPasswordResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getConfirmPasswordUrl = () => {
+
+
+
+
+  return `/v1/me/confirm`
+}
+
+
+
+export type listMyDevicesResponse = ResponseOf<{ 200: Device[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListMyDevicesUrl = () => {
+
+
+
+
+  return `/v1/me/devices`
+}
+
+
+
+export type signOutMyDeviceResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSignOutMyDeviceUrl = (id: string,) => {
+
+
+
+
+  return `/v1/me/devices/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type changeMyPasswordResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getChangeMyPasswordUrl = () => {
+
+
+
+
+  return `/v1/me/password`
 }
 
 
@@ -58,11 +273,179 @@ export const getGetServerUrl = () => {
 
 
 
+export type signInResponse = ResponseOf<{ 200: Me; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSignInUrl = () => {
+
+
+
+
+  return `/v1/sign-in`
+}
+
+
+
+export type signOutResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSignOutUrl = () => {
+
+
+
+
+  return `/v1/sign-out`
+}
+
+
+
+export type createTokenResponse = ResponseOf<{ 200: NewToken; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getCreateTokenUrl = () => {
+
+
+
+
+  return `/v1/tokens`
+}
+
+
+
 
 export const getOperations = (fetchFn: typeof globalThis.fetch = fetch) => {
 /**
+ * @summary Everyone who has an account. For admins.
+ */
+const listAccounts = ( options?: CallOptions) =>
+  execute<listAccountsResponse>({
+    url: getListAccountsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Add an account. For admins, after their own password.
+ */
+const addAccount = (newAccount: NewAccount, options?: CallOptions) =>
+  execute<addAccountResponse>({
+    url: getAddAccountUrl(),
+    method: 'POST',
+    body: newAccount,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Remove an account for good. For admins, after their own password.
+ */
+const removeAccount = (id: string, options?: CallOptions) =>
+  execute<removeAccountResponse>({
+    url: getRemoveAccountUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Change someone's name or rights. For admins, after their own password.
+ */
+const changeAccount = (id: string,
+    accountChange: AccountChange, options?: CallOptions) =>
+  execute<changeAccountResponse>({
+    url: getChangeAccountUrl(id),
+    method: 'PATCH',
+    body: accountChange,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Keep an account off until it has a new password. For admins, after their own password.
+ */
+const requireNewPassword = (id: string, options?: CallOptions) =>
+  execute<requireNewPasswordResponse>({
+    url: getRequireNewPasswordUrl(id),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Switch an account off, which also signs it out everywhere. For admins, after their own password.
+ */
+const switchAccountOff = (id: string, options?: CallOptions) =>
+  execute<switchAccountOffResponse>({
+    url: getSwitchAccountOffUrl(id),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Undo `switchAccountOff`. The account stays off while `off` names another reason. For admins,
+after their own password.
+ */
+const switchAccountOn = (id: string, options?: CallOptions) =>
+  execute<switchAccountOnResponse>({
+    url: getSwitchAccountOnUrl(id),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Everyone's devices. For admins.
+ */
+const listDevices = ( options?: CallOptions) =>
+  execute<listDevicesResponse>({
+    url: getListDevicesUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Sign anyone's device out. For admins.
+ */
+const signOutDevice = (id: string, options?: CallOptions) =>
+  execute<signOutDeviceResponse>({
+    url: getSignOutDeviceUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary The libraries you reach.
+ */
+const listLibraries = ( options?: CallOptions) =>
+  execute<listLibrariesResponse>({
+    url: getListLibrariesUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Add a library. For admins.
+ */
+const addLibrary = (newLibrary: NewLibrary, options?: CallOptions) =>
+  execute<addLibraryResponse>({
+    url: getAddLibraryUrl(),
+    method: 'POST',
+    body: newLibrary,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Remove a library, for everyone. For admins, after their own password.
+ */
+const removeLibrary = (id: string, options?: CallOptions) =>
+  execute<removeLibraryResponse>({
+    url: getRemoveLibraryUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * After a lost connection, connect again and load again what is on the screen: missed events are
- * not sent again.
+ * not sent again. It ends when you are signed out, and when what you may do changes: connect again
+ * to find out.
  * @summary Live updates, as Server-Sent Events.
  */
 const openLive = ( options?: SseCallOptions) =>
@@ -71,6 +454,63 @@ const openLive = ( options?: SseCallOptions) =>
     method: 'GET',
     accept: 'text/event-stream',
     responseType: 'sse',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Who is signed in.
+ */
+const getMe = ( options?: CallOptions) =>
+  execute<getMeResponse>({
+    url: getGetMeUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Type your own password again. For the next 15 minutes this device may do what asks for it.
+ */
+const confirmPassword = (passwordAgain: PasswordAgain, options?: CallOptions) =>
+  execute<confirmPasswordResponse>({
+    url: getConfirmPasswordUrl(),
+    method: 'POST',
+    body: passwordAgain,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary The devices you are signed in on.
+ */
+const listMyDevices = ( options?: CallOptions) =>
+  execute<listMyDevicesResponse>({
+    url: getListMyDevicesUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Sign one of your devices out.
+ */
+const signOutMyDevice = (id: string, options?: CallOptions) =>
+  execute<signOutMyDeviceResponse>({
+    url: getSignOutMyDeviceUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Change your own password. Signs out all your other devices.
+ */
+const changeMyPassword = (passwordChange: PasswordChange, options?: CallOptions) =>
+  execute<changeMyPasswordResponse>({
+    url: getChangeMyPasswordUrl(),
+    method: 'POST',
+    body: passwordChange,
+    contentType: 'application/json',
+    responseType: 'void',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -93,5 +533,40 @@ const getServer = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { openLive, getOpenLiveUrl, getDescription, getGetDescriptionUrl, getServer, getGetServerUrl };
+
+/**
+ * @summary Sign in with a cookie. For Rustfin's own web app: other apps use `createToken`.
+ */
+const signIn = (credentials: Credentials, options?: CallOptions) =>
+  execute<signInResponse>({
+    url: getSignInUrl(),
+    method: 'POST',
+    body: credentials,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Sign this device out.
+ */
+const signOut = ( options?: CallOptions) =>
+  execute<signOutResponse>({
+    url: getSignOutUrl(),
+    method: 'POST',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Sign in with a token, for any app.
+ */
+const createToken = (credentials: Credentials, options?: CallOptions) =>
+  execute<createTokenResponse>({
+    url: getCreateTokenUrl(),
+    method: 'POST',
+    body: credentials,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, openLive, getOpenLiveUrl, getMe, getGetMeUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getDescription, getGetDescriptionUrl, getServer, getGetServerUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
 };

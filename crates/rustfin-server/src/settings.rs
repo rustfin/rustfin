@@ -52,7 +52,6 @@ pub struct Http {
     /// `::` means every address, IPv4 too.
     pub address: IpAddr,
     pub port: u16,
-    #[allow(dead_code, reason = "the first links are invites")]
     #[serde(deserialize_with = "public_address")]
     pub public_address: Option<String>,
     #[serde(deserialize_with = "networks")]

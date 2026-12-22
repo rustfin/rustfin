@@ -1,5 +1,6 @@
 #!/bin/sh
-# Starts the server on a temporary folder and looks for answers that api/openapi.json doesn't mention.
+# Starts the server on a temporary folder and looks for answers that api/openapi.json doesn't mention:
+# signed out, as a regular user and as an admin.
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --locked
@@ -21,5 +22,24 @@ until grep -q "is listening on" "$folder/log"; do
   sleep 0.1
 done
 
+address=http://127.0.0.1:$port/v1
+admin_password="seven green lamps by the harbour" password="soupy tractor"
+echo "$admin_password" | target/debug/rustfin recover-admin alex
+post() { curl -sS --fail-with-body --json "$2" ${3:+-H "Authorization: Bearer $3"} "$address/$1"; }
+token() { post tokens "{\"name\": \"$1\", \"password\": \"$2\"}" | sed 's/.*"token":"\([^"]*\)".*/\1/'; }
+admin=$(token alex "$admin_password")
+post accounts "{\"name\": \"sam\", \"role\": \"regular\", \"password\": \"$password\"}" "$admin" >/dev/null
+regular=$(token sam "$password")
+
 # Schemathesis reads event streams differently than we describe them: a test in live.rs checks those.
-uvx schemathesis@4.36.4 run api/openapi.json --url "http://127.0.0.1:$port" --checks all --exclude-path /v1/live
+# The other calls left out would sign the tester out.
+check() {
+  echo "== $1"
+  shift
+  uvx schemathesis@4.36.4 --config-file scripts/schemathesis.toml run api/openapi.json --url "http://127.0.0.1:$port" --checks all \
+    --exclude-path /v1/live --exclude-operation-id signOut --exclude-operation-id signOutMyDevice \
+    --exclude-operation-id signOutDevice "$@"
+}
+check "signed out"
+check "a regular user" -H "Authorization: Bearer $regular"
+check "an admin" -H "Authorization: Bearer $admin"

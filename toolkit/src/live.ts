@@ -9,14 +9,17 @@ export type LiveHandlers = {
   onEvent: (event: Exclude<LiveEvent, { type: "reload" }>) => void;
   /** Updates may have been missed: load again what is on the screen. */
   onReload: () => void;
+  /** The server says nobody is signed in any more. It is not asked again: sign in, then subscribe again. */
+  onSignedOut: () => void;
 };
 
 /**
- * Listens until the returned function is called. Any failure is tried again, with growing waits.
+ * Listens until the returned function is called. A failure is tried again, with growing waits,
+ * except when nobody is signed in any more.
  * In a browser the connection closes while the page is hidden, because without HTTP/2 a browser
  * allows only six per server, over all its tabs.
  */
-export function subscribe(client: Client, { onEvent, onReload }: LiveHandlers) {
+export function subscribe(client: Client, { onEvent, onReload, onSignedOut }: LiveHandlers) {
   const page = globalThis.document as Document | undefined;
   let connection: AbortController | undefined;
   let missed = false;
@@ -36,6 +39,12 @@ export function subscribe(client: Client, { onEvent, onReload }: LiveHandlers) {
             missed = false;
             if (event.type !== "reload") tell(() => onEvent(event));
           }
+        } else if (reply.status === 401) {
+          tell(() => {
+            stop();
+            onSignedOut();
+          });
+          return;
         }
       } catch {
         // No connection, or a cut one: the same as an answer that ended.
@@ -57,12 +66,14 @@ export function subscribe(client: Client, { onEvent, onReload }: LiveHandlers) {
     }
   }
 
-  page?.addEventListener("visibilitychange", follow);
-  follow();
-  return () => {
+  function stop() {
     page?.removeEventListener("visibilitychange", follow);
     connection?.abort();
-  };
+  }
+
+  page?.addEventListener("visibilitychange", follow);
+  follow();
+  return stop;
 }
 
 function pause(time: number, signal: AbortSignal) {
