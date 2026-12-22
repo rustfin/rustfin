@@ -61,7 +61,7 @@ Tested means run in Chromium 160, Firefox 162, WebKit 27.2 (Playwright 1.66.0) o
 
 - glibc keeps each thread's 19 MiB after Argon2: 21 MiB after one thread, 154 after eight.
 - Fixing the threshold at 1 MiB through `MALLOC_MMAP_THRESHOLD_` brought it back to 2 MiB.
-- In the program, call `mallopt(M_MMAP_THRESHOLD, ...)` once at start ([mallopt(3)](https://man7.org/linux/man-pages/man3/mallopt.3.html)). That call itself is not tried. Recheck with another allocator.
+- In the program, call `mallopt(M_MMAP_THRESHOLD, ...)` once at start ([mallopt(3)](https://man7.org/linux/man-pages/man3/mallopt.3.html)). The server does this. Measured (2026-12-21, `cargo test` on x86-64): 32 MiB after the first sign-in and 36 MiB after 20 more, against 73 MiB without the call. Recheck with another allocator.
 - `zxcvbn` keeps 8 MiB after the first check.
 
 ### Cookies and requests (tested)
