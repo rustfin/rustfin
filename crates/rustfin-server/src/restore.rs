@@ -542,12 +542,20 @@ impl Restores {
             was_set_up = is_set_up(&mut live).await?;
         }
         let mut change = new.begin().await?;
+        // Who had gone already when the backup was made: a record keeps their lines.
+        let gone_before: Vec<String> = sqlx::query_scalar(
+            "SELECT account_id FROM access_record WHERE account_id NOT IN (SELECT id FROM accounts)",
+        )
+        .fetch_all(&mut *change)
+        .await?;
         let (choice, has_admin) = self.try_out(&mut change, record, &backup, None).await?;
         // The record also has people who went with an earlier restore, so it only counts when this machine
         // doesn't know better.
         let knows_all = was_set_up && choice.from == RecordFrom::ThisMachine;
         let lines = (!knows_all).then_some(&choice.record.accounts);
-        let (gone, gone_names) = gone(lines.into_iter().flatten(), live, &mut change).await?;
+        let lines = lines.into_iter().flatten();
+        let lines = lines.filter(|line| !gone_before.contains(&line.account_id));
+        let (gone, gone_names) = gone(lines, live, &mut change).await?;
         change.rollback().await?;
         new.close().await;
         let has_record = choice.from != RecordFrom::Nowhere;
@@ -2206,6 +2214,27 @@ mod tests {
             (&plan["gone"], &plan["gone_names"]),
             (&json!(0), &json!([]))
         );
+        // Nor on a new machine, by the copy or by the backup's own record.
+        server.app.record.copy(&server.app.db).await.unwrap();
+        for from in ["copy", "nowhere"] {
+            let machine = new_machine(&server).await;
+            if from == "nowhere" {
+                for file in fs::read_dir(machine.backups()).unwrap() {
+                    let path = file.unwrap().path();
+                    if path.extension().is_some_and(|ending| ending == "json") {
+                        fs::remove_file(path).unwrap();
+                    }
+                }
+            }
+            let chosen = json!({"backup": new});
+            let plan = with_code(&machine, "POST /v1/setup/restore", chosen)
+                .await
+                .body;
+            assert_eq!(
+                (&plan["record_from"], &plan["gone"]),
+                (&json!(from), &json!(0))
+            );
+        }
     }
 
     /// Two machines that went their own ways can get to the same number.
