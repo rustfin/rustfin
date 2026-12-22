@@ -1,38 +1,26 @@
 // The way in and the signed-in page, against a real server that each test has to itself.
-import { type Browser, expect, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   ALEX,
+  button,
   COMPUTER,
   expectAccessible,
+  field,
+  otherPage,
+  person,
   PHONE,
-  Server,
+  reachedByArrows,
+  ROBIN,
+  type Server,
   signIn,
-  test as base,
+  testAlone as test,
   title,
   TV,
 } from "./server.ts";
 
-const test = base.extend<{ own: Server }>({
-  /** Started, and not set up yet. */
-  own: async ({}, use) => {
-    const own = new Server();
-    try {
-      await own.start();
-      await use(own);
-    } finally {
-      await own.remove();
-    }
-  },
-  baseURL: ({ own }, use) => use(own.url),
-});
-
-const ROBIN = { name: "robin", password: "blue kettle sails" };
 /** Live updates wait longer after each failed try. */
 const RECOVERS = { timeout: 30_000 };
 
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const field = (page: Page, label: string) => page.getByLabel(label, { exact: true });
-const person = (page: Page, name: string) => page.getByRole("listitem").filter({ hasText: name });
 const signedInAs = (page: Page, name: string) => page.getByText(`You are signed in as ${name}`);
 
 async function typeSignIn(page: Page, { name, password } = ALEX) {
@@ -46,11 +34,6 @@ async function addRobin(own: Server) {
   const added = await app.addAccount({ ...ROBIN, role: "regular" });
   if (added.status !== 201) throw new Error(added.data.error);
   return { app, id: added.data.id };
-}
-
-/** Another person's browser. */
-async function otherPage(browser: Browser, own: Server) {
-  return (await browser.newContext({ baseURL: own.url })).newPage();
 }
 
 test("the whole way in: the code from the console, set up, sign out, sign in", async ({
@@ -652,27 +635,7 @@ test("in the TV layout the arrow keys reach everything, dialogs included", async
 }) => {
   await page.setViewportSize(TV);
   const focused = page.locator(":focus");
-  /** Presses every arrow on everything found so far, until nothing new turns up. */
-  const reached = async () => {
-    const seen = new Set<string>();
-    const nameOf = () =>
-      focused.evaluate((node) => {
-        const all = [...document.querySelectorAll("a, button, input")];
-        return `${all.indexOf(node)} ${node.closest("dialog") ? "in front" : "page"}`;
-      });
-    const open = [await nameOf()];
-    while (open.length > 0) {
-      const at = open.pop()!;
-      if (seen.has(at)) continue;
-      seen.add(at);
-      for (const key of ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"]) {
-        await page.locator("a, button, input").nth(parseInt(at)).focus();
-        await page.keyboard.press(key);
-        open.push(await nameOf());
-      }
-    }
-    return seen;
-  };
+  const reached = () => reachedByArrows(page);
 
   await page.goto("/set-up?layout=tv");
   // Shown after a question to the server, and the focus still finds its place.

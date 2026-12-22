@@ -83,8 +83,4 @@
     padding: 0;
     font-weight: 600;
   }
-
-  .tick {
-    overflow-wrap: anywhere;
-  }
 </style>

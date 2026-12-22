@@ -58,7 +58,8 @@
       <button class="second" type="button" onclick={keepOut}>{m.renew_keep_out_button()}</button>
     {/if}
     <p class="problem" role="alert"><Words text={problem} /></p>
-    <button class="quiet" type="button" onclick={close}>{m.cancel()}</button>
+    <!-- svelte-ignore a11y_autofocus (the safe answer first: Enter opened this, and may still be held) -->
+    <button class="quiet" type="button" autofocus onclick={close}>{m.cancel()}</button>
   </div>
 {/if}
 

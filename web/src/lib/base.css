@@ -37,6 +37,8 @@ h1,
 h2,
 p,
 strong,
+a,
+label,
 button {
   overflow-wrap: anywhere;
 }
