@@ -328,7 +328,7 @@ impl Refused {
                 "Setup only works from your home network. Connect to that network, then open this page again. If you are at home, add your network to http.home_networks."
             }
             Self::NotSure => {
-                "The server can't tell if you are at home. Run `rustfin setup-code` on the server's machine (with Docker: docker exec <container> rustfin setup-code), then try again within 15 minutes. If you use a reverse proxy, you can also add it to http.trusted_proxies."
+                "The server can't tell if you are at home. Run `rustfin setup-code` on the server's machine (with Docker: `docker exec <container> rustfin setup-code`), then try again within 15 minutes. If you use a reverse proxy, you can also add it to http.trusted_proxies."
             }
             Self::Address => {
                 "Open this page by the server's IP address, such as http://192.168.1.2:8420, or by the address in http.public_address."

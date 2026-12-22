@@ -111,7 +111,10 @@ test("who isn't known to be at home reads how to fix it, and gets in that way", 
   await page.setExtraHTTPHeaders({ "x-forwarded-for": "203.0.113.9" });
   await page.goto("/");
   await expect(page.getByText("The server can't tell if you are at home. Run")).toBeVisible();
-  await expect(page.locator("code")).toHaveText("rustfin setup-code");
+  await expect(page.locator("code")).toHaveText([
+    "rustfin setup-code",
+    "docker exec <container> rustfin setup-code",
+  ]);
   await expect(field(page, "Setup code")).toHaveCount(0);
   await button(page, "Try again").click();
   await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
