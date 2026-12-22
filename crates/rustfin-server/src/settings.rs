@@ -147,7 +147,7 @@ impl Settings {
 }
 
 impl Folders {
-    pub fn backups(&self) -> PathBuf {
+    fn backups(&self) -> PathBuf {
         self.backups
             .clone()
             .unwrap_or_else(|| self.config.join("backups"))

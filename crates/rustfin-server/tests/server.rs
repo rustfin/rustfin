@@ -17,8 +17,10 @@ const BINARY: &str = env!("CARGO_BIN_EXE_rustfin");
 
 /// The program with every folder inside `dir`, and none of the caller's own settings.
 fn rustfin(dir: &Path, port: u16) -> Command {
-    let mut command = Command::new(BINARY);
+    // A usual umask, so the checks on file rights don't pass only because the caller's is strict.
+    let mut command = Command::new("/bin/sh");
     command
+        .args(["-c", "umask 022; exec \"$@\"", "sh", BINARY])
         .env_clear()
         .env("RUSTFIN_HTTP__ADDRESS", "127.0.0.1")
         .env("RUSTFIN_HTTP__PORT", port.to_string());
