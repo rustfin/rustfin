@@ -13,7 +13,7 @@ Instructions for AI coding agents working in this repo. What Rustfin is and wher
 ## Commands
 
 ```bash
-cargo build
+cargo build             # --release needs the web app built first, see below
 cargo test
 cargo run               # start the server (settings: README.md, "Run it")
 cargo fmt --all --check
@@ -24,7 +24,7 @@ cargo run -- openapi > api/openapi.json   # write the description again after a 
 scripts/check-api.sh    # look for answers the description doesn't mention, on a server of its own (needs uv)
 ```
 
-The toolkit needs [Bun](https://bun.sh), in the version `package.json` names. Run `bun install` once, then in `toolkit/`:
+The toolkit and the web app need [Bun](https://bun.sh), in the version `package.json` names. Run `bun install` once, then in `toolkit/`:
 
 ```bash
 bun run generate        # write src/generated/ again after a change to api/openapi.json
@@ -32,11 +32,23 @@ bun run check           # types
 bun test                # against the real server: run `cargo build` first
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `audit` and `deny`.
-
-`.github/workflows/build.yml` builds the Linux program and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
+In `web/`:
 
 ```bash
+bun run build           # a debug build of the server shows the new files at once, a release build has them inside
+bun run check           # builds, then checks types
+bun run test            # the rules for screens, on the source
+bun run e2e             # three browsers against the real server: run `cargo build` and `bun run build` first
+bun run dev             # shows changes while you type, without a server behind it
+bunx --bun playwright install --with-deps   # once, the browsers for e2e
+```
+
+CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `web` (everything for the web app above), `audit` and `deny`.
+
+`.github/workflows/build.yml` builds the web app, then the Linux program with it inside and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
+
+```bash
+(cd web && bun run build)
 cargo build --release
 install -D target/release/rustfin docker/dist/rustfin-amd64   # rustfin-arm64 on ARM
 docker build -t rustfin docker
@@ -55,13 +67,30 @@ docker build -t rustfin docker
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
   | `src/live.rs` | `/v1/live`, the live updates |
+  | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1` and `/health` |
   | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table |
   | `src/logging.rs` | The log, and what keeps secrets out of it |
   | `migrations/` | Built into the program. Never edit one that was released: add a new one |
   | `tests/` | Start the real program on a temporary folder |
 
 - `api/`: the description of `/v1`, printed by `rustfin openapi`. MIT. Never edit it by hand.
-- `toolkit/`: the TypeScript package for building apps, the only member of the Bun workspace. MIT, no runtime dependencies, not on npm yet. Never edit `src/generated/`: orval writes it from `api/openapi.json`. By hand: `src/index.ts` (the client), `src/live.ts` (live updates) and `example.ts`, which `README.md` repeats.
+- `toolkit/`: the TypeScript package for building apps. MIT, no runtime dependencies, not on npm yet. Never edit `src/generated/`: orval writes it from `api/openapi.json`. By hand: `src/index.ts` (the client), `src/live.ts` (live updates) and `example.ts`, which `README.md` repeats.
+- `web/`: the web app, AGPL. SvelteKit, built to plain files. With `toolkit/` it is the Bun workspace.
+
+  | In `web/` | What it does |
+  |---|---|
+  | `vite.config.ts` | All settings of the build, the page policy included |
+  | `messages/en.json` | All text |
+  | `src/lib/theme.css` | All colors, fonts and sizes, as `--rf-*` settings. `theme.ts` changes them in the running app |
+  | `src/lib/base.css` | How plain buttons, fields and links look |
+  | `src/lib/screens.ts`, `src/lib/screens/` | The screens by name. `replaceScreen()` puts another one in its place |
+  | `src/lib/spots.ts`, `Spot.svelte` | Spots for plugin panels, which are custom elements |
+  | `src/lib/layout.ts`, `tv.ts` | Choosing the TV layout, and its arrow keys |
+  | `src/lib/session.ts` | Signing in, with a made-up answer for now |
+  | `src/routes/` | One folder per address. It only names a screen |
+  | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
+  | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server |
+
 - `scripts/`: checks that both CI and people run.
 - `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
@@ -79,6 +108,17 @@ docker build -t rustfin docker
 5. An enum whose variants have fields needs `rename_all` on each variant: `utoipa` ignores `rename_all_fields`.
 6. A new method or request header also goes in the list for other websites in `http.rs`.
 7. Write the description again, then the toolkit (see "Commands").
+
+## Adding a screen
+
+1. Write `web/src/lib/screens/<Name>.svelte`. `Frame.svelte` gives it the title, the page's name and the column.
+2. Name it in `screens.ts`.
+3. Add its address: a folder in `src/routes/` like `sign-in/`, with only the name of the screen in it.
+4. Add each text to `messages/en.json` and show it with `m.the_key()` from `#messages`. Never put words in a `.svelte` file, also not in `alt`, `title`, `placeholder` or `aria-label`.
+5. Take every color, font and size from `theme.css`. No `style="..."`: the page policy blocks it. Use a class or `style:`.
+6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.
+7. Talk to the server only through the toolkit.
+8. Add the screen to the accessibility and narrow phone tests in `e2e/app.e2e.ts`.
 
 ## Secrets and logs
 
