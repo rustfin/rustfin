@@ -65,7 +65,7 @@ server_id() { sqlite3 "$dir/$1/rustfin.db" 'SELECT id FROM server'; }
 code=$(code_in <"$dir/first-console")
 [ "$(code_in <"$dir/second-console")" = "$code" ]
 
-echo "== setup: the code, and whether Docker shows who is asking"
+echo "== setup: the code, and whether Docker $(docker version -f '{{.Server.Version}}') shows who is asking"
 # A machine of its own, as far as Docker can tell, with addresses that are not at home.
 sudo ip netns add visitor
 sudo ip link add smoke-visitor type veth peer name eth0 netns visitor
