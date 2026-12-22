@@ -16,9 +16,12 @@ const test = base.extend<{ own: Server }>({
   /** Started, and not set up yet. */
   own: async ({}, use) => {
     const own = new Server();
-    await own.start();
-    await use(own);
-    await own.remove();
+    try {
+      await own.start();
+      await use(own);
+    } finally {
+      await own.remove();
+    }
   },
   baseURL: ({ own }, use) => use(own.url),
 });

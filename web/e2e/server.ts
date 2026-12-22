@@ -43,6 +43,8 @@ export class Server {
       throw new Error("build the web app first: bun run build");
     const started = spawn(program, { env: this.#env });
     this.#process = started;
+    // Also when the tests are stopped halfway.
+    process.once("exit", () => started.kill());
     let said = "";
     await new Promise<void>((resolve, reject) => {
       const read = (chunk: Buffer) => {
@@ -106,10 +108,13 @@ export const test = base.extend<{ quiet: void }, { server: Server }>({
   server: [
     async ({}, use) => {
       const server = new Server();
-      await server.start();
-      await server.claim();
-      await use(server);
-      await server.remove();
+      try {
+        await server.start();
+        await server.claim();
+        await use(server);
+      } finally {
+        await server.remove();
+      }
     },
     { scope: "worker" },
   ],
