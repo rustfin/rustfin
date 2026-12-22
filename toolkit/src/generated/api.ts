@@ -439,7 +439,7 @@ export const getSignOutMyDeviceUrl = (id: string,) => {
 
 
 
-export type changeMyPasswordResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+export type changeMyPasswordResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getChangeMyPasswordUrl = () => {
 

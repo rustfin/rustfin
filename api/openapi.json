@@ -2958,6 +2958,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account became an admin at the same moment, and needs a stronger password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The request is too large",
             "content": {
