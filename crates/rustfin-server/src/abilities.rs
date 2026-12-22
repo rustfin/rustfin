@@ -90,3 +90,70 @@ async fn save(
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::testing::{PASSWORD, TestServer};
+
+    #[tokio::test]
+    async fn each_device_keeps_its_own_until_it_is_signed_out() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        server.add(&admin, "sam", "regular").await;
+        let phone = server.sign_in("sam", PASSWORD).await;
+        let tv = server.sign_in("sam", PASSWORD).await;
+        let read = async |token: &str| {
+            let answer = server
+                .ask(token, "GET /v1/me/device/abilities", Value::Null)
+                .await;
+            (answer.status, answer.body)
+        };
+        let save = async |new: &Value| {
+            let answer = server
+                .ask(&phone, "PUT /v1/me/device/abilities", new.clone())
+                .await;
+            answer.status
+        };
+        assert_eq!(read(&phone).await.0, 404);
+        let mut can = json!({
+            "native": {"h264@mp4": true, "hevc10@mkv": false},
+            "remux": {"hevc10": true},
+            "webcodecs": {},
+            "hdr_screen": true,
+        });
+        assert_eq!(save(&can).await, 204);
+        assert_eq!(read(&phone).await, (200, can.clone()));
+        assert_eq!(read(&tv).await.0, 404);
+
+        let many = |count: usize| -> Value {
+            (0..count)
+                .map(|n| (format!("codec{n}"), json!(true)))
+                .collect()
+        };
+        for (names, status) in [
+            (many(100), 204),
+            (many(101), 422),
+            (json!({"x".repeat(64): true}), 204),
+            (json!({"x".repeat(65): true}), 422),
+            (json!({"": true}), 422),
+            (json!({"h264": "yes"}), 422),
+        ] {
+            can["webcodecs"] = names;
+            assert_eq!(save(&can).await, status, "{}", can["webcodecs"]);
+        }
+        assert_eq!(
+            server
+                .ask(&phone, "POST /v1/sign-out", Value::Null)
+                .await
+                .status,
+            204
+        );
+        let left: i64 = sqlx::query_scalar("SELECT count(abilities) FROM sessions")
+            .fetch_one(&server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+}

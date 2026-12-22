@@ -369,6 +369,15 @@ pub mod tests {
             }
         }
         assert_eq!(allowed(Method::GET, "/health", listed).await, None);
+        let preflight = Request::options("/v1/server")
+            .header("origin", listed)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(preflight).await.unwrap();
+        assert_eq!(
+            response.headers()["access-control-allow-methods"],
+            "GET,POST,PATCH,PUT,DELETE"
+        );
 
         let mut big = from_home("/v1/server");
         big.headers_mut()
@@ -393,6 +402,8 @@ pub mod tests {
             "/v1/openapi.json",
             "/v1/nowhere",
             "/v1/",
+            "/s/",
+            "/s/nowhere",
             "/health",
             "/_app/nowhere.js",
         ] {
