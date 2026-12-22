@@ -530,13 +530,16 @@ mod tests {
     };
 
     /// Anyone may call these. Everything else asks who is there.
-    const OPEN: [&str; 6] = [
+    const OPEN: [&str; 9] = [
         "GET /v1/server",
         "GET /v1/openapi.json",
         "GET /v1/setup",
         "POST /v1/setup",
         "POST /v1/sign-in",
         "POST /v1/tokens",
+        "POST /v1/check-link",
+        "POST /v1/join",
+        "POST /v1/reset-password",
     ];
     /// Everyone who is signed in may call these. Everything else is for admins.
     const FOR_EVERYONE: [&str; 13] = [

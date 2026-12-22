@@ -23,6 +23,7 @@ export const ErrorCode = {
   not_found: 'not_found',
   method_not_allowed: 'method_not_allowed',
   conflict: 'conflict',
+  link_ended: 'link_ended',
   payload_too_large: 'payload_too_large',
   unsupported_media_type: 'unsupported_media_type',
   unprocessable_entity: 'unprocessable_entity',

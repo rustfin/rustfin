@@ -31,4 +31,10 @@ export const ActivityKind = {
   api_key_removed: 'api_key_removed',
   setting_changed: 'setting_changed',
   server_restarted: 'server_restarted',
+  invite_added: 'invite_added',
+  invite_cancelled: 'invite_cancelled',
+  invite_used: 'invite_used',
+  reset_link_added: 'reset_link_added',
+  reset_link_cancelled: 'reset_link_cancelled',
+  reset_link_used: 'reset_link_used',
 } as const;
