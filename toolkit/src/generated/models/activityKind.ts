@@ -39,4 +39,6 @@ export const ActivityKind = {
   reset_link_used: 'reset_link_used',
   pin_set: 'pin_set',
   pin_removed: 'pin_removed',
+  playback_started: 'playback_started',
+  playback_stopped: 'playback_stopped',
 } as const;

@@ -17,6 +17,7 @@ import type {
   CheckedLink,
   Credentials,
   Device,
+  DeviceAbilities,
   FirstAdmin,
   JobState,
   Join,
@@ -30,19 +31,23 @@ import type {
   LiveEvent,
   LogPage,
   Me,
+  MyPlayback,
   NewAccount,
   NewApiKey,
   NewHousehold,
   NewInvite,
   NewLibrary,
   NewLink,
+  NewPlayback,
   NewToken,
+  NowPlaying,
   Opening,
   PasswordAgain,
   PasswordChange,
   PasswordReset,
   PasswordWasReset,
   PinChange,
+  PlaybackPass,
   Server,
   Setting,
   SettingChange,
@@ -447,6 +452,30 @@ export const getConfirmPasswordUrl = () => {
 
 
 
+export type getDeviceAbilitiesResponse = ResponseOf<{ 200: DeviceAbilities; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetDeviceAbilitiesUrl = () => {
+
+
+
+
+  return `/v1/me/device/abilities`
+}
+
+
+
+export type saveDeviceAbilitiesResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSaveDeviceAbilitiesUrl = () => {
+
+
+
+
+  return `/v1/me/device/abilities`
+}
+
+
+
 export type listMyDevicesResponse = ResponseOf<{ 200: Device[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getListMyDevicesUrl = () => {
@@ -495,6 +524,54 @@ export const getSetMyPinUrl = () => {
 
 
 
+export type startPlaybackResponse = ResponseOf<{ 201: PlaybackPass; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getStartPlaybackUrl = () => {
+
+
+
+
+  return `/v1/me/playback`
+}
+
+
+
+export type getPlaybackResponse = ResponseOf<{ 200: MyPlayback; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetPlaybackUrl = (id: string,) => {
+
+
+
+
+  return `/v1/me/playback/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type stopPlaybackResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getStopPlaybackUrl = (id: string,) => {
+
+
+
+
+  return `/v1/me/playback/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type renewPassResponse = ResponseOf<{ 200: PlaybackPass; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRenewPassUrl = (id: string,) => {
+
+
+
+
+  return `/v1/me/playback/${encodeURIComponent(String(id))}/pass`
+}
+
+
+
 export type getMySettingsResponse = ResponseOf<{ 200: AccountSettings; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetMySettingsUrl = () => {
@@ -527,6 +604,30 @@ export const getGetDescriptionUrl = () => {
 
 
   return `/v1/openapi.json`
+}
+
+
+
+export type listPlaybackResponse = ResponseOf<{ 200: NowPlaying[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListPlaybackUrl = () => {
+
+
+
+
+  return `/v1/playback`
+}
+
+
+
+export type stopAnyPlaybackResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getStopAnyPlaybackUrl = (id: string,) => {
+
+
+
+
+  return `/v1/playback/${encodeURIComponent(String(id))}`
 }
 
 
@@ -1066,6 +1167,30 @@ const confirmPassword = (passwordAgain: PasswordAgain, options?: CallOptions) =>
   });
 
 /**
+ * @summary What this device can play, as it saved it.
+ */
+const getDeviceAbilities = ( options?: CallOptions) =>
+  execute<getDeviceAbilitiesResponse>({
+    url: getGetDeviceAbilitiesUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Save what this device can play, in place of what it saved before. It belongs to this sign-in, whoever is
+watching, and goes when the device is signed out.
+ */
+const saveDeviceAbilities = (deviceAbilities: DeviceAbilities, options?: CallOptions) =>
+  execute<saveDeviceAbilitiesResponse>({
+    url: getSaveDeviceAbilitiesUrl(),
+    method: 'PUT',
+    body: deviceAbilities,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary The devices that are signed in with your own password. Not a household's, also when you are watching
 on one.
  */
@@ -1117,6 +1242,72 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
   });
 
 /**
+ * Put the server's address in front of `address`, and give it to a player. It opens the file of this one
+ * title, with `GET` and `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and
+ * `Authorization`, and any website may read its answers. So don't show it or write it to a log. A player
+ * can ask for a part with `Range`, but only for one part at a time: more than one gets a 416.
+ *
+ * The pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key
+ * does, when someone else is picked on this device or its profile closes, when the person is switched
+ * off or may not watch the title any more, when they or an admin stop it, after 2 hours without a
+ * request or an answer under way that is being read (at most a minute sooner), and 24 hours after it
+ * was made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a
+ * wrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.
+ *
+ * Playing keeps the person's profile open on a household's device.
+ *
+ * With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
+ * closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
+ * send a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second
+ * film doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.
+ * @summary Start playing a title: makes a playback session, and an address with a video pass in it.
+ */
+const startPlayback = (newPlayback: NewPlayback, options?: CallOptions) =>
+  execute<startPlaybackResponse>({
+    url: getStartPlaybackUrl(),
+    method: 'POST',
+    body: newPlayback,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with
+ * `renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7
+ * days after its last use.
+ * @summary Whether one of your playback sessions still goes on, and if not, why. From any of your devices.
+ */
+const getPlayback = (id: string, options?: CallOptions) =>
+  execute<getPlaybackResponse>({
+    url: getGetPlaybackUrl(id),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Stop one of your playback sessions, from any of your devices. It can't go on after that.
+ */
+const stopPlayback = (id: string, options?: CallOptions) =>
+  execute<stopPlaybackResponse>({
+    url: getStopPlaybackUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * Only from the sign-in or API key that started it, for the same person, and only if they may still watch
+ * the title. The old address never works again.
+ * @summary Go on with a playback session after `silence` or `time_limit`, with a new pass.
+ */
+const renewPass = (id: string, options?: CallOptions) =>
+  execute<renewPassResponse>({
+    url: getRenewPassUrl(id),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Your own settings: values that apps keep for you.
  */
 const getMySettings = ( options?: CallOptions) =>
@@ -1146,6 +1337,28 @@ const getDescription = ( options?: CallOptions) =>
   execute<getDescriptionResponse>({
     url: getGetDescriptionUrl(),
     method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Who is watching what, and on which device: every playback session with a pass that works. A player that
+was closed without `stopPlayback` stays in it for 2 hours. For admins.
+ */
+const listPlayback = ( options?: CallOptions) =>
+  execute<listPlaybackResponse>({
+    url: getListPlaybackUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Stop anyone's playback session. It can't go on after that, but they can start the title again. For admins.
+ */
+const stopAnyPlayback = (id: string, options?: CallOptions) =>
+  execute<stopAnyPlaybackResponse>({
+    url: getStopAnyPlaybackUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -1314,5 +1527,5 @@ const createToken = (credentials: Credentials, options?: CallOptions) =>
     contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
 };

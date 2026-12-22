@@ -1227,6 +1227,36 @@ mod tests {
         assert_eq!(home.ended(&id).await, Some(Ending::AccessLost));
     }
 
+    /// The device goes back to the picker after the guard let the request in.
+    #[tokio::test]
+    async fn nothing_is_done_for_someone_who_left_a_moment_ago() {
+        let mut home = Home::new().await;
+        let (id, _) = home.play(true).await;
+        home.wait(2 * HOURS);
+        let mut guards = Vec::new();
+        for _ in 0..3 {
+            guards.push(home.tv.guard::<OrKey<SignedIn>>(&home.server).await);
+        }
+        let mut by = guards.into_iter();
+        let mut by = || by.next().unwrap();
+        let left = home.server.switch(&mut home.tv, "", json!({})).await;
+        assert_eq!(left.status, 200);
+        let app = || State(home.server.app.clone());
+        let new = Input(NewPlayback {
+            title_id: "film".into(),
+            on_chromecast: false,
+        });
+        let errors = [
+            start(by(), app(), new).await.err(),
+            renew(by(), app(), Id(id.clone())).await.err(),
+            stop_mine(by(), app(), Id(id.clone())).await.err(),
+        ];
+        for error in errors {
+            assert!(matches!(error.unwrap().error, ErrorCode::ProfileChanged));
+        }
+        assert_eq!(home.ended(&id).await, Some(Ending::Silence));
+    }
+
     #[tokio::test]
     async fn a_key_plays_until_it_is_removed() {
         let home = Home::new().await;
