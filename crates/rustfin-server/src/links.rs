@@ -507,6 +507,7 @@ async fn save_join(
     };
     entry.add(&mut change).await?;
     change.commit().await?;
+    app.record.saved(&app.db).await?;
     Ok(id)
 }
 
@@ -607,6 +608,7 @@ async fn save_reset(
     entry.add(&mut change).await?;
     let account = accounts::find(&mut change, &account.id).await?;
     change.commit().await?;
+    app.record.saved(&app.db).await?;
     Ok(account.map_or_else(Vec::new, |account| account.off))
 }
 

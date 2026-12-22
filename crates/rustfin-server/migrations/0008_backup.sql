@@ -1,0 +1,44 @@
+-- What a restore needs: the date of the access record, whether its copy is behind, and what an admin
+-- still has to look at afterwards. Times are milliseconds since 1970.
+
+ALTER TABLE server ADD COLUMN access_changed_at INTEGER NOT NULL DEFAULT 0;
+-- Since the first change that isn't in the copy beside the backups. None: the copy has all of them.
+ALTER TABLE server ADD COLUMN copy_behind_since INTEGER;
+
+UPDATE server SET access_changed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
+    copy_behind_since = CAST(unixepoch('subsec') * 1000 AS INTEGER);
+
+CREATE TRIGGER access_dated AFTER UPDATE OF access_change ON server BEGIN
+    UPDATE server SET access_changed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
+        copy_behind_since = coalesce(copy_behind_since, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+END;
+
+-- A restore took the PIN away because it was another one by then. Until there is a new one the
+-- profile asks for its password: it must not become one that asks for nothing.
+ALTER TABLE accounts ADD COLUMN pin_lost INTEGER NOT NULL DEFAULT 0 CHECK (pin_lost IN (0, 1));
+-- It came back with a backup, but the access record says it was removed after that.
+ALTER TABLE accounts ADD COLUMN was_removed INTEGER NOT NULL DEFAULT 0 CHECK (was_removed IN (0, 1));
+
+ALTER TABLE access_record ADD COLUMN was_removed INTEGER NOT NULL DEFAULT 0;
+
+-- Made again, as in 0006. A lost PIN has a stamp that no PIN ever has, so it stays lost.
+DROP VIEW access_now;
+
+CREATE VIEW access_now AS SELECT
+    id AS account_id,
+    (SELECT json_group_array(reason ORDER BY reason) FROM account_off WHERE account_id = accounts.id) AS off,
+    iif(is_household, 'household', role) AS role,
+    (SELECT json_group_array(library_id ORDER BY library_id) FROM account_libraries WHERE account_id = accounts.id) AS libraries,
+    rating_cap,
+    password_stamp,
+    (SELECT json_group_array(id ORDER BY id) FROM api_keys WHERE account_id = accounts.id) AS api_keys,
+    household_id,
+    iif(pin_lost, 'lost', pin_stamp) AS pin_stamp,
+    was_removed
+FROM accounts;
+
+CREATE TRIGGER access_changed INSTEAD OF INSERT ON access_now BEGIN
+    DELETE FROM access_record WHERE account_id = NEW.account_id;
+    INSERT INTO access_record SELECT * FROM access_now WHERE account_id = NEW.account_id;
+    UPDATE server SET access_change = access_change + 1;
+END;

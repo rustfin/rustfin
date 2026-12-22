@@ -75,6 +75,10 @@ pub struct Account {
     pub has_password: bool,
     /// A PIN opens this profile on a household's device, and nothing else.
     pub has_pin: bool,
+    /// A restore took this person's PIN away, because it had changed since the backup. Their profile
+    /// asks for the password until they set a new PIN, or an admin removes the old one: ask them for a
+    /// new one.
+    pub needs_new_pin: bool,
 }
 
 impl Account {
@@ -107,6 +111,7 @@ macro_rules! select_accounts {
         concat!(
             "SELECT a.id, a.name, iif(a.is_household, NULL, a.role) AS role, a.household_id, a.rating_cap,
                  a.password_hash IS NOT NULL AS has_password, a.pin_hash IS NOT NULL AS has_pin,
+                 a.pin_lost AS needs_new_pin,
                  (SELECT json_group_array(reason ORDER BY reason) FROM account_off
                   WHERE account_id = a.id) AS off,
                  (SELECT json_group_array(l.id ORDER BY l.id) FROM libraries l
@@ -128,6 +133,7 @@ pub async fn find(db: &mut SqliteConnection, id: &str) -> sqlx::Result<Option<Ac
 /// A change by someone who is signed in. Nothing is saved before `save`, and all of it is saved in
 /// one write.
 pub struct Change<'a> {
+    app: &'a App,
     db: Transaction<'static, Sqlite>,
     by: &'a SignedIn,
     at: i64,
@@ -152,7 +158,7 @@ impl DerefMut for Change<'_> {
 impl<'a> Change<'a> {
     /// Waits for its turn, then looks again at who is asking: their own rights can be gone since the
     /// request came in.
-    pub async fn start(app: &App, by: &'a SignedIn) -> Result<Self, Failure> {
+    pub async fn start(app: &'a App, by: &'a SignedIn) -> Result<Self, Failure> {
         let mut db = db::change(&app.db).await?;
         let at = app.clock.now();
         let now = by.again(&mut db, at).await?;
@@ -161,6 +167,7 @@ impl<'a> Change<'a> {
         }
         let unguarded = unguarded(&mut db).await?;
         Ok(Self {
+            app,
             db,
             by,
             at,
@@ -191,7 +198,8 @@ impl<'a> Change<'a> {
             address: Some(self.by.session.address),
         };
         entry.add(&mut self.db).await?;
-        Ok(self.db.commit().await?)
+        self.db.commit().await?;
+        self.app.record.saved(&self.app.db).await
     }
 
     pub async fn account(&mut self, id: &str) -> Result<Account, Failure> {
@@ -199,7 +207,7 @@ impl<'a> Change<'a> {
     }
 }
 
-async fn has_working_admin(db: &mut SqliteConnection) -> sqlx::Result<bool> {
+pub async fn has_working_admin(db: &mut SqliteConnection) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM accounts WHERE role = 'admin' AND password_hash IS NOT NULL
              AND id NOT IN (SELECT account_id FROM account_off))",
@@ -329,10 +337,12 @@ pub async fn recover_admin(
             (id, name)
         }
     };
-    sqlx::query("UPDATE accounts SET role = 'admin', rating_cap = NULL WHERE id = ?")
-        .bind(&id)
-        .execute(&mut *change)
-        .await?;
+    sqlx::query(
+        "UPDATE accounts SET role = 'admin', rating_cap = NULL, was_removed = 0 WHERE id = ?",
+    )
+    .bind(&id)
+    .execute(&mut *change)
+    .await?;
     clear_pin(&mut change, &id).await?;
     set_libraries(&mut change, &id, &[]).await?;
     set_password(&mut change, &id, password, None).await?;
@@ -358,7 +368,8 @@ fn no_account() -> Failure {
 
 pub async fn clear_pin(db: &mut SqliteConnection, id: &str) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE accounts SET pin_hash = NULL, pin_stamp = NULL, pin_digits = NULL, pin_wrong = 0
+        "UPDATE accounts SET pin_hash = NULL, pin_stamp = NULL, pin_digits = NULL, pin_wrong = 0,
+             pin_lost = 0
          WHERE id = ?",
     )
     .bind(id)

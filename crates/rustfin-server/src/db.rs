@@ -12,7 +12,7 @@ use data_encoding::HEXLOWER;
 use sqlx::{
     Sqlite, SqlitePool, Transaction,
     migrate::{MigrateError, Migrator},
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
 use crate::{clock, links, sessions};
@@ -82,7 +82,7 @@ pub async fn open_existing(folder: &Path) -> Result<SqlitePool> {
     Ok(db)
 }
 
-async fn connect(path: &Path) -> Result<SqlitePool> {
+pub async fn connect(path: &Path) -> Result<SqlitePool> {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .journal_mode(SqliteJournalMode::Wal)
@@ -92,6 +92,55 @@ async fn connect(path: &Path) -> Result<SqlitePool> {
         .busy_timeout(Duration::from_secs(5));
     let db = SqlitePool::connect_with(options).await;
     db.with_context(|| cant_open(path))
+}
+
+/// Opens a copy that nobody else uses: one file, without the side files that a running server needs. It
+/// can come from anyone, so nothing in it gets to call a function that isn't harmless.
+pub async fn open_copy(path: &Path) -> Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .journal_mode(SqliteJournalMode::Delete)
+        .synchronous(SqliteSynchronous::Full)
+        .foreign_keys(true)
+        .pragma("trusted_schema", "OFF")
+        .pragma("cell_size_check", "ON");
+    let one = SqlitePoolOptions::new().max_connections(1);
+    let db = one.connect_with(options).await;
+    db.with_context(|| cant_open(path))
+}
+
+/// Whether this program has the change to the database's structure with this number.
+pub fn knows(version: i64) -> bool {
+    MIGRATIONS.version_exists(version)
+}
+
+/// An empty database in memory with only these changes to its structure, to compare another one with.
+pub async fn empty_with(versions: &[i64]) -> Result<SqlitePool> {
+    let known = MIGRATIONS.iter().filter(|m| versions.contains(&m.version));
+    let db = SqlitePoolOptions::new().max_connections(1);
+    let db = db.connect("sqlite::memory:").await?;
+    Migrator::with_migrations(known.cloned().collect())
+        .run(&db)
+        .await?;
+    Ok(db)
+}
+
+/// Brings a checked copy up to date.
+pub async fn update_copy(db: &SqlitePool) -> Result<()> {
+    Ok(MIGRATIONS.run(db).await?)
+}
+
+/// Whether the file itself is broken, so no version of the program can read it.
+pub fn is_damaged(error: &anyhow::Error) -> bool {
+    let errors = error
+        .chain()
+        .filter_map(|error| error.downcast_ref::<sqlx::Error>());
+    let mut codes = errors.filter_map(|error| error.as_database_error()?.code());
+    // SQLITE_CORRUPT, with its more exact forms, and SQLITE_NOTADB.
+    codes.any(|code| {
+        code.parse()
+            .is_ok_and(|code: u32| [11, 26].contains(&(code & 0xff)))
+    })
 }
 
 fn cant_open(path: &Path) -> String {
@@ -111,6 +160,11 @@ pub fn random<const N: usize>() -> [u8; N] {
 /// For anything that needs an ID nobody else has or ever had.
 pub fn random_id() -> String {
     HEXLOWER.encode(&random::<16>())
+}
+
+/// Whether `text` has the form of `random_id`. For IDs from a file, before they are used in a name.
+pub fn is_id(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Starts a change. It waits for its turn here, so what it reads stays true until it is saved.

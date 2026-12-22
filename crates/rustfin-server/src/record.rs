@@ -1,0 +1,391 @@
+//! The access record on disk: the file beside the database, its copy beside the backups, and the
+//! warnings about both. The table it comes from is kept by triggers.
+
+use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicI64, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{Json, extract::State};
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use tokio::{
+    sync::{Notify, oneshot},
+    task::spawn_blocking,
+    time::Instant,
+};
+use utoipa::ToSchema;
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use crate::{
+    accounts::Reason,
+    api::{App, CommonErrors, ErrorCode, Failure, GuardErrors},
+    db,
+    edit_settings::replace,
+    restore::{self, Case},
+    sessions::Admin,
+    settings::Folders,
+};
+
+const FILE: &str = "access-record.json";
+const LOCK: &str = ".access-record.lock";
+const COPY_LOCK: &str = ".access-record-copy.lock";
+const FORMAT: u32 = 1;
+/// Far more than any server has. A file in the backups folder can be anyone's.
+const LONGEST: u64 = 64 * 1024 * 1024;
+/// So the number still has room to go up, whatever a file says.
+pub const HIGHEST_CHANGE: i64 = 1 << 53;
+/// How often to look for changes that a command made.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+const COPY_RETRY: Duration = Duration::from_secs(60);
+
+/// What one account may do. A column that the table gets later goes here, and in `restore::apply`.
+#[derive(Clone, Debug, Deserialize, FromRow, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    pub account_id: String,
+    #[sqlx(json)]
+    pub off: Vec<Reason>,
+    /// `admin`, `regular` or `household`.
+    pub role: String,
+    #[sqlx(json)]
+    pub libraries: Vec<String>,
+    pub rating_cap: Option<u8>,
+    pub password_stamp: Option<String>,
+    #[sqlx(json)]
+    pub api_keys: Vec<String>,
+    pub household_id: Option<String>,
+    pub pin_stamp: Option<String>,
+    pub was_removed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    format: u32,
+    /// The server's ID.
+    pub server: String,
+    pub change: i64,
+    /// When the last change was, in milliseconds since 1970.
+    pub changed_at: i64,
+    pub accounts: Vec<Line>,
+}
+
+impl Record {
+    /// What the database says. `db` is a transaction, or the parts could be of two moments.
+    pub async fn of(db: &mut SqliteConnection) -> sqlx::Result<Self> {
+        let (server, change, changed_at) =
+            sqlx::query_as("SELECT id, access_change, access_changed_at FROM server")
+                .fetch_one(&mut *db)
+                .await?;
+        let accounts = sqlx::query_as("SELECT * FROM access_record ORDER BY account_id");
+        Ok(Self {
+            format: FORMAT,
+            server,
+            change,
+            changed_at,
+            accounts: accounts.fetch_all(db).await?,
+        })
+    }
+
+    /// None: there is none, or it can't be used.
+    fn read(path: &Path) -> Option<Self> {
+        let record: Self = serde_json::from_str(&read_text(path)?).ok()?;
+        let is_usable = record.format == FORMAT
+            && db::is_id(&record.server)
+            && (0..HIGHEST_CHANGE).contains(&record.change);
+        is_usable.then_some(record)
+    }
+
+    fn text(&self) -> String {
+        serde_json::to_string(self).expect("a record can be written as JSON") + "\n"
+    }
+}
+
+fn read_text(path: &Path) -> Option<String> {
+    // A pipe or a device would never end, or never start.
+    let file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(LONGEST).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// The file that is locked while others have to wait. The lock ends with the file, also in a crash.
+pub fn lock_file(folder: &Path, name: &str) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true).mode(0o600);
+    options.open(folder.join(name))
+}
+
+/// Writes both files, for the server and for the commands that run beside it.
+pub struct Keeper {
+    config: PathBuf,
+    backups: PathBuf,
+    /// The change that is surely in the file.
+    written: AtomicI64,
+    /// The date of a copy that has more changes than this server.
+    ahead: Mutex<Option<i64>>,
+    copy_fails: AtomicBool,
+    changed: Notify,
+}
+
+impl Keeper {
+    pub fn new(folders: &Folders) -> Self {
+        Self {
+            config: folders.config.clone(),
+            backups: folders.backups(),
+            written: AtomicI64::new(-1),
+            ahead: Mutex::default(),
+            copy_fails: AtomicBool::new(false),
+            changed: Notify::new(),
+        }
+    }
+
+    fn copy_path(&self, server: &str) -> PathBuf {
+        self.backups.join(format!("access-record-{server}.json"))
+    }
+
+    /// The record this machine has on disk, whichever server it is of.
+    pub fn own(&self) -> Option<Record> {
+        Record::read(&self.config.join(FILE))
+    }
+
+    pub fn copy_of(&self, server: &str) -> Option<Record> {
+        let record = Record::read(&self.copy_path(server))?;
+        (record.server == server).then_some(record)
+    }
+
+    /// After a change of access, and before anyone hears that it is done.
+    pub async fn saved(&self, db: &SqlitePool) -> Result<(), Failure> {
+        self.save(db).await.map_err(|error| {
+            tracing::error!(error = format!("{error:#}"), "can't write the access record");
+            Failure::from(ErrorCode::InternalServerError).message(
+                "The change counts, but the server can't write its access record. Check that its config folder has room and can be written to.",
+            )
+        })
+    }
+
+    /// Writes the file if the database has changes that aren't in it. At a start it always looks.
+    pub async fn save(&self, db: &SqlitePool) -> Result<()> {
+        let change: i64 = sqlx::query_scalar("SELECT access_change FROM server")
+            .fetch_one(db)
+            .await?;
+        if change == self.written.load(SeqCst) {
+            return Ok(());
+        }
+        let folder = self.config.clone();
+        // What is read from here on is at least as new as what any earlier holder wrote.
+        let locked = spawn_blocking(move || {
+            let lock = lock_file(&folder, LOCK)?;
+            lock.lock()?;
+            io::Result::Ok((lock, Record::read(&folder.join(FILE))))
+        });
+        let (lock, old) = locked.await?.context("can't lock the access record")?;
+        let mut record = Record::of(&mut *db.begin().await?).await?;
+        if let Some(old) = &old {
+            if old.server != record.server && record.change == 0 {
+                // A new database in the folder of an older one, and nobody has set it up. The record
+                // is still needed if a backup is restored now.
+                return Ok(());
+            }
+            if old.server == record.server && old.change > record.change {
+                tracing::warn!(
+                    "the database is older than the access record, so it lost changes. What the record took away stays away, and everyone is signed out."
+                );
+                let mut change = db::change(db).await?;
+                restore::apply(&mut change, old, Case::Own, record.change).await?;
+                change.commit().await?;
+                record = Record::of(&mut *db.begin().await?).await?;
+            }
+        }
+        let change = record.change;
+        if old.as_ref() != Some(&record) {
+            let file = self.config.join(FILE);
+            // The lock goes along: whoever asked can leave halfway.
+            let write = spawn_blocking(move || {
+                let _lock = lock;
+                replace(&file, &record.text())
+            });
+            write.await?.context("can't write the access record")?;
+        }
+        self.written.fetch_max(change, SeqCst);
+        self.changed.notify_one();
+        Ok(())
+    }
+
+    /// Writes the copy, unless the one there has more changes.
+    pub async fn copy(&self, db: &SqlitePool) -> Result<()> {
+        let copied = self.try_copy(db).await;
+        if copied.is_ok() {
+            self.copy_fails.store(false, SeqCst);
+        }
+        copied
+    }
+
+    async fn try_copy(&self, db: &SqlitePool) -> Result<()> {
+        let lock = lock_file(&self.config, COPY_LOCK)?;
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) => return Ok(()), // Someone is at it, and it is looked at again.
+            locked => locked?,
+        }
+        let record = Record::of(&mut *db.begin().await?).await?;
+        if record.change == 0 {
+            return Ok(());
+        }
+        let (change, path) = (record.change, self.copy_path(&record.server));
+        let (done, answer) = oneshot::channel();
+        // A thread of its own: a share that doesn't answer would hold up the stop of the server.
+        std::thread::spawn(move || {
+            let _lock = lock;
+            let copy = || {
+                let old = read_text(&path);
+                // Only these two, so that one from a newer version counts too.
+                let there: Option<Dated> =
+                    old.as_deref().and_then(|t| serde_json::from_str(t).ok());
+                if let Some(there) = there.filter(|there| there.change > change) {
+                    return Ok(Some(there.changed_at));
+                }
+                let text = record.text();
+                if old.as_ref() != Some(&text) {
+                    replace(&path, &text)?;
+                }
+                io::Result::Ok(None)
+            };
+            let _ = done.send(copy());
+        });
+        let ahead = answer.await?.context("can't write to the backups folder")?;
+        *self.ahead.lock().expect("no panic while locked") = ahead;
+        if ahead.is_none() {
+            sqlx::query("UPDATE server SET copy_behind_since = NULL WHERE access_change = ?")
+                .bind(change)
+                .execute(db)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Keeps both up to date for as long as the server runs, also after a command made a change.
+    pub async fn keep(&self, db: SqlitePool) {
+        let (mut has_changed, mut next_try) = (true, Instant::now());
+        loop {
+            if let Err(error) = self.save(&db).await {
+                tracing::error!(
+                    error = format!("{error:#}"),
+                    "can't write the access record"
+                );
+            }
+            let is_behind = || async {
+                let behind = "SELECT copy_behind_since IS NOT NULL FROM server";
+                sqlx::query_scalar(behind)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap_or(true)
+            };
+            if has_changed || (Instant::now() >= next_try && is_behind().await) {
+                next_try = Instant::now() + COPY_RETRY;
+                if let Err(error) = self.copy(&db).await
+                    && !self.copy_fails.swap(true, SeqCst)
+                {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "the copy of the access record is behind: trying again every minute"
+                    );
+                }
+            }
+            has_changed = tokio::select! {
+                () = self.changed.notified() => true,
+                () = tokio::time::sleep(LOOK_EVERY) => false,
+            };
+        }
+    }
+
+    async fn warnings(&self, db: &SqlitePool) -> sqlx::Result<Vec<Warning>> {
+        let (change, changed_at, behind_since): (i64, i64, Option<i64>) = sqlx::query_as(
+            "SELECT access_change, access_changed_at, copy_behind_since FROM server",
+        )
+        .fetch_one(db)
+        .await?;
+        let mut warnings = Vec::new();
+        let ahead = *self.ahead.lock().expect("no panic while locked");
+        if let Some(copy_at) = ahead {
+            warnings.push(Warning::CopyIsNewer {
+                copy_at,
+                server_at: changed_at,
+            });
+        } else if let Some(since) = behind_since.filter(|_| change > 0) {
+            warnings.push(Warning::CopyIsBehind { since });
+        }
+        let disk = |folder: &Path| fs::metadata(folder).map(|data| data.dev()).ok();
+        if disk(&self.config) == disk(&self.backups) {
+            warnings.push(Warning::BackupsOnSameDisk);
+        }
+        Ok(warnings)
+    }
+}
+
+#[derive(Deserialize)]
+struct Dated {
+    change: i64,
+    changed_at: i64,
+}
+
+pub fn routes() -> OpenApiRouter<App> {
+    OpenApiRouter::new().routes(routes!(list_warnings))
+}
+
+/// Something an admin should know about. Times are milliseconds since 1970.
+// Each variant has its own `rename_all`, because utoipa ignores `rename_all_fields`.
+#[derive(Debug, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Warning {
+    /// The copy of the access record beside the backups misses changes. A restore on another machine
+    /// would not know about them. The server tries again every minute.
+    #[serde(rename_all = "snake_case")]
+    CopyIsBehind {
+        /// The first change it misses.
+        since: i64,
+    },
+    /// This server's data is older than the copy of the access record beside the backups, as when a
+    /// machine that was replaced is switched on again. The copy stays as it is. Restoring the newest
+    /// backup fixes it.
+    #[serde(rename_all = "snake_case")]
+    CopyIsNewer {
+        /// The last change in the copy.
+        copy_at: i64,
+        /// The last change on this server.
+        server_at: i64,
+    },
+    /// The backups are on the same disk as the data, so both are lost when it breaks.
+    BackupsOnSameDisk,
+}
+
+/// What is wrong with the server right now. Empty: nothing it knows of. For admins.
+#[utoipa::path(
+    get,
+    path = "/warnings",
+    operation_id = "listWarnings",
+    responses((status = 200, description = "The warnings", body = Vec<Warning>), GuardErrors, CommonErrors)
+)]
+async fn list_warnings(_by: Admin, State(app): State<App>) -> Result<Json<Vec<Warning>>, Failure> {
+    Ok(Json(app.record.warnings(&app.db).await?))
+}
+
+/// For what a file says about itself.
+pub fn check_change(change: i64) -> Result<()> {
+    ensure!(
+        (0..HIGHEST_CHANGE).contains(&change),
+        "its access record has an impossible number"
+    );
+    Ok(())
+}

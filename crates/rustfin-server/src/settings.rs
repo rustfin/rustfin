@@ -47,6 +47,10 @@ pub const KEYS: [(&str, Option<&str>); 13] = [
     ),
 ];
 
+/// The settings that go in a backup and come back with it. All others belong to the machine: a restore
+/// must not move the port, open the server to other networks, or name a program to run.
+pub const MOVING: [&str; 3] = ["http.allowed_websites", "log.format", "log.level"];
+
 type Env = HashMap<String, String>;
 /// Where each setting comes from.
 pub type Origins = HashMap<String, Origin>;
@@ -61,7 +65,7 @@ pub enum Origin {
     Variable,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(skip)]
@@ -103,7 +107,7 @@ impl Default for Http {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Folders {
     pub config: PathBuf,
@@ -112,14 +116,14 @@ pub struct Folders {
     backups: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Log {
     pub format: LogFormat,
     pub level: LogLevel,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogFormat {
     #[default]
@@ -249,7 +253,7 @@ impl Source {
 }
 
 impl Folders {
-    fn backups(&self) -> PathBuf {
+    pub fn backups(&self) -> PathBuf {
         self.backups
             .clone()
             .unwrap_or_else(|| self.config.join("backups"))

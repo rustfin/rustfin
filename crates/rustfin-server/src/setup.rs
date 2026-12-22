@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use axum::{
     Json,
     extract::{DefaultBodyLimit, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
 };
 use axum_extra::extract::CookieJar;
 use data_encoding::{Encoding, Specification};
@@ -30,9 +30,11 @@ use crate::{
     accounts::{self, Role},
     activity::{Entry, What},
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, Input, InputErrors},
+    backup::{self, Backup},
     clock::{self, MINUTE},
     db,
     logging::Secret,
+    restore::{self, Plan, RestoreAnswer, RestoreStarted},
     settings::{Http, LogFormat, Settings},
     sign_in::{self, Me},
     tries::{self, WrongSecrets},
@@ -46,6 +48,10 @@ const OPEN_FOR: i64 = 15 * MINUTE;
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
         .routes(routes!(show, set_up))
+        .routes(routes!(list_backups))
+        .routes(routes!(prepare_restore))
+        .routes(routes!(start_restore))
+        .routes(routes!(cancel_restore))
         .layer(DefaultBodyLimit::max(sign_in::BODY_LIMIT))
 }
 
@@ -320,6 +326,8 @@ struct SetupStatus {
     /// The config folder is inside a container, so everything is lost when that is replaced. Tell
     /// people before they set up.
     data_will_be_lost: bool,
+    /// Someone is restoring a backup, so nobody can set up until that is done or cancelled.
+    restoring: bool,
 }
 
 /// Whether the server can be set up, and by you.
@@ -335,6 +343,7 @@ async fn show(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Json<SetupStatus>, Failure> {
+    app.restores.expire(app.clock.now()).await;
     let status = Status::read(&mut *app.db.acquire().await?).await?;
     let open = !status.setup_done;
     let refused = status.refuses(&app, &visitor, &headers).filter(|_| open);
@@ -343,6 +352,7 @@ async fn show(
         refused,
         message: refused.map(Refused::message),
         data_will_be_lost: open && app.setup.data_will_be_lost,
+        restoring: open && app.restores.is_running(),
     }))
 }
 
@@ -381,19 +391,15 @@ async fn set_up(
     headers: HeaderMap,
     Input(sent): Input<FirstAdmin>,
 ) -> Result<(CookieJar, Json<Me>), Failure> {
+    app.restores.expire(app.clock.now()).await;
     // Everything up to the commit is one write, hashing the password included: nobody else has
     // anything to save yet, and whoever comes second waits here and then finds setup closed.
     let mut change = db::change(&app.db).await?;
-    let status = Status::read(&mut change).await?;
-    if status.setup_done {
-        return Err(
-            Failure::from(ErrorCode::Conflict).message("This server is already set up. Sign in.")
-        );
+    may_set_up(&app, &mut change, &visitor, &headers, &sent.code).await?;
+    if app.restores.is_running() {
+        return Err(Failure::from(ErrorCode::Conflict)
+            .message("A backup is being restored. Wait until that is done, or cancel it."));
     }
-    if let Some(refused) = status.refuses(&app, &visitor, &headers) {
-        return Err(Failure::from(ErrorCode::Forbidden).message(refused.message()));
-    }
-    check_code(&app, &visitor, &sent.code)?;
     let name = accounts::clean_name(&sent.name)?;
     let password = app
         .passwords
@@ -410,8 +416,185 @@ async fn set_up(
     };
     entry.add(&mut change).await?;
     change.commit().await?;
+    app.record.saved(&app.db).await?;
     forget_code(&app.setup.folder);
     sign_in::sign_in_new(&app, &visitor, &headers, (id, name), password).await
+}
+
+/// Whether this visitor may set the server up: it isn't yet, they are at home, and have the code.
+async fn may_set_up(
+    app: &App,
+    db: &mut SqliteConnection,
+    visitor: &Visitor,
+    headers: &HeaderMap,
+    code: &Secret,
+) -> Result<(), Failure> {
+    let status = Status::read(db).await?;
+    if status.setup_done {
+        return Err(
+            Failure::from(ErrorCode::Conflict).message("This server is already set up. Sign in.")
+        );
+    }
+    if let Some(refused) = status.refuses(app, visitor, headers) {
+        return Err(Failure::from(ErrorCode::Forbidden).message(refused.message()));
+    }
+    check_code(app, visitor, code)
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetupCode {
+    /// The setup code from the server's console.
+    #[schema(value_type = String, max_length = 64)]
+    code: Secret,
+}
+
+/// The backups that a new server can start from. Needs the setup code.
+#[utoipa::path(
+    post,
+    path = "/setup/backups",
+    operation_id = "listSetupBackups",
+    security(()),
+    request_body = SetupCode,
+    responses(
+        (status = 200, description = "The backups, the newest first", body = Vec<Backup>),
+        (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
+        (status = 409, description = "Already set up, or the backups folder can't be read", body = ApiError),
+        (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn list_backups(
+    visitor: Visitor,
+    State(app): State<App>,
+    headers: HeaderMap,
+    Input(sent): Input<SetupCode>,
+) -> Result<Json<Vec<Backup>>, Failure> {
+    let mut db = app.db.acquire().await?;
+    may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
+    drop(db);
+    let server = backup::server_id(&app.db).await?;
+    let backups = backup::list(&app.restores.settings.folders, server).await;
+    Ok(Json(backups.map_err(|error| {
+        backup::failed(error, backup::CANT_READ)
+    })?))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetupRestore {
+    /// The setup code from the server's console.
+    #[schema(value_type = String, max_length = 64)]
+    code: Secret,
+    /// The `name` of a backup in the list.
+    backup: String,
+}
+
+/// Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.
+/// Needs the setup code. Nobody can set the server up until it is started or cancelled, or 15 minutes
+/// went by.
+#[utoipa::path(
+    post,
+    path = "/setup/restore",
+    operation_id = "prepareSetupRestore",
+    security(()),
+    request_body = SetupRestore,
+    responses(
+        (status = 200, description = "What it would do", body = Plan),
+        (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
+        (status = 404, description = "No such backup", body = ApiError),
+        (status = 409, description = "Already set up, the backup can't be used, or another restore is running", body = ApiError),
+        (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn prepare_restore(
+    visitor: Visitor,
+    State(app): State<App>,
+    headers: HeaderMap,
+    Input(sent): Input<SetupRestore>,
+) -> Result<Json<Plan>, Failure> {
+    let mut db = app.db.acquire().await?;
+    may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
+    drop(db);
+    restore::prepare_for(&app, sent.backup).await
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetupRestoreStart {
+    /// The setup code from the server's console.
+    #[schema(value_type = String, max_length = 64)]
+    code: Secret,
+    /// The `id` of the plan.
+    id: String,
+    /// When the plan `asks`: whether nobody was removed and nothing was taken away since its `record_at`.
+    nothing_revoked: Option<bool>,
+}
+
+/// Restore the prepared backup, which also ends setup. Needs the setup code.
+///
+/// The server stops within seconds, puts the backup in place and is back by itself. Then people sign in
+/// with their accounts from the backup.
+#[utoipa::path(
+    post,
+    path = "/setup/restore/start",
+    operation_id = "startSetupRestore",
+    security(()),
+    request_body = SetupRestoreStart,
+    responses(
+        (status = 200, description = "It starts", body = RestoreStarted),
+        (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
+        (status = 409, description = "Already set up, or the restore was cancelled or waited too long", body = ApiError),
+        (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn start_restore(
+    visitor: Visitor,
+    State(app): State<App>,
+    headers: HeaderMap,
+    Input(sent): Input<SetupRestoreStart>,
+) -> Result<Json<RestoreStarted>, Failure> {
+    let mut db = app.db.acquire().await?;
+    may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
+    drop(db);
+    let answer = RestoreAnswer {
+        id: sent.id,
+        nothing_revoked: sent.nothing_revoked,
+    };
+    restore::start_for(&app, answer, None, visitor.address).await
+}
+
+/// Cancel the prepared restore, so that the server can be set up again. Needs the setup code.
+#[utoipa::path(
+    post,
+    path = "/setup/restore/cancel",
+    operation_id = "cancelSetupRestore",
+    security(()),
+    request_body = SetupCode,
+    responses(
+        (status = 204, description = "Cancelled: nothing has changed"),
+        (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
+        (status = 409, description = "Already set up, or no restore waits for an answer", body = ApiError),
+        (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn cancel_restore(
+    visitor: Visitor,
+    State(app): State<App>,
+    headers: HeaderMap,
+    Input(sent): Input<SetupCode>,
+) -> Result<StatusCode, Failure> {
+    let mut db = app.db.acquire().await?;
+    may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
+    drop(db);
+    restore::cancel_for(&app).await
 }
 
 fn check_code(app: &App, visitor: &Visitor, typed: &Secret) -> Result<(), Failure> {
@@ -614,7 +797,7 @@ mod tests {
             let outside = server
                 .ask_from(OUTSIDE, "GET /v1/setup", Value::Null, &[])
                 .await;
-            let closed = json!({"open": false, "refused": null, "message": null, "data_will_be_lost": false});
+            let closed = json!({"open": false, "refused": null, "message": null, "data_will_be_lost": false, "restoring": false});
             assert_eq!(outside.body, closed);
             sqlx::query("DELETE FROM accounts")
                 .execute(&server.app.db)

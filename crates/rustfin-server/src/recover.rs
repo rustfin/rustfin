@@ -10,6 +10,8 @@ use crate::{
     clock, db,
     logging::Secret,
     passwords::Passwords,
+    record::Keeper,
+    restore,
     settings::Settings,
     setup,
 };
@@ -18,6 +20,11 @@ use crate::{
 /// on every request, and counts wrong tries per password.
 #[tokio::main(flavor = "current_thread")]
 pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
+    // Its change would be in the data that goes.
+    ensure!(
+        !restore::is_decided(&settings.folders.config),
+        "a restore is about to happen. Start the server, then try again"
+    );
     // Before the question, so nobody types a password for nothing.
     let db = db::open_existing(&settings.folders.config).await?;
     let name = accounts::clean_name(&name).map_err(said)?;
@@ -26,9 +33,19 @@ pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
     let password = read_password(&name)?;
     let password = Passwords::new().make(&password, &name, Role::Admin).await;
     let password = password.map_err(said)?;
+    let record = Keeper::new(&settings.folders);
+    // First, because the file can know more than a database that lost changes.
+    record.save(&db).await?;
     let recovered = accounts::recover_admin(&db, &name, &password, clock::now()).await;
     let (name, is_new) = recovered.map_err(said)?;
+    let written = record.save(&db).await;
+    if let Err(error) = record.copy(&db).await {
+        eprintln!(
+            "The copy of the access record can't be written yet ({error:#}). The server tries again."
+        );
+    }
     db.close().await;
+    written.context("the change counts, but its access record can't be written")?;
     setup::forget_code(&settings.folders.config);
     if is_new {
         println!("There was no account called {name}, so there is one now. It is an admin.");

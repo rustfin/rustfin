@@ -31,7 +31,7 @@ use utoipa::{
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    account_settings, accounts, activity, api_keys,
+    account_settings, accounts, activity, api_keys, backup,
     clock::Clock,
     edit_settings::{self, Running},
     households,
@@ -40,7 +40,9 @@ use crate::{
     live::{self, Live},
     logs,
     passwords::Passwords,
-    sessions,
+    record::{self, Keeper},
+    restore::{self, Restores},
+    review, sessions,
     settings::Settings,
     setup::{self, Setup},
     sign_in,
@@ -58,6 +60,8 @@ pub struct App {
     pub log_folder: Arc<FilePath>,
     pub passwords: Passwords,
     pub public_address: Option<Arc<str>>,
+    pub record: Arc<Keeper>,
+    pub restores: Arc<Restores>,
     /// True once an admin wants the server to stop and start again.
     pub restart: watch::Sender<bool>,
     pub settings: Arc<Running>,
@@ -70,6 +74,7 @@ pub struct App {
 impl App {
     pub fn new(settings: &Settings, db: SqlitePool) -> Self {
         let http = &settings.http;
+        let record = Arc::new(Keeper::new(&settings.folders));
         Self {
             db,
             clock: Clock::default(),
@@ -78,6 +83,8 @@ impl App {
             log_folder: settings.folders.logs().into(),
             passwords: Passwords::new(),
             public_address: http.public_address.as_deref().map(Into::into),
+            restores: Arc::new(Restores::new(settings, record.clone())),
+            record,
             restart: watch::Sender::new(false),
             settings: Arc::new(Running::new(settings)),
             setup: Arc::new(Setup::new(&settings.folders.config)),
@@ -137,6 +144,10 @@ fn routes() -> OpenApiRouter<App> {
         .merge(jobs::routes())
         .merge(logs::routes())
         .merge(edit_settings::routes())
+        .merge(record::routes())
+        .merge(backup::routes())
+        .merge(restore::routes())
+        .merge(review::routes())
 }
 
 pub fn router(app: App) -> Router {

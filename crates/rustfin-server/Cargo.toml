@@ -45,6 +45,7 @@ unicode-normalization = "0.1"
 url = "2"
 utoipa = "6"
 utoipa-axum = "0.3"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zxcvbn = { version = "3", default-features = false }
 
 [dev-dependencies]

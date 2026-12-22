@@ -55,6 +55,12 @@ pub enum What {
     ResetLinkUsed,
     PinSet,
     PinRemoved,
+    BackupMade,
+    BackupRemoved,
+    /// This server's data came from a backup.
+    BackupRestored,
+    RestoredAccountAllowed,
+    RestoredAccountsAllowed,
 }
 
 /// An ID and a name. The name is kept because the account or library can be removed later. Empty
