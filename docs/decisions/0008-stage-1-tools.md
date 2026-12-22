@@ -106,11 +106,12 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 
 - `utoipa` 6.0.0 ignores serde's `rename_all_fields` ([#1533](https://github.com/juhaku/utoipa/issues/1533)): the description said `job_id`, the server sent `jobId`. Put `rename_all` on each enum variant.
 - Every route must list 400, 415 and 422, or Schemathesis fails. Use our own JSON extractor: axum's error message repeats what was sent.
-- Schemathesis did not check event stream contents. Add a test that checks each live event against its schema.
+- Schemathesis 4.36.4 compares a whole event (`data` and `event`) with the schema, while we describe the JSON inside `data`, which is what orval's reader uses. So `/v1/live` is left out of its run, and a test in the server checks each live event against its schema.
 - Proving the toolkit matches: `git add -N . && git diff --exit-code` after generating. Plain `git diff` misses new untracked files.
 - orval settings: `client: "fetch"`, `mode: "split"`, `clean: true`, `urlEncodeParameters: true` (off by default, so `a/b` in an ID changes the path), `title: () => "Operations"`, `fetch.runtimeImplementationStyle: "shared"`, `fetch.httpClientInjection: "factory"`.
 - Pin orval exactly: it releases about weekly and output can change. `clean` wipes its folder, so hand-written files live outside it.
 - orval copies its own `runtime.ts` into the output and states no exemption: `toolkit/LICENSE` also holds orval's MIT notice.
+- orval's own reconnecting stops for good, without an error, when a proxy answers with its own page. The toolkit reconnects itself and uses orval only to read the events.
 - Read live updates with `fetch`, not `EventSource`, which cannot send a header. One stream per tab, closed while hidden: plain HTTP/1.1 allows 6 connections per site. Keep-alive every 15 s, `X-Accel-Buffering: no`, and leave the stream out of request timeouts.
 - `oasdiff` (1.46.0, Apache-2.0) is for breaking-change checks once `/v1` is frozen.
 

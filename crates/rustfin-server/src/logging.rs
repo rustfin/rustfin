@@ -31,7 +31,9 @@ pub fn init(settings: &Log) {
     let filter = EnvFilter::new(format!("warn,rustfin={own_level}"));
     let log = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(|| Redacted(io::stderr()));
+        .with_writer(|| Redacted(io::stderr()))
+        // It would say on stderr that stderr can't be written to. That panics, which ends the server.
+        .log_internal_errors(false);
     match settings.format {
         LogFormat::Text => log.with_ansi(io::stderr().is_terminal()).init(),
         LogFormat::Json => log.json().init(),

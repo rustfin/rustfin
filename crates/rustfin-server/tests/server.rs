@@ -6,7 +6,7 @@ use std::{
     net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Child, Command, Output, Stdio},
+    process::{Child, ChildStderr, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -38,7 +38,7 @@ fn free_port() -> u16 {
 
 struct Server {
     process: Child,
-    log: BufReader<std::process::ChildStderr>,
+    log: Option<BufReader<ChildStderr>>,
     port: u16,
 }
 
@@ -47,7 +47,7 @@ impl Server {
     fn start(dir: &Path) -> Self {
         let port = free_port();
         let mut process = rustfin(dir, port).stderr(Stdio::piped()).spawn().unwrap();
-        let log = BufReader::new(process.stderr.take().unwrap());
+        let log = process.stderr.take().map(BufReader::new);
         let mut server = Self { process, log, port };
         let line = server.wait_for_line("is listening on");
         let config = dir.join("config");
@@ -63,7 +63,8 @@ impl Server {
 
     fn wait_for_line(&mut self, text: &str) -> String {
         let mut line = String::new();
-        while self.log.read_line(&mut line).unwrap() > 0 {
+        let log = self.log.as_mut().unwrap();
+        while log.read_line(&mut line).unwrap() > 0 {
             if line.contains(text) {
                 return line;
             }
@@ -271,6 +272,17 @@ fn names_the_folder_it_cannot_write_to() {
         said.contains(cache.to_str().unwrap()) && said.contains("folders.cache"),
         "{said}"
     );
+}
+
+#[test]
+fn goes_on_when_nobody_reads_its_log_anymore() {
+    let dir = TempDir::new().unwrap();
+    let mut server = Server::start(dir.path());
+    server.log = None;
+    for _ in 0..2 {
+        assert!(server.ask("/v1/server").starts_with("HTTP/1.1 200"));
+    }
+    server.stop("-TERM");
 }
 
 #[test]

@@ -21,9 +21,11 @@ use crate::api::App;
 
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
-/// What a proxy adds to say who it is asking for.
-const FORWARDING: [HeaderName; 4] = [
+/// What only a proxy adds, also one that says nothing about who it is asking for.
+const FORWARDING: [HeaderName; 6] = [
     X_FORWARDED_FOR,
+    X_FORWARDED_PROTO,
+    HeaderName::from_static("x-forwarded-host"),
     FORWARDED,
     HeaderName::from_static("x-real-ip"),
     HeaderName::from_static("cf-connecting-ip"),
