@@ -8,10 +8,11 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{FromRequest, Request, rejection::JsonRejection},
+    extract::{FromRequest, FromRequestParts, Path, Request, rejection::JsonRejection},
     http::{
         HeaderValue, StatusCode,
         header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE},
+        request::Parts,
     },
     middleware,
     response::{IntoResponse, Response},
@@ -268,6 +269,19 @@ impl IntoResponse for Failure {
             response.headers_mut().insert(WWW_AUTHENTICATE, how);
         }
         response
+    }
+}
+
+/// The ID in a route's address. Text that can't be one is not found, like any other wrong ID.
+pub struct Id(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Id {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
+        let id = Path::from_request_parts(parts, state).await;
+        id.map(|Path(id)| Self(id))
+            .map_err(|_| ErrorCode::NotFound.into())
     }
 }
 

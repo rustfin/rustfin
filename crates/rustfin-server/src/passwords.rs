@@ -227,7 +227,8 @@ mod tests {
         for damaged in [
             "",
             "$PBKDF2-SHA512$iterations=0$00$00",
-            "$PBKDF2-SHA512$iterations=4000000000$00$00",
+            // Right for an empty password, but with one round more than we do.
+            "$PBKDF2-SHA512$iterations=1000001$000102030405060708090A0B0C0D0E0F$21693555215E87B449200FB8FAD944F8747140D5AB224230144AD4D013FEDCD339BF0A469979F53B1265E00DD05E25DB116E534AD1CD5063EB5291C1E320D958",
             "$PBKDF2-SHA512$iterations=1$00$",
             "$PBKDF2-SHA512$iterations=1$zz$00",
         ] {
@@ -257,6 +258,21 @@ mod tests {
         assert_eq!(meets(&long[..=LONGEST], "robin"), None);
         assert!(check(&long[..=LONGEST], Some(&hash(&long[..=LONGEST])), "robin").is_none());
         assert!(good_enough(admin, Role::Regular) && !good_enough(regular, Role::Admin));
+    }
+
+    #[test]
+    fn a_name_nobody_has_takes_as_long_as_a_wrong_password() {
+        let stored = hash("purple tractor eats soup");
+        // The fastest of a few: a busy computer only makes one slower.
+        let time = |stored| {
+            let once = || {
+                let start = std::time::Instant::now();
+                assert!(check("wrong", stored, "").is_none());
+                start.elapsed()
+            };
+            (0..5).map(|_| once()).min().unwrap()
+        };
+        assert!(time(None) > time(Some(&stored)) / 2);
     }
 
     #[tokio::test]

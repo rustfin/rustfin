@@ -14,7 +14,7 @@ publish = false
 [profile.release]
 strip = true
 
-# Without this, one password check takes about a second in tests.
+# Password checks are slow on purpose. Without this they are far slower still, and tests do many.
 [profile.dev.package]
 argon2.opt-level = 3
 blake2.opt-level = 3

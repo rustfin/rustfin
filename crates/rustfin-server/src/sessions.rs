@@ -4,7 +4,7 @@ use std::{net::IpAddr, ops::Deref};
 
 use axum::{
     Json,
-    extract::{FromRequestParts, Path, Request, State},
+    extract::{FromRequestParts, Request, State},
     http::{
         HeaderMap, StatusCode,
         header::{AUTHORIZATION, COOKIE, HeaderName, ORIGIN},
@@ -28,7 +28,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     accounts::{self, Account, Role},
     activity::What,
-    api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors},
+    api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id},
     clock::{DAY, HOUR, MINUTE},
     db::random,
     logging::Secret,
@@ -418,7 +418,7 @@ async fn my_devices(by: SignedIn, State(app): State<App>) -> Result<Json<Vec<Dev
 async fn sign_out_my_device(
     by: SignedIn,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
 ) -> Result<StatusCode, Failure> {
     sign_out_device(&app, &by, &id, Some(&by.account.id)).await
 }
@@ -450,7 +450,7 @@ async fn all_devices(by: Admin, State(app): State<App>) -> Result<Json<Vec<Devic
 async fn sign_out_any_device(
     by: Admin,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
 ) -> Result<StatusCode, Failure> {
     sign_out_device(&app, &by, &id, None).await
 }
@@ -585,6 +585,22 @@ mod tests {
         assert_eq!(status(&new).await, 200);
     }
 
+    /// Switching off signs out, so this can't come from our own routes. A restored database can hold it.
+    #[tokio::test]
+    async fn an_account_that_is_off_has_no_working_sign_in() {
+        let server = TestServer::new().await;
+        let token = server.admin().await;
+        sqlx::raw_sql(
+            "DROP TRIGGER off_signs_out;
+             INSERT INTO account_off SELECT id, 'restore_review' FROM accounts",
+        )
+        .execute(&server.app.db)
+        .await
+        .unwrap();
+        let answer = server.ask(&token, "GET /v1/me", Value::Null).await;
+        assert_eq!(answer.status, 401);
+    }
+
     #[tokio::test]
     async fn when_a_device_was_last_used_is_written_at_most_once_an_hour() {
         let server = TestServer::new().await;
@@ -623,10 +639,10 @@ mod tests {
             let what = format!("DELETE {path}");
             server.ask(token, &what, Value::Null).await.status
         };
-        assert_eq!(
-            sign_out(&phone, &format!("/v1/me/devices/{admins}")).await,
-            404
-        );
+        for not_mine in [admins, "none", "%FF"] {
+            let path = format!("/v1/me/devices/{not_mine}");
+            assert_eq!(sign_out(&phone, &path).await, 404);
+        }
         assert_eq!(
             sign_out(&phone, &format!("/v1/me/devices/{other}")).await,
             204

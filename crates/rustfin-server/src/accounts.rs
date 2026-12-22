@@ -2,11 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::StatusCode,
-};
+use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction, types};
 use unicode_normalization::UnicodeNormalization;
@@ -15,7 +11,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     activity::{Entry, Named, What},
-    api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Input, InputErrors},
+    api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
     db,
     logging::Secret,
     passwords::{NewPassword, good_enough},
@@ -436,7 +432,7 @@ fn even_null<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Option<u8>>, 
 async fn change(
     by: ConfirmedAdmin,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
     Input(new): Input<AccountChange>,
 ) -> Result<Json<Account>, Failure> {
     let mut change = Change::start(&app, &by).await?;
@@ -497,7 +493,7 @@ async fn change(
 async fn remove(
     by: ConfirmedAdmin,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
 ) -> Result<StatusCode, Failure> {
     let mut change = Change::start(&app, &by).await?;
     let account = change.account(&id).await?;
@@ -554,7 +550,7 @@ async fn set_reason(
 async fn switch_off(
     by: ConfirmedAdmin,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
 ) -> Result<Json<Account>, Failure> {
     let what = What::AccountSwitchedOff;
     set_reason(&app, &by, &id, Reason::SwitchedOff, true, what).await
@@ -577,7 +573,7 @@ async fn switch_off(
 async fn switch_on(
     by: ConfirmedAdmin,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
 ) -> Result<Json<Account>, Failure> {
     let what = What::AccountSwitchedOn;
     set_reason(&app, &by, &id, Reason::SwitchedOff, false, what).await
@@ -600,7 +596,7 @@ async fn switch_on(
 async fn require_password(
     by: ConfirmedAdmin,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
 ) -> Result<Json<Account>, Failure> {
     let what = What::PasswordRequired;
     set_reason(&app, &by, &id, Reason::NeedsPassword, true, what).await
@@ -689,7 +685,7 @@ async fn add_library(
 async fn remove_library(
     by: ConfirmedAdmin,
     State(app): State<App>,
-    Path(id): Path<String>,
+    Id(id): Id,
 ) -> Result<StatusCode, Failure> {
     let mut change = Change::start(&app, &by).await?;
     let name: Option<String> =
@@ -746,8 +742,14 @@ mod tests {
             server.add_library(&admin, "Films").await,
             server.add_library(&admin, "Shows").await,
         );
+        let (before, _) = record(&server).await;
+        // Without a password: setting one would write the line too.
+        let robin = json!({"name": "robin", "role": "regular"});
+        let answer = server.ask(&admin, "POST /v1/accounts", robin).await;
+        assert_eq!(answer.status, 201);
         let sam = server.add(&admin, "sam", "regular").await;
-        let (mut last, _) = record(&server).await;
+        let (mut last, lines) = record(&server).await;
+        assert!(last > before && lines.len() == 3);
         let both = {
             let mut both = [&*films, &*shows];
             both.sort_unstable();

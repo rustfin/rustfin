@@ -51,3 +51,24 @@ impl Entry<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn the_table_keeps_the_newest_hundred_thousand_lines() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = crate::db::open(folder.path()).await.unwrap();
+        for id in [1, 2, 100_001] {
+            sqlx::query("INSERT INTO activity (id, at, what) VALUES (?, 0, 'sign_in')")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM activity ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, [2, 100_001]);
+    }
+}

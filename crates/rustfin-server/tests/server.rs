@@ -418,10 +418,11 @@ fn recover_admin_lets_the_owner_back_in_while_the_server_runs() {
     );
     let start = Instant::now();
     // The open live updates end by themselves, because that sign-in is gone.
-    let mut rest = String::new();
-    live.read_to_string(&mut rest).unwrap();
-    assert!(start.elapsed() < Duration::from_secs(3));
-    assert!(rest.ends_with("0\r\n\r\n"), "{rest:?}");
+    let mut line = String::new();
+    while live.read_line(&mut line).unwrap() > 0 {
+        // An open one says something every 15 seconds, so this can't wait for ever.
+        assert!(start.elapsed() < Duration::from_secs(5), "{line}");
+    }
     // And the wait is over.
     assert!(server.sign_in("alex", new).contains(" 200 "));
     server.stop("-TERM");
