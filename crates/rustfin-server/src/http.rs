@@ -226,10 +226,10 @@ pub mod tests {
     use super::*;
 
     /// Everything but a working database, with one website that may call.
-    pub fn app(live: &App) -> Router {
+    pub fn app(shared: &App) -> Router {
         let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
         let website = HeaderValue::from_static("https://app.example.com");
-        router(db, live.clone(), vec![website])
+        router(db, shared.clone(), vec![website])
     }
 
     /// A request as it comes from a neighbor at home.

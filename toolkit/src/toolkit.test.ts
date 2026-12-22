@@ -29,7 +29,7 @@ async function startServer(folder: string, port: number) {
     await server.exited;
   };
   cleanUps.push(stop);
-  // Read to the end, not only to the line below: the server ends when nobody takes its log.
+  // Read to the end, not only to the line below: a full pipe would hold the server up.
   let log = "";
   await new Promise<void>((resolve, reject) => {
     void (async () => {

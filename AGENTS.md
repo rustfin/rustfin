@@ -83,7 +83,7 @@ docker build -t rustfin docker
 ## Secrets and logs
 
 - Hold a password, token or key in `logging::Secret`. It prints as `[REDACTED]`, and `clippy.toml` bans `expose_secret` except where an `#[expect]` says why.
-- Never log a web address, query or header: log the route's pattern. The one network address in the log is that of a proxy that isn't listed. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. Add every new path to the log to the test in `logging.rs`.
+- Never log a web address, query or header: log the route's pattern. The only visitor's address in the log is that of someone who connects directly with a proxy's headers and isn't in `http.trusted_proxies`: the owner needs it to fill in that setting. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. Add every new path to the log to the test in `logging.rs`.
 
 ## Process
 
