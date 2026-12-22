@@ -1227,6 +1227,7 @@ mod tests {
         for (name, call, body, expected) in [
             // More rights than when it was opened.
             ("kim", "PATCH ", json!({"rating_cap": 13}), ""),
+            ("sam", "PATCH ", json!({"rating_cap": null}), ""),
             ("sam", "PATCH ", json!({"role": "admin"}), ""),
             // Not more: it stays, and is locked from now on.
             ("kim", "PATCH ", json!({"rating_cap": 11}), "kim"),
@@ -1253,6 +1254,10 @@ mod tests {
             home.server.add(&home.admin, "guest", "admin").await;
             let guest = home.server.sign_in("guest", ADMIN_PASSWORD).await;
 
+            if body == json!({"rating_cap": null}) {
+                let cap = json!({"rating_cap": 16});
+                home.server.change(&guest, &home.ids[name], cap).await;
+            }
             let secret = match name {
                 "alex" => password(ADMIN_PASSWORD),
                 "sam" => password(NEW_PASSWORD),
