@@ -8,8 +8,7 @@ How to read and run these: [flows](../README.md). The [spec](https://github.com/
 |---|---|---|
 | `which-record` | The chart has a box "Sam and the key are back" for restore case 2 | Every API key is revoked in cases 2 and 3. The model's code revokes it too (`key` is false on that path); only the chart's wording says otherwise |
 | `which-record` | No warning when the copy is newer than this server's data | A copy with a higher change number is kept and a warning shows both dates |
-| `record-write` | The database is always written first, so the record file is never ahead of it | A record file ahead of the database is applied again at start. Unchecked |
-| `record-write` | Both write orders are settings; `catchup-record-first.cfg` also holds | The record is a database table, written with the change |
+| `record-write` | With the fix, the database is always written first, so the record file is never ahead of it | A record file ahead of the database is applied again at start. Unchecked |
 | `credentials` | With no record, Dad (the admin) only needs a new password | Case 3 also puts admins on the review list; `recover-admin` clears every reason |
 
 ## Sign-in and switch-off: `reasons`

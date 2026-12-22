@@ -98,7 +98,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 ### Database
 
 - Open with write-ahead logging, `foreign_keys`, `busy_timeout` 5 s. Start every write with `begin_with("BEGIN IMMEDIATE")`. For `synchronous`, see [0009](0009-security-defaults.md).
-- `VACUUM INTO` refuses to overwrite, and an interrupted run can leave a broken file: write a temporary name, then rename. Create it owner-only.
+- `VACUUM INTO` gave 5 consistent copies while 4 writers ran, and worked from a second process beside a running server (run). It refuses to overwrite, and an interrupted run can leave a broken file: write a temporary name, then rename. Create it owner-only.
 - A database from a newer version fails with `MigrateError::VersionMissing`: say so in plain words. `build.rs` needs `cargo:rerun-if-changed=migrations`.
 - Checked queries (`query!`) need a committed `.sqlx` folder and `cargo sqlx prepare --check` (not tried).
 

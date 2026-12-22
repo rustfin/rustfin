@@ -37,6 +37,6 @@ java -jar tla2tools.jar -metadir /tmp/tlc -config plan.cfg Reasons.tla    # a ru
 - Point `-jar` at your copy of the jar. `-metadir` keeps TLC's working files out of the repo.
 - TLC stops at the first broken rule. To check one rule, leave only its name on the `INVARIANT` or `PROPERTY` line.
 
-Each model folder holds the model (`.tla`), its settings (`plan*.cfg`, `fixed*.cfg`), the chart (`fixed*.svg`) and `view*.mjs`, the wording used to draw the chart. The charts were drawn by a tool that is not in this repo; TLC does not need the view files.
+Each model folder holds the model (`.tla`), its settings (`plan*.cfg`, `fixed*.cfg`) and the chart (`fixed*.svg`). The charts were drawn by a tool that is not in this repo.
 
 All names in the models are made up.
