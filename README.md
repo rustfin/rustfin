@@ -10,7 +10,7 @@ Rustfin will be a media server you run at home for your own movies and shows. Th
 
 ## Status
 
-Early groundwork. The server starts, has accounts and shows a sign-in page that isn't connected to them yet. There is no library or player, so there is nothing to use.
+Early groundwork. The server starts, and has pages to set it up, sign in and manage the people on it. There is no library or player, so there is nothing to watch.
 
 - The plan, stage by stage: [plan diagrams](docs/plan/rustfin-plan-diagrams.html). GitHub shows that file as code, so [view it as a page here](https://html-preview.github.io/?url=https://github.com/rustfin/rustfin/blob/main/docs/plan/rustfin-plan-diagrams.html).
 - What we're working on now: the [public board](https://github.com/orgs/rustfin/projects/1).
@@ -39,9 +39,9 @@ cargo run -- recover-admin alex        # let an admin back in, or make the first
 **First start:**
 
 1. Start the server. In Docker, attach a folder or volume to `/config` first, or everything is lost with the container. The console says so if you forgot.
-2. The console shows an address and a setup code. `rustfin setup-code` shows both again (with Docker: `docker exec <container> rustfin setup-code`).
+2. The console shows an address and a setup code. Open that address in a browser. `rustfin setup-code` shows both again (with Docker: `docker exec <container> rustfin setup-code`).
 3. Setup only works from your home network, at the server's IP address, `localhost` or `http.public_address`. If the server can't tell whether you are at home, `rustfin setup-code` lets you in for 15 minutes.
-4. Send the code with the first admin's name and password. The page for that comes later. Until then, run `curl --json @- http://localhost:8420/v1/setup`, paste `{"code": "...", "name": "alex", "password": "..."}` and press Ctrl-D, so the password stays out of your shell's history.
+4. Type or paste the code, and choose a name and a password. You are the first admin, and signed in. The page then shows your devices and the people on the server, and you can add more.
 5. The code stops working once there is an admin, and setup never opens again.
 
 `rustfin recover-admin <name>` is the way back in when no admin can sign in any more. Run it on the server's machine, as the server's user and with the same settings, also while the server runs. It asks for a new password twice, or reads it from standard input when that is not a terminal. The account is then an admin with that password, switched on, without a rating cap, and signed out everywhere. If there is no account with that name, it makes one. It never makes a new server: in the wrong folder it says "no server found".

@@ -100,10 +100,14 @@ docker build -t rustfin docker
   | `src/lib/screens.ts`, `src/lib/screens/` | The screens by name. `replaceScreen()` puts another one in its place |
   | `src/lib/spots.ts`, `Spot.svelte` | Spots for plugin panels, which are custom elements |
   | `src/lib/layout.ts`, `tv.ts` | Choosing the TV layout, and its arrow keys |
-  | `src/lib/session.ts` | Signing in, with a made-up answer for now |
-  | `src/routes/` | One folder per address. It only names a screen |
+  | `src/lib/session.svelte.ts` | Every call to the server (`ask`), who is signed in, live updates, and which page someone may see |
+  | `src/lib/problem.ts` | The words for each refusal, by its code |
+  | `src/lib/Form.svelte`, `Field.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte` | What screens are made of |
+  | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
+  | `src/lib/account/` | The parts of the signed-in page |
+  | `src/routes/` | One folder per address. It names a screen, and says who may see it |
   | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
-  | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server |
+  | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server. `server.ts` starts one: `server` is shared and set up, a test that changes something starts its own |
 
 - `scripts/`: checks that both CI and people run.
 - `docker/` — the image, and the test that runs it the way owners would.
@@ -156,12 +160,14 @@ Access is a role, a rating cap, libraries, a password, a reason an account is of
 
 1. Write `web/src/lib/screens/<Name>.svelte`. `Frame.svelte` gives it the title, the page's name and the column.
 2. Name it in `screens.ts`.
-3. Add its address: a folder in `src/routes/` like `sign-in/`, with only the name of the screen in it.
+3. Add its address: a folder in `src/routes/(signed-in)/` like `account/`, with only the name of the screen in it. That folder sends everyone else to the sign-in page and back. Only a page for people who aren't signed in goes beside it.
 4. Add each text to `messages/en.json` and show it with `m.the_key()` from `#messages`. Never put words in a `.svelte` file, also not in `alt`, `title`, `placeholder` or `aria-label`.
 5. Take every color, font and size from `theme.css`. No `style="..."`: the page policy blocks it. Use a class or `style:`.
 6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.
-7. Talk to the server only through the toolkit.
-8. Add the screen to the accessibility and narrow phone tests in `e2e/app.e2e.ts`.
+7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. Never show a status or a code.
+8. Put fields in `Form` and `Field`: they show what went wrong, how long to wait, and which field to correct. A command in a text goes between backticks.
+9. When a button goes away with what it changed, put the focus on the heading of its section.
+10. Add the screen and its dialogs to the accessibility and narrow phone tests in `e2e/`.
 
 ## Secrets and logs
 
