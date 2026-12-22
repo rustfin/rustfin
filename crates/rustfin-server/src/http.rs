@@ -226,6 +226,8 @@ pub fn check_health(settings: &Http) -> Result<()> {
 
 #[cfg(test)]
 pub mod tests {
+    use std::path::Path;
+
     use axum::{
         body::{Body, to_bytes},
         extract::ConnectInfo,
@@ -239,7 +241,11 @@ pub mod tests {
     pub fn app() -> Router {
         let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
         let website = HeaderValue::from_static("https://app.example.com");
-        router(db.clone(), App::new(&Http::default(), db), vec![website])
+        router(
+            db.clone(),
+            App::new(&Http::default(), Path::new("/"), db),
+            vec![website],
+        )
     }
 
     /// A request as it comes from a neighbor at home.
@@ -266,7 +272,7 @@ pub mod tests {
         let db = crate::db::open(dir.path()).await.unwrap();
         let app = router(
             db.clone(),
-            App::new(&Http::default(), db.clone()),
+            App::new(&Http::default(), dir.path(), db.clone()),
             Vec::new(),
         );
         let answer = ask(app.clone(), get_request("/health")).await;

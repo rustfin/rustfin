@@ -71,9 +71,10 @@ docker build -t rustfin docker
   | `src/passwords.rs` | Hashing, Jellyfin's old format, which rule a password meets |
   | `src/tries.rs` | How long to wait after wrong passwords |
   | `src/activity.rs` | Who did what, when and from where |
+  | `src/setup.rs` | Claiming a new server: the setup code, who may use it, the first admin, `rustfin setup-code` |
   | `src/recover.rs` | `rustfin recover-admin` |
   | `src/clock.rs` | The time, which tests can move |
-  | `src/testing.rs` | For tests of routes: a server with a real database, a first admin and a clock to move |
+  | `src/testing.rs` | For tests of routes: a server with a real database, a first admin (or none yet) and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
   | `src/live.rs` | `/v1/live`, the live updates |
   | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1` and `/health` |
@@ -122,7 +123,7 @@ docker build -t rustfin docker
 
 3. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`. Take the ID in an address with `Id`.
 4. Fail with `Failure`, which becomes an `ApiError`, the only error form. Its message is fixed text a person can act on.
-5. Ask where a call comes from with `Visitor`. Never read a forwarding header yourself. Treat `NotSure` as not home.
+5. Ask where a call comes from with `Visitor`. Never read a forwarding header yourself. Treat `NotSure` as not home, except in setup for the 15 minutes after `rustfin setup-code`.
 6. An enum whose variants have fields needs `rename_all` on each variant: `utoipa` ignores `rename_all_fields`.
 7. A new method or request header also goes in the list for other websites in `http.rs`.
 8. Write the description again, then the toolkit (see "Commands").
@@ -131,10 +132,11 @@ docker build -t rustfin docker
 
 Access is a role, a rating cap, libraries, a password, or a reason an account is off.
 
-- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. `start` looks again at who is asking, and `save` refuses to lose the last working admin and writes the activity line.
+- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup` doesn't, because nobody is signed in yet: it does the same in one write of its own. `start` looks again at who is asking, and `save` refuses to lose the last working admin and writes the activity line.
 - Never write the `access_record` table: triggers in the migration keep it equal to the tables, in the same write. A new kind of access needs a column in the view `access_now` and in the table, triggers on the table it lives in, and a line in the test `the_access_record_follows_every_change`.
 - A new password goes through `accounts::set_password` only. It signs out the other devices and changes the stamp, which also ends the wait after wrong passwords.
 - An account is off while it has a row in `account_off`. Add or clear only your own reason. Adding one signs the account out.
+- The first admin ends setup: a trigger does it in the same write, also for `recover-admin`. Nothing may open setup again.
 - Don't keep access in memory. A command can change the database while the server runs, and the next request has to know.
 - Take the time from `App::clock`, so tests can move it.
 
@@ -152,7 +154,7 @@ Access is a role, a rating cap, libraries, a password, or a reason an account is
 ## Secrets and logs
 
 - Hold a password, token or key in `logging::Secret`. It prints as `[REDACTED]`, and `clippy.toml` bans `expose_secret` except where an `#[expect]` says why.
-- Never log a web address, query or header: log the route's pattern. The only visitor's address in the log is that of someone who connects directly with a proxy's headers and isn't in `http.trusted_proxies`: the owner needs it to fill in that setting. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. Add every new path to the log to the test in `logging.rs`.
+- Never log a web address, query or header: log the route's pattern. The only visitor's address in the log is that of someone who connects directly with a proxy's headers and isn't in `http.trusted_proxies`: the owner needs it to fill in that setting. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. The setup code goes to the console with `setup::say`, never through `tracing`. Add every new path to the log to the test in `logging.rs`.
 
 ## Process
 

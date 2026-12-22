@@ -141,6 +141,13 @@ mod tests {
             server.ask_with(what, body, &headers).await;
         }
 
+        // Setting up, on a server that still waits for it.
+        let server = crate::testing::TestServer::not_set_up(&Default::default()).await;
+        let sent = json!({"code": PASSWORD, "name": PASSWORD, "password": PASSWORD});
+        let host = [("host", "192.168.77.2")];
+        let refused = server.ask_with("POST /v1/setup", sent, &host).await;
+        assert_eq!(refused.body["error"], "wrong_code");
+
         // The whole app connection, asked through a proxy that isn't listed.
         let v1 = crate::http::tests::app();
         for path in ["/v1/server".to_owned(), format!("/v1/{PASSWORD}")] {
@@ -187,6 +194,7 @@ mod tests {
                 "unmatched",
                 "/v1/server",
                 "/v1/me/password",
+                "/v1/setup",
                 "192.168.77.5 sends a proxy's headers",
             ] {
                 assert!(printed.contains(expected), "no {expected} in: {printed}");

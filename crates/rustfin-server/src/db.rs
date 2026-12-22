@@ -134,9 +134,18 @@ pub async fn upkeep(db: SqlitePool) -> Result<()> {
 
 /// The kind of network file system `folder` is on. None means a local disk, or not known.
 fn network_file_system(folder: &Path) -> Option<String> {
+    file_system_of(folder).filter(|kind| is_network(kind))
+}
+
+/// Whether `folder` is gone when its container is replaced, because nothing is attached there.
+// ponytail: Docker can also be set to keep containers on btrfs or zfs, which looks like a disk here.
+pub fn is_in_container_layer(folder: &Path) -> bool {
+    file_system_of(folder).is_some_and(|kind| is_layered(&kind))
+}
+
+fn file_system_of(folder: &Path) -> Option<String> {
     let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
-    let kind = file_system(&mounts, &folder.canonicalize().ok()?)?;
-    is_network(kind).then(|| kind.to_owned())
+    file_system(&mounts, &folder.canonicalize().ok()?).map(str::to_owned)
 }
 
 /// Finds the type of the mount that holds `folder` in the text of `/proc/self/mountinfo`.
@@ -161,6 +170,10 @@ fn is_network(kind: &str) -> bool {
     ]
     .iter()
     .any(|network| kind.starts_with(network))
+}
+
+fn is_layered(kind: &str) -> bool {
+    ["overlay", "aufs", "fuse.fuse-overlayfs"].contains(&kind)
 }
 
 #[cfg(test)]
@@ -188,6 +201,22 @@ mod tests {
             let found = file_system(mounts, Path::new(folder)).unwrap();
             assert_eq!((found, is_network(found)), (kind, network), "{folder}");
         }
+    }
+
+    #[test]
+    fn finds_a_config_folder_inside_a_container() {
+        let mounts = "\
+22 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/l
+23 22 259:2 /volumes/rustfin/_data /config rw - ext4 /dev/disk rw";
+        for (folder, layered) in [
+            ("/config", false),
+            ("/config/deeper", false),
+            ("/data", true),
+        ] {
+            let kind = file_system(mounts, Path::new(folder)).unwrap();
+            assert_eq!(is_layered(kind), layered, "{folder}");
+        }
+        assert!(is_layered("fuse.fuse-overlayfs") && !is_layered("fuse.mergerfs"));
     }
 
     #[tokio::test]

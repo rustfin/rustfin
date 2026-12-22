@@ -27,6 +27,8 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Password again | If not typed on this device in 15 minutes | A PIN or a borrowed device must not reach security settings | judgement |
 | Profile back to picker | 4 hours unused | A child should not find a grown-up's profile open | judgement |
 | Setup code | 16 characters (80 bits) | Too long to guess | judgement |
+| Wrong setup codes | 10 a minute per network, 60 a minute in total | The length is what protects; this keeps a flood small. A refused try isn't counted, so each wait is a minute at most, and `rustfin recover-admin` has no limit | judgement |
+| Setup opened by `rustfin setup-code` | 15 minutes, only for "not sure" | Long enough to walk to the browser. Never for a visitor known to be outside | judgement |
 | Restore confirm step | 15 minutes, then setup reopens | An abandoned restore must not hold setup | judgement |
 | Links | Invite 7 days, reset 24 hours | A week to accept; a reset is more sensitive | 24 h: NIST's limit for an emailed code. 7 days: judgement |
 | Video pass | Ends after 2 hours of silence or 24 hours | A film with a dinner break must survive | judgement |
@@ -80,17 +82,29 @@ Tested means run in Chromium 160, Firefox 162, WebKit 27.2 (Playwright 1.66.0) o
 - A fixed `style="..."` in a Svelte file is silently ignored in Firefox. Use classes or `style:`.
 - Subtitles (JASSUB) need `'wasm-unsafe-eval'`; hls.js needs `worker-src blob:` and `media-src blob:`.
 
-### Docker and visitor addresses (from docs, not run)
+### Docker and visitor addresses
 
-| Route in | Address the server sees |
-|---|---|
-| Docker on Linux, IPv4 | The real one |
-| Docker on Linux, IPv6 to an IPv4 network | The gateway ([Docker](https://docs.docker.com/engine/network/port-publishing/), [measured by others](https://prata0x.com/homelab/docker-ipv6-client-source-address)) |
-| The Docker machine's own `localhost` | The gateway |
-| [Rootless Docker](https://docs.docker.com/engine/security/rootless/troubleshoot/) | Not passed on by default |
-| Host networking | The real one |
+`docker/smoke.sh` checks the first rows on every build, on GitHub's Ubuntu runners with Docker 28.0.4 (ARM) and 29.4.2 (Intel/AMD). "Another machine" is a network namespace with public addresses. The program listens on `::`, the port is published with `-p`.
+
+| Route in | Default network | Network with IPv6 | So the address is |
+|---|---|---|---|
+| IPv4, another machine | outside | outside | The real one |
+| IPv4, the Docker machine at its own address | home | home | The real one |
+| IPv4, the Docker machine's `127.0.0.1` | not sure | not sure | The gateway |
+| IPv6, the Docker machine's `::1` | not sure | not sure | The gateway |
+| IPv6, another machine | **not sure** | outside | The gateway on the default network ([Docker](https://docs.docker.com/engine/network/port-publishing/)), the real one with IPv6 |
+
+After `rustfin setup-code`, "not sure" gets in for 15 minutes and "outside" still doesn't. On the default network that lets in anyone who reaches the port over IPv6, with only the code in their way.
+
+From docs, not run: [rootless Docker](https://docs.docker.com/engine/security/rootless/troubleshoot/) doesn't pass the address on by default, and host networking shows the real one.
 
 So "private address means home" would open the setup page to the IPv6 internet. A proxy that adds no header and rewrites `Host` to an address still looks home ([the model breaks here](../flows/links-setup/README.md)); the setup code still protects the claim.
+
+### The setup code on the console
+
+- It goes to standard output, the log to standard error. `docker logs` mixes the two, so with `log.format = "json"` the console lines are JSON objects with the log's own fields. A reader of JSON lines goes on working.
+- Docker and systemd keep the console too. So the code is in what they saved, but it is dead once there is an admin.
+- Docker's own layer shows as `overlay`: that is how the server knows that no volume is attached. Docker set to keep containers on btrfs or zfs looks like a normal disk, so there the warning is missing.
 
 ### Logs
 
@@ -117,7 +131,7 @@ Use unless a builder finds a reason not to. All judgement except where linked.
 | Cookie names | `__Host-rustfin` over HTTPS, `rustfin_http` over HTTP |
 | Passwords | Normalize new ones to NFC; check a Jellyfin hash against the bytes as typed first. Longest 256 characters, sign-in body 4 KiB. Unknown name: hash against a dummy |
 | PINs | Refuse one repeated digit, straight runs and repeated pairs |
-| Setup code | Crockford base32 (no I, L, O, U), compared as SHA-256 |
+| Setup code | Crockford base32 (no I, L, O, U), compared in constant time |
 | Headers | `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cache-Control: no-store` on API answers |
 | Restore limits | 500,000 entries, manifest and settings 1 MiB each, other files 100 MiB, total no more than free space less 1 GiB |
 
@@ -132,5 +146,5 @@ Open: HSTS. One research note says off by default, another says 30 days on the p
 
 - Plain `http://` at home sends passwords and the setup code unencrypted. The docs and the sign-in page say so.
 - Whoever can read the backup folder can guess PINs and weak passwords; whoever can change it can become admin at the next restore.
-- Unverified: Argon2 time on ARM; Docker, rootless, Desktop and Podman addresses (needs a CI test for IPv4, IPv6 and `localhost`); real Safari, TV and Cast devices against the page policy; the Cast script with the policy; JASSUB and hls.js inside a SvelteKit build; whether link-wrapping mail tools keep the part after `#`.
+- Unverified: Argon2 time on ARM; rootless Docker, Docker Desktop and Podman addresses; real Safari, TV and Cast devices against the page policy; the Cast script with the policy; JASSUB and hls.js inside a SvelteKit build; whether link-wrapping mail tools keep the part after `#`.
 - Source links come from the research notes; only the `zip` advisories were reopened while writing this.

@@ -7,7 +7,8 @@
  */
 
 /**
- * Where a visit comes from. Whatever only home may do is refused for `not_sure` too.
+ * Where a visit comes from. Whatever only home may do is refused for `not_sure` too,
+ * except setup for a while after `rustfin setup-code`.
  */
 export type Place = typeof Place[keyof typeof Place];
 

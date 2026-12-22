@@ -461,9 +461,11 @@ mod tests {
     };
 
     /// Anyone may call these. Everything else asks who is there.
-    const OPEN: [&str; 4] = [
+    const OPEN: [&str; 6] = [
         "GET /v1/server",
         "GET /v1/openapi.json",
+        "GET /v1/setup",
+        "POST /v1/setup",
         "POST /v1/sign-in",
         "POST /v1/tokens",
     ];

@@ -32,8 +32,17 @@ cargo run                              # start the server on port 8420
 curl http://localhost:8420/health      # {"status":"ok"}
 cargo run -- health                    # the same check as a command: exit code 0 or 1
 curl http://localhost:8420/v1/server   # what an app sees first
-cargo run -- recover-admin alex        # make the first admin, or let one back in
+cargo run -- setup-code                # show the setup code again
+cargo run -- recover-admin alex        # let an admin back in, or make the first one
 ```
+
+**First start:**
+
+1. Start the server. In Docker, attach a folder or volume to `/config` first, or everything is lost with the container. The console says so if you forgot.
+2. The console shows an address and a setup code. `rustfin setup-code` shows both again (with Docker: `docker exec <container> rustfin setup-code`).
+3. Setup only works from your home network, at the server's IP address, `localhost` or `http.public_address`. If the server can't tell whether you are at home, `rustfin setup-code` lets you in for 15 minutes.
+4. Send the code with the first admin's name and password. The page for that comes later. Until then, run `curl --json @- http://localhost:8420/v1/setup`, paste `{"code": "...", "name": "alex", "password": "..."}` and press Ctrl-D, so the password stays out of your shell's history.
+5. The code stops working once there is an admin, and setup never opens again.
 
 `rustfin recover-admin <name>` is the way back in when no admin can sign in any more. Run it on the server's machine, as the server's user and with the same settings, also while the server runs. It asks for a new password twice, or reads it from standard input when that is not a terminal. The account is then an admin with that password, switched on, without a rating cap, and signed out everywhere. If there is no account with that name, it makes one. It never makes a new server: in the wrong folder it says "no server found".
 
@@ -53,7 +62,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time |
 | `folders.backups` | `backups` in the config folder | Backups |
-| `log.format` | `text` | `text` or `json` |
+| `log.format` | `text` | `text` or `json`. The log goes to standard error. The setup code goes to standard output, with `json` as a line of the same form |
 | `log.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`, for Rustfin's own lines. Other libraries stay at `warn`, because below it some write private data |
 | `ffmpeg_path` | none | FFmpeg program (also `FFMPEG_PATH`). Not used yet |
 
