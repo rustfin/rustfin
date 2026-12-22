@@ -31,7 +31,7 @@ use utoipa::{
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    account_settings, accounts, activity, api_keys,
+    abilities, account_settings, accounts, activity, api_keys,
     clock::Clock,
     edit_settings::{self, Running},
     households,
@@ -40,7 +40,7 @@ use crate::{
     live::{self, Live},
     logs,
     passwords::Passwords,
-    sessions,
+    playback, sessions,
     settings::Settings,
     setup::{self, Setup},
     sign_in,
@@ -133,6 +133,8 @@ fn routes() -> OpenApiRouter<App> {
         .merge(links::routes())
         .merge(api_keys::routes())
         .merge(account_settings::routes())
+        .merge(playback::routes())
+        .merge(abilities::routes())
         .merge(activity::routes())
         .merge(jobs::routes())
         .merge(logs::routes())

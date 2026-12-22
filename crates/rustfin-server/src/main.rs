@@ -1,5 +1,6 @@
 //! The `rustfin` program: its commands, and the order the server starts and stops in.
 
+mod abilities;
 mod account_settings;
 mod accounts;
 mod activity;
@@ -16,6 +17,7 @@ mod live;
 mod logging;
 mod logs;
 mod passwords;
+mod playback;
 mod recover;
 mod sessions;
 mod settings;
