@@ -590,7 +590,12 @@ impl Restores {
             address,
         };
         step("before ready");
-        replace(&self.work().join(READY), &serde_json::to_string(&ready)?)?;
+        let written = replace(&self.work().join(READY), &serde_json::to_string(&ready)?);
+        if written.is_err() {
+            // Whoever asked hears that nothing happens, so nothing may.
+            backup::remove_folder(&self.work())?;
+        }
+        written?;
         step("ready");
         if pending.plan.asks && !is_confirmed {
             return Ok(Some(RECOVERY.to_owned()));
@@ -743,7 +748,8 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     Ok(swap)
 }
 
-/// Only renames, and each step first looks whether it was done already.
+/// Puts the new data in place and keeps the old. It can be cut off anywhere and begun again: each step
+/// first looks whether it was done already.
 fn swap_in(settings: &Settings, work: &Path) -> Result<()> {
     let config = &settings.folders.config;
     let swap: Swap = read_json(&work.join(SWAP))?;
@@ -1327,7 +1333,17 @@ mod tests {
             .unwrap()
             .1
             .to_owned();
-        let robin = full.server.add(&full.admin, "robin", "regular").await;
+        full.server
+            .add_title(&full.ids["films"], "film", None, b"film")
+            .await;
+        let film = json!({"title_id": "film", "on_chromecast": true});
+        let film = full.ask("POST /v1/me/playback", film).await.body;
+        let pass = format!("GET {}", film["address"].as_str().unwrap());
+        assert_eq!(
+            full.server.ask_with(&pass, Value::Null, &[]).await.status,
+            200
+        );
+        full.server.add(&full.admin, "robin", "regular").await;
         let second = full.server.back_up().await;
 
         let films = json!([full.ids["films"]]);
@@ -1392,6 +1408,9 @@ mod tests {
             );
             assert_eq!(status(server, &full.sams_key).await, 401);
             assert_eq!(status(server, &full.alexs_key).await, 200);
+            let playbacks = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM playbacks");
+            assert_eq!(playbacks.fetch_one(&server.app.db).await.unwrap(), 0);
+            assert_eq!(server.ask_with(&pass, Value::Null, &[]).await.status, 404);
             let sent = json!({"secret": secret});
             assert_eq!(
                 server
@@ -1426,7 +1445,6 @@ mod tests {
             );
             full.admin = server.admin().await;
         }
-        assert_eq!(robin.len(), 32);
         // A new PIN ends that.
         let sam = full.server.sign_in("sam", PASSWORD).await;
         full.server

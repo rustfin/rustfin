@@ -152,7 +152,7 @@ pub fn remove_folder(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Takes a table's rows away when they never go in a backup. Returns nothing: the names are ours.
+/// Empties every table that never goes in a backup.
 pub async fn empty_what_stays_out(db: &mut SqliteConnection) -> sqlx::Result<()> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",

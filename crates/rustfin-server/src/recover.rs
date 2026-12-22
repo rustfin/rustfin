@@ -20,17 +20,17 @@ use crate::{
 /// on every request, and counts wrong tries per password.
 #[tokio::main(flavor = "current_thread")]
 pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
-    // Its change would be in the data that goes.
-    ensure!(
-        !restore::is_decided(&settings.folders.config),
-        "a restore is about to happen. Start the server, then try again"
-    );
     // Before the question, so nobody types a password for nothing.
     let db = db::open_existing(&settings.folders.config).await?;
     let name = accounts::clean_name(&name).map_err(said)?;
     let found = accounts::find_to_recover(&mut *db.acquire().await?, &name).await;
     found.map_err(said)?;
     let password = read_password(&name)?;
+    // Its change would be in the data that goes.
+    ensure!(
+        !restore::is_decided(&settings.folders.config),
+        "a restore is about to happen. Start the server, then try again"
+    );
     let password = Passwords::new().make(&password, &name, Role::Admin).await;
     let password = password.map_err(said)?;
     let record = Keeper::new(&settings.folders);
