@@ -349,33 +349,66 @@ test("signing in goes to the page that was asked for, and never to another websi
   expect(elsewhere).toEqual([]);
 });
 
-test("a double click acts once", async ({ page, own }) => {
+test("a double click acts once, however slow it or the server is", async ({ page, own }) => {
   await own.claim();
   await addRobin(own);
   await own.app();
   await signIn(page);
   await page.goto("/account");
-  const sent: string[] = [];
-  page.on("request", (request) => request.method() !== "GET" && sent.push(request.url()));
   const devices = page.getByRole("button", { name: "Sign out Bun" });
   await expect(devices).toHaveCount(3);
+  const signedOut = page.getByText("Signed out", { exact: true });
 
-  // As slow as a double click can be: the first half is done when the second one comes.
+  const sent: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") sent.push(request.url().replace(/.*v1|[0-9a-f]{32}/g, ""));
+  });
+  /** Everything sent before now is in `sent` after it. */
+  const everythingSent = () => page.evaluate(() => fetch("/health"));
   const secondHalf = async () => {
     await page.mouse.down({ clickCount: 2 });
     await page.mouse.up({ clickCount: 2 });
+    await everythingSent();
   };
+
+  // The second half comes when the first one is done, and the row could have moved.
   await devices.first().click();
   await expect(devices).toHaveCount(2);
   await secondHalf();
-  await expect(page.getByText("Signed out", { exact: true })).toBeVisible();
+  await expect(signedOut).toHaveCount(1);
   await button(page, "Switch off robin").click();
   await expect(button(page, "Switch on robin")).toBeVisible();
   await secondHalf();
-  expect(sent.map((url) => url.replace(/.*v1/, "").replace(/[0-9a-f]{32}/, "id"))).toEqual([
-    "/me/devices/id",
-    "/accounts/id/switch-off",
-  ]);
+
+  // It comes while the server is still busy with the first one.
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route("**/v1/me/devices/*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await devices.first().click();
+  await secondHalf();
+  answer();
+  await expect(signedOut).toHaveCount(2);
+  const all = page.getByRole("listitem");
+  await expect(all.getByRole("alert")).toHaveCount(0);
+
+  expect(sent).toEqual(["/me/devices/", "/accounts//switch-off", "/me/devices/"]);
+});
+
+test("signing out a device that is signed out already is no error", async ({ page, own }) => {
+  await own.claim();
+  const app = await own.app();
+  await signIn(page);
+  await page.goto("/account");
+  const devices = page.getByRole("button", { name: "Sign out Bun" });
+  await expect(devices).toHaveCount(2);
+  await app.signOut();
+  await devices.first().click();
+  await devices.first().click();
+  await expect(page.getByText("Signed out", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("listitem").getByRole("alert")).toHaveCount(0);
 });
 
 test("a new password names the API keys, and signs out the other devices", async ({

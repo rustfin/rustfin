@@ -5,7 +5,7 @@
   import Dialog from "../Dialog.svelte";
   import { refusalOf } from "../problem.ts";
   import Reveal from "../Reveal.svelte";
-  import Row from "../Row.svelte";
+  import Row, { once } from "../Row.svelte";
   import { ask, Loaded } from "../session.svelte.ts";
   import { list } from "../words.ts";
   import PersonForm from "./PersonForm.svelte";
@@ -83,10 +83,7 @@
           aria-label={isSwitchedOff(person)
             ? m.people_switch_on_name({ name: person.name })
             : m.people_switch_off_name({ name: person.name })}
-          onclick={(event) => {
-            // The second half of a double click would undo the first.
-            if (event.detail < 2) void flip(person);
-          }}
+          onclick={once(() => flip(person))}
         >
           {isSwitchedOff(person) ? m.people_switch_on() : m.people_switch_off()}
         </button>

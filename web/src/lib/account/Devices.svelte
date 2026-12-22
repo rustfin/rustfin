@@ -4,7 +4,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import { m } from "#messages";
   import { refusalOf } from "../problem.ts";
-  import Row from "../Row.svelte";
+  import Row, { once } from "../Row.svelte";
   import { ask, Loaded } from "../session.svelte.ts";
   import { day } from "../words.ts";
 
@@ -16,8 +16,10 @@
 
   async function signOut({ id }: Device) {
     const problem = await refusalOf(() => ask((client) => client.signOutMyDevice(id)));
-    refused = { id, message: problem?.message };
-    if (problem) return;
+    // Signed out already, from somewhere else.
+    const isGone = !problem || problem.code === "not_found";
+    refused = isGone ? undefined : { id, message: problem.message };
+    if (!isGone) return;
     gone.add(id);
     // The button is gone, and the focus would be nowhere.
     heading.focus();
@@ -45,7 +47,7 @@
             class="quiet"
             type="button"
             aria-label={m.devices_sign_out_name({ name: device.name })}
-            onclick={() => signOut(device)}
+            onclick={once(() => signOut(device))}
           >
             {m.sign_out()}
           </button>

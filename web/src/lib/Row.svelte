@@ -1,4 +1,11 @@
 <!-- One line of a list: what it is, what can be done with it, and why that didn't work. -->
+<script module lang="ts">
+  /** For a button in a row: the second half of a double click does nothing, or it would undo or repeat the first. */
+  export const once = (work: () => unknown) => (event: MouseEvent) => {
+    if (event.detail < 2) work();
+  };
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
 
