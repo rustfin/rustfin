@@ -17,7 +17,9 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 axum-server = "0.9"
 clap = { version = "4", features = ["derive", "env"] }
 config = { version = "0.15", default-features = false, features = ["toml"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
+ipnet = "2"
 regex = { version = "1", default-features = false, features = ["std"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -25,11 +27,16 @@ serde_json = "1"
 socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
-tower-http = { version = "0.7", features = ["catch-panic", "limit", "timeout"] }
+tower-http = { version = "0.7", features = ["catch-panic", "cors", "limit", "timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+utoipa = "6"
+utoipa-axum = "0.3"
 
 [dev-dependencies]
+jsonschema = { version = "0.67.0", default-features = false }
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

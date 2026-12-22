@@ -9,18 +9,25 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use axum::http::HeaderValue;
 use config::{Config, Environment, File, FileFormat, Value, ValueKind};
-use serde::Deserialize;
+use ipnet::IpNet;
+use serde::{Deserialize, Deserializer, de::Error as _};
+use url::Url;
 
 /// Every setting. The parser refuses an unknown one too, but can't say which file it is in.
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 13] = [
     "ffmpeg_path",
     "folders.backups",
     "folders.cache",
     "folders.config",
     "folders.transcode",
     "http.address",
+    "http.allowed_websites",
+    "http.home_networks",
     "http.port",
+    "http.public_address",
+    "http.trusted_proxies",
     "log.format",
     "log.level",
 ];
@@ -45,6 +52,15 @@ pub struct Http {
     /// `::` means every address, IPv4 too.
     pub address: IpAddr,
     pub port: u16,
+    #[allow(dead_code, reason = "the first links are invites")]
+    #[serde(deserialize_with = "public_address")]
+    pub public_address: Option<String>,
+    #[serde(deserialize_with = "networks")]
+    pub trusted_proxies: Vec<IpNet>,
+    #[serde(deserialize_with = "networks")]
+    pub home_networks: Vec<IpNet>,
+    #[serde(deserialize_with = "websites")]
+    pub allowed_websites: Vec<HeaderValue>,
 }
 
 impl Default for Http {
@@ -52,6 +68,10 @@ impl Default for Http {
         Self {
             address: Ipv6Addr::UNSPECIFIED.into(),
             port: 8420,
+            public_address: None,
+            trusted_proxies: Vec::new(),
+            home_networks: Vec::new(),
+            allowed_websites: Vec::new(),
         }
     }
 }
@@ -193,6 +213,74 @@ impl Folders {
     }
 }
 
+/// A list in the file, or text with commas in a variable.
+fn list<'de, D: Deserializer<'de>, T>(
+    deserializer: D,
+    read: fn(&str) -> Result<T, String>,
+) -> Result<Vec<T>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum List {
+        Items(Vec<String>),
+        Text(String),
+    }
+    let items = match List::deserialize(deserializer)? {
+        List::Items(items) => items,
+        List::Text(text) => text.split(',').map(|item| item.trim().to_owned()).collect(),
+    };
+    let items = items.iter().filter(|item| !item.is_empty());
+    let read: Result<_, _> = items.map(|item| read(item)).collect();
+    read.map_err(D::Error::custom)
+}
+
+fn networks<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<IpNet>, D::Error> {
+    list(deserializer, |text| {
+        let address = text.parse::<IpAddr>().map(|ip| ip.to_canonical().into());
+        address
+            .or_else(|_| text.parse())
+            .map_err(|_| format!("{text:?} is not an address or a range such as 192.168.1.0/24"))
+    })
+}
+
+fn websites<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<HeaderValue>, D::Error> {
+    list(deserializer, |text| {
+        let address = exact_address(text)?;
+        HeaderValue::try_from(address).map_err(|error| error.to_string())
+    })
+}
+
+fn public_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let address = String::deserialize(deserializer)?;
+    if !address.starts_with("https://") {
+        let problem = format!("{address:?} must start with https://");
+        return Err(D::Error::custom(problem));
+    }
+    exact_address(&address).map(Some).map_err(D::Error::custom)
+}
+
+/// Accepts an address only in the one form browsers send it in, because it is compared letter by
+/// letter: scheme, host, and the port unless it is the scheme's usual one.
+fn exact_address(text: &str) -> Result<String, String> {
+    let url = Url::parse(text).ok();
+    let exact = url.as_ref().and_then(|url| {
+        let host = url
+            .host_str()
+            .filter(|host| !host.is_empty() && !host.contains('*'))?;
+        let port = url
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        Some(format!("{}://{host}{port}", url.scheme()).to_ascii_lowercase())
+    });
+    match exact {
+        Some(exact) if exact == text => Ok(exact),
+        Some(exact) => Err(format!("{text:?} is not exact: write {exact:?}")),
+        None => Err(format!(
+            "{text:?} is not one website's address, such as https://app.example.com"
+        )),
+    }
+}
+
 fn refuse_unknown(value: &Value, key: &str) -> Result<()> {
     if let ValueKind::Table(table) = &value.kind {
         for (name, value) in table {
@@ -275,6 +363,71 @@ mod tests {
         assert_eq!(s.log.format, LogFormat::Json);
         assert_eq!(s.ffmpeg_path.unwrap(), Path::new("/env/ffmpeg"));
         assert_eq!(s.folders.backups(), dir.path().join("backups"));
+    }
+
+    #[test]
+    fn lists_come_from_the_file_or_from_a_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mine.toml");
+        let text = "[http]\nhome_networks = ['100.64.0.0/10']\ntrusted_proxies = ['192.0.2.1']\n\
+            allowed_websites = ['https://app.example.com', 'http://192.0.2.7:3000', 'capacitor://localhost']\n";
+        fs::write(&file, text).unwrap();
+        let load = |variable: (&str, &str)| {
+            Settings::load(Some(&file), env(&[("HOME", "/h"), variable]))
+                .unwrap()
+                .http
+        };
+        let proxies = "RUSTFIN_HTTP__TRUSTED_PROXIES";
+        let http = load((proxies, "192.0.2.0/24, ::ffff:192.0.2.9,2001:db8::1"));
+        let text = |nets: &[IpNet]| nets.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(text(&http.home_networks), ["100.64.0.0/10"]);
+        let expected = ["192.0.2.0/24", "192.0.2.9/32", "2001:db8::1/128"];
+        assert_eq!(text(&http.trusted_proxies), expected);
+        assert_eq!(http.allowed_websites.len(), 3);
+        assert_eq!(text(&load((proxies, "")).trusted_proxies), [""; 0]);
+        let http = load((
+            "RUSTFIN_HTTP__PUBLIC_ADDRESS",
+            "https://tv.example.com:8421",
+        ));
+        assert_eq!(http.public_address.unwrap(), "https://tv.example.com:8421");
+    }
+
+    #[test]
+    fn refuses_addresses_that_are_not_exact() {
+        let refused = |name: &str, value: &str| {
+            let variable = format!("RUSTFIN_HTTP__{}", name.to_uppercase());
+            let said = error(None, &[("HOME", "/h"), (&variable, value)]);
+            assert!(said.contains(&format!("http.{name}")), "{said}");
+            said
+        };
+        for website in [
+            "*",
+            "null",
+            "app.example.com",
+            "localhost:3000",
+            "https://",
+            "https://*.example.com",
+            "file:///app",
+        ] {
+            let said = refused("allowed_websites", website);
+            assert!(said.contains("not one website's address"), "{said}");
+        }
+        for website in [
+            "https://app.example.com/",
+            "https://app.example.com/path",
+            "https://app.example.com?a",
+            "https://app.example.com#a",
+            "https://me@app.example.com",
+            "https://App.Example.com",
+            "https://app.example.com:443",
+        ] {
+            let said = refused("allowed_websites", website);
+            assert!(said.contains("write \"https://app.example.com\""), "{said}");
+        }
+        refused("public_address", "http://tv.example.com");
+        refused("public_address", "https://tv.example.com/rustfin");
+        refused("trusted_proxies", "proxy.example.com");
+        refused("home_networks", "192.168.1.0/33");
     }
 
     #[test]

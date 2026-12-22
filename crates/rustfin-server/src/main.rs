@@ -1,12 +1,20 @@
 //! The `rustfin` program: its commands, and the order the server starts and stops in.
 
+mod api;
 mod db;
 mod http;
 mod jobs;
+mod live;
 mod logging;
 mod settings;
+mod visitor;
 
-use std::{path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -38,16 +46,20 @@ enum Command {
     Serve,
     /// Ask the running server if it is healthy: exit code 0 if so, 1 if not
     Health,
+    /// Print the description of the app connection (OpenAPI)
+    Openapi,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = Settings::load(cli.config.as_deref(), settings::environment()).and_then(
-        |settings| match cli.command.unwrap_or(Command::Serve) {
-            Command::Serve => serve(settings),
-            Command::Health => http::check_health(&settings.http),
-        },
-    );
+    let settings = || Settings::load(cli.config.as_deref(), settings::environment());
+    let result = match cli.command.unwrap_or(Command::Serve) {
+        Command::Serve => settings().and_then(serve),
+        Command::Health => settings().and_then(|settings| http::check_health(&settings.http)),
+        Command::Openapi => io::stdout()
+            .write_all(api::openapi().as_bytes())
+            .map_err(Into::into),
+    };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -82,14 +94,18 @@ async fn serve(settings: Settings) -> Result<()> {
         listener.local_addr()?,
         settings.folders.config.display()
     );
+    let app = api::App::new(&settings.http);
+    let live = app.live.clone();
+    let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
         tracing::info!("stopping");
+        live.stop();
     };
-    http::serve(listener, http::router(db.clone()), stop, REQUESTS_GRACE).await?;
+    http::serve(listener, router, stop, REQUESTS_GRACE).await?;
     jobs.stop(JOBS_GRACE).await;
     if tokio::time::timeout(DATABASE_GRACE, db.close())
         .await

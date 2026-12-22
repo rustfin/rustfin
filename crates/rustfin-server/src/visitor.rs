@@ -1,0 +1,454 @@
+//! Who is asking: the visitor's address, whether the visit came over HTTPS, and if it came from home.
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, ErrorKind},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{ConnectInfo, FromRequestParts},
+    http::{HeaderMap, HeaderName, header::FORWARDED, request::Parts},
+};
+use ipnet::{IpNet, Ipv6Net};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::api::App;
+
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+/// What a proxy adds to say who it is asking for.
+const FORWARDING: [HeaderName; 4] = [
+    X_FORWARDED_FOR,
+    FORWARDED,
+    HeaderName::from_static("x-real-ip"),
+    HeaderName::from_static("cf-connecting-ip"),
+];
+/// Private addresses by their form, but anyone the owner shares a machine with can have one.
+const TAILSCALE: Ipv6Net =
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0), 48);
+const WARN_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Someone with a whole IPv6 network has endless addresses to be warned about.
+const WARN_ABOUT_AT_MOST: usize = 100;
+
+pub struct Visitor {
+    /// Only as good as `place`: when that is not sure, this can be a proxy.
+    #[cfg_attr(not(test), expect(dead_code, reason = "sign-in limits count by it"))]
+    pub address: IpAddr,
+    #[cfg_attr(not(test), expect(dead_code, reason = "the sign-in cookie needs it"))]
+    pub https: bool,
+    pub place: Place,
+}
+
+/// Where a visit comes from. Whatever only home may do is refused for `not_sure` too.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    Home,
+    Outside,
+    NotSure,
+}
+
+/// The settings the rules need, and which unlisted proxies the log has already named.
+pub struct Visitors {
+    trusted_proxies: Vec<IpNet>,
+    home_networks: Vec<IpNet>,
+    warned: Mutex<HashMap<IpAddr, Instant>>,
+}
+
+/// What the rules need to know about this machine.
+#[derive(Default)]
+struct Machine {
+    gateways: Vec<IpAddr>,
+    /// The first 64 bits of each of its public IPv6 addresses.
+    networks: Vec<u64>,
+}
+
+impl FromRequestParts<App> for Visitor {
+    type Rejection = <ConnectInfo<SocketAddr> as FromRequestParts<App>>::Rejection;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        let ConnectInfo(peer) = ConnectInfo::<SocketAddr>::from_request_parts(parts, app).await?;
+        let visitors = &app.visitors;
+        let peer = peer.ip().to_canonical();
+        if visitors.is_unlisted_proxy(peer, &parts.headers)
+            && visitors.should_warn(peer, Instant::now())
+        {
+            tracing::warn!(
+                "{peer} sends a proxy's headers but isn't in http.trusted_proxies, so nobody who comes through it counts as home"
+            );
+        }
+        // Read every time: at a start with the computer, the network may not be up yet, and a home's
+        // IPv6 network changes. The files are in memory, so this doesn't wait for a disk.
+        let machine = Machine::read();
+        if let Err(error) = &machine {
+            tracing::warn!(%error, "can't read this machine's networks, so no visit counts as home");
+        }
+        Ok(visitors.judge(machine.ok().as_ref(), peer, &parts.headers))
+    }
+}
+
+impl Visitors {
+    pub fn new(trusted_proxies: Vec<IpNet>, home_networks: Vec<IpNet>) -> Self {
+        Self {
+            trusted_proxies,
+            home_networks,
+            warned: Mutex::default(),
+        }
+    }
+
+    /// The rules of decision 0009, in their order. Without a `machine` its gateway isn't known, so
+    /// nothing is sure.
+    fn judge(&self, machine: Option<&Machine>, peer: IpAddr, headers: &HeaderMap) -> Visitor {
+        let peer = peer.to_canonical();
+        let trusted = self.trusts(peer);
+        let (address, known) = if trusted {
+            self.behind_proxies(peer, headers)
+        } else {
+            (peer, !self.is_unlisted_proxy(peer, headers))
+        };
+        let place = match machine {
+            // Docker can show an outside visitor as the default gateway.
+            Some(machine) if known && !machine.gateways.contains(&address) => {
+                if self.is_home(machine, address) {
+                    Place::Home
+                } else {
+                    Place::Outside
+                }
+            }
+            _ => Place::NotSure,
+        };
+        Visitor {
+            address,
+            https: trusted && says_https(headers),
+            place,
+        }
+    }
+
+    fn trusts(&self, address: IpAddr) -> bool {
+        self.trusted_proxies
+            .iter()
+            .any(|net| net.contains(&address))
+    }
+
+    fn is_unlisted_proxy(&self, peer: IpAddr, headers: &HeaderMap) -> bool {
+        !self.trusts(peer) && FORWARDING.iter().any(|name| headers.contains_key(name))
+    }
+
+    /// The right-most address that isn't a trusted proxy, and whether there is one. Each proxy adds
+    /// the address it saw on the right, so what is further left is only the visitor's own claim.
+    fn behind_proxies(&self, proxy: IpAddr, headers: &HeaderMap) -> (IpAddr, bool) {
+        let mut last = proxy;
+        for line in headers.get_all(X_FORWARDED_FOR).iter().rev() {
+            for entry in line.as_bytes().rsplit(|&byte| byte == b',') {
+                let entry = str::from_utf8(entry).unwrap_or_default().trim();
+                let Ok(address) = entry.parse::<IpAddr>() else {
+                    return (last, false);
+                };
+                last = address.to_canonical();
+                if !self.trusts(last) {
+                    return (last, true);
+                }
+            }
+        }
+        (last, false)
+    }
+
+    fn is_home(&self, machine: &Machine, address: IpAddr) -> bool {
+        self.home_networks.iter().any(|net| net.contains(&address))
+            || match address {
+                IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+                IpAddr::V6(ip) => {
+                    ip.is_loopback()
+                        || ip.is_unicast_link_local()
+                        || (ip.is_unique_local() && !TAILSCALE.contains(&ip))
+                        || machine.networks.contains(&network(ip))
+                }
+            }
+    }
+
+    /// Once per address and hour.
+    fn should_warn(&self, address: IpAddr, now: Instant) -> bool {
+        let mut warned = self.warned.lock().expect("no panic while locked");
+        warned.retain(|_, time| now.duration_since(*time) < WARN_EVERY);
+        if warned.len() >= WARN_ABOUT_AT_MOST || warned.contains_key(&address) {
+            return false;
+        }
+        warned.insert(address, now);
+        true
+    }
+}
+
+/// With several proxies each can add its own word: one stretch without HTTPS makes it a no.
+fn says_https(headers: &HeaderMap) -> bool {
+    let lines = headers.get_all(X_FORWARDED_PROTO);
+    let mut words = lines
+        .iter()
+        .flat_map(|line| line.as_bytes().split(|&byte| byte == b','))
+        .map(<[u8]>::trim_ascii)
+        .peekable();
+    words.peek().is_some() && words.all(|word| word.eq_ignore_ascii_case(b"https"))
+}
+
+fn network(address: Ipv6Addr) -> u64 {
+    (address.to_bits() >> 64) as u64
+}
+
+impl Machine {
+    fn read() -> io::Result<Self> {
+        // Without IPv6 the kernel has no such files.
+        let ipv6_file = |path| match fs::read_to_string(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+            result => result,
+        };
+        Ok(Self::parse(
+            &fs::read_to_string("/proc/net/route")?,
+            &ipv6_file("/proc/net/ipv6_route")?,
+            &ipv6_file("/proc/net/if_inet6")?,
+        ))
+    }
+
+    fn parse(route: &str, ipv6_route: &str, if_inet6: &str) -> Self {
+        // Interface, destination, gateway, flags, 3 counters, mask. The kernel prints an address as
+        // one number, so its bytes are in this machine's order.
+        let ipv4 = route.lines().filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [_, "00000000", gateway, _, _, _, _, "00000000", ..] = fields[..] else {
+                return None;
+            };
+            let gateway = u32::from_str_radix(gateway, 16).ok()?;
+            Some(IpAddr::from(Ipv4Addr::from(gateway.to_ne_bytes())))
+        });
+        // Destination and its length, source and its length, next hop.
+        let ipv6 = ipv6_route.lines().filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [destination, "00", _, _, gateway, ..] = fields[..] else {
+                return None;
+            };
+            let destination = ipv6_address(destination)?;
+            destination
+                .is_unspecified()
+                .then(|| ipv6_address(gateway).map(IpAddr::from))?
+        });
+        Self {
+            gateways: ipv4
+                .chain(ipv6)
+                // A default route without a gateway.
+                .filter(|gateway| !gateway.is_unspecified())
+                .collect(),
+            networks: if_inet6
+                .lines()
+                .filter_map(|line| ipv6_address(line.split_whitespace().next()?))
+                // Public addresses are 2000::/3. Tailscale's must not make its whole network home.
+                .filter(|address| address.octets()[0] >> 5 == 1)
+                .map(network)
+                .collect(),
+        }
+    }
+}
+
+fn ipv6_address(hex: &str) -> Option<Ipv6Addr> {
+    u128::from_str_radix(hex, 16).ok().map(Ipv6Addr::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    // What Linux prints for a default gateway of 172.18.0.1 and fe80::1, and own addresses
+    // 2001:db8:1:2::10, fe80::10 and Tailscale's fd7a:115c:a1e0::10.
+    const ROUTE: &str = "\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
+eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+eth0\t0000000A\t020012AC\t0003\t0\t0\t0\t000000FF\t0\t0\t0
+";
+    const IPV6_ROUTE: &str = "\
+20010db8000100020000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003     eth0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo
+";
+    const IF_INET6: &str = "\
+00000000000000000000000000000001 01 80 10 80       lo
+20010db8000100020000000000000010 02 40 00 80     eth0
+fe800000000000000000000000000010 02 40 20 80     eth0
+fd7a115ca1e000000000000000000010 03 80 00 80 tailscale0
+";
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    fn visitors() -> Visitors {
+        let nets = |list: &[&str]| list.iter().map(|net| net.parse().unwrap()).collect();
+        Visitors::new(
+            nets(&["172.18.0.2/32", "192.0.2.0/24", "2001:db8:9::/48"]),
+            nets(&["100.64.7.0/24"]),
+        )
+    }
+
+    fn judge(peer: &str, headers: &[(&'static str, &str)]) -> (String, Place, bool) {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.append(*name, value.parse().unwrap());
+        }
+        let machine = Machine::parse(ROUTE, IPV6_ROUTE, IF_INET6);
+        let visitor = visitors().judge(Some(&machine), ip(peer), &map);
+        (visitor.address.to_string(), visitor.place, visitor.https)
+    }
+
+    #[test]
+    fn a_direct_visitor_is_placed_by_address() {
+        for (peer, place) in [
+            ("127.0.0.1", Place::Home),
+            ("::1", Place::Home),
+            ("10.1.2.3", Place::Home),
+            ("172.31.0.1", Place::Home),
+            ("192.168.1.5", Place::Home),
+            ("::ffff:192.168.1.5", Place::Home),
+            ("169.254.1.1", Place::Home),
+            ("fe80::5", Place::Home),
+            ("fd00::5", Place::Home),
+            ("2001:db8:1:2:ffff::5", Place::Home),
+            ("100.64.7.9", Place::Home),
+            ("2001:db8:1:3::5", Place::Outside),
+            ("203.0.113.5", Place::Outside),
+            ("::ffff:203.0.113.5", Place::Outside),
+            ("172.32.0.1", Place::Outside),
+            ("100.64.8.9", Place::Outside),
+            ("fd7a:115c:a1e0::5", Place::Outside),
+            // Docker's gateway can be anyone.
+            ("172.18.0.1", Place::NotSure),
+            ("::ffff:172.18.0.1", Place::NotSure),
+            ("fe80::1", Place::NotSure),
+        ] {
+            let address = ip(peer).to_canonical().to_string();
+            assert_eq!(judge(peer, &[]), (address, place, false), "{peer}");
+        }
+    }
+
+    #[test]
+    fn a_visitor_behind_a_trusted_proxy_is_the_right_most_address_that_is_not_one() {
+        let xff = "x-forwarded-for";
+        for (headers, address, place) in [
+            (&[(xff, "192.168.1.5")][..], "192.168.1.5", Place::Home),
+            (&[(xff, "203.0.113.5")], "203.0.113.5", Place::Outside),
+            // Two proxies, on one line and on two. The left part is the visitor's own claim.
+            (
+                &[(xff, "192.168.1.5, 203.0.113.5,192.0.2.7")],
+                "203.0.113.5",
+                Place::Outside,
+            ),
+            (
+                &[(xff, "192.168.1.5, 203.0.113.5"), (xff, "192.0.2.7")],
+                "203.0.113.5",
+                Place::Outside,
+            ),
+            (
+                &[(xff, "2001:db8:1:2::5, 2001:db8:9::1")],
+                "2001:db8:1:2::5",
+                Place::Home,
+            ),
+            (&[(xff, "::ffff:192.168.1.5")], "192.168.1.5", Place::Home),
+            (&[(xff, "172.18.0.1")], "172.18.0.1", Place::NotSure),
+            // Missing or broken.
+            (&[], "172.18.0.2", Place::NotSure),
+            (&[(xff, "")], "172.18.0.2", Place::NotSure),
+            (&[(xff, "192.0.2.7")], "192.0.2.7", Place::NotSure),
+            (
+                &[(xff, "192.168.1.5, unknown, 192.0.2.7")],
+                "192.0.2.7",
+                Place::NotSure,
+            ),
+            (
+                &[("forwarded", "for=192.168.1.5")],
+                "172.18.0.2",
+                Place::NotSure,
+            ),
+        ] {
+            let expected = (address.to_owned(), place, false);
+            assert_eq!(judge("172.18.0.2", headers), expected, "{headers:?}");
+            assert_eq!(judge("::ffff:172.18.0.2", headers), expected, "{headers:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_trusted_proxy_can_say_https() {
+        let proto = "x-forwarded-proto";
+        let https = |peer, headers: &[_]| judge(peer, headers).2;
+        assert!(https("172.18.0.2", &[(proto, "https")]));
+        assert!(https("172.18.0.2", &[(proto, "HTTPS, https")]));
+        assert!(!https("172.18.0.2", &[(proto, "https, http")]));
+        assert!(!https("172.18.0.2", &[(proto, "https"), (proto, "http")]));
+        assert!(!https("172.18.0.2", &[]));
+        assert!(!https("192.168.1.5", &[(proto, "https")]));
+    }
+
+    #[test]
+    fn nothing_is_sure_when_the_gateway_is_unknown() {
+        let visitor = visitors().judge(None, ip("192.168.1.5"), &HeaderMap::new());
+        assert_eq!(visitor.place, Place::NotSure);
+        // The real files of the machine this runs on.
+        Machine::read().unwrap();
+    }
+
+    #[test]
+    fn warns_once_per_address_and_hour() {
+        let (visitors, start) = (visitors(), Instant::now());
+        let hour = Duration::from_secs(3600);
+        assert!(visitors.should_warn(ip("10.0.0.1"), start));
+        assert!(!visitors.should_warn(ip("10.0.0.1"), start + hour / 2));
+        assert!(visitors.should_warn(ip("10.0.0.2"), start + hour / 2));
+        assert!(visitors.should_warn(ip("10.0.0.1"), start + hour));
+        let warned =
+            (0..1000_u32).filter(|n| visitors.should_warn(Ipv4Addr::from(*n).into(), start + hour));
+        assert!(warned.count() < WARN_ABOUT_AT_MOST);
+    }
+
+    /// Bytes a header can hold, often close to a real list of addresses.
+    fn header_value() -> impl Strategy<Value = Vec<u8>> {
+        let address = prop_oneof![
+            any::<Ipv4Addr>().prop_map(|ip| ip.to_string()),
+            any::<Ipv6Addr>().prop_map(|ip| ip.to_string()),
+            Just("192.168.1.5".to_owned()),
+            Just("172.18.0.2".to_owned()),
+            "[ -~]{0,12}",
+        ];
+        prop_oneof![
+            prop::collection::vec(address, 0..5).prop_map(|list| list.join(", ").into_bytes()),
+            prop::collection::vec(prop_oneof![Just(b','), 32..=126_u8, 128..=255_u8], 0..40),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn a_header_never_makes_an_unlisted_peer_home(
+            peer in prop_oneof![
+                any::<IpAddr>(),
+                Just(IpAddr::from(Ipv4Addr::LOCALHOST)),
+                Just(ip("192.168.1.5")),
+            ],
+            name in prop::sample::select(FORWARDING.to_vec()),
+            values in prop::collection::vec(header_value(), 1..4),
+        ) {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(&name, value.try_into().unwrap());
+            }
+            let machine = Machine::parse(ROUTE, IPV6_ROUTE, IF_INET6);
+            let visitors = visitors();
+            // Also run for a trusted peer: whatever the header holds, reading it must not panic.
+            visitors.judge(Some(&machine), ip("172.18.0.2"), &headers);
+            prop_assume!(!visitors.trusts(peer.to_canonical()));
+            let visitor = visitors.judge(Some(&machine), peer, &headers);
+            prop_assert_eq!(visitor.place, Place::NotSure);
+            prop_assert_eq!(visitor.address, peer.to_canonical());
+        }
+    }
+}
