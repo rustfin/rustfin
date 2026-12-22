@@ -42,7 +42,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -159,6 +159,13 @@ async fn serve(settings: Settings) -> Result<bool> {
     give_memory_back();
     // Before the database, so a second copy started by mistake stops here and changes nothing.
     let listener = http::listen(&settings.http)?;
+    // The listener only finds one with the same port. Two would each go their own way after a restore.
+    let alone = record::lock_file(&settings.folders.config, ".server.lock")?;
+    ensure!(
+        alone.try_lock().is_ok(),
+        "another server uses the config folder {} already",
+        settings.folders.config.display()
+    );
     // While nobody is answered. The settings can change with it, so the start begins again.
     let is_restored = tokio::select! {
         done = restore::finish(&settings) => done?,

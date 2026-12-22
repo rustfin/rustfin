@@ -909,6 +909,8 @@ async fn a_restore_by_command_restarts_the_running_server() {
     let changed = Changed::new();
     let dir = changed.path();
     let mut server = Server::start(dir);
+    let said = refused(&mut rustfin(dir, free_port()));
+    assert!(said.contains("another server uses"), "{said}");
     let answer = server.sign_in("alex", PASSWORD);
     let list = run(dir, &["backup", "list"], "");
     assert!(list.contains(&changed.backup), "{list}");

@@ -45,6 +45,12 @@ END;
 
 -- After a restore the record can say more than the database, and also has people who aren't in it. What
 -- is removed goes from those lines too, or it would come back for them with the next restore.
+DROP TRIGGER library_taken;
+-- Made again: not when the library itself is removed, or the whole line would become what the database says.
+CREATE TRIGGER library_taken AFTER DELETE ON account_libraries
+WHEN EXISTS (SELECT 1 FROM libraries WHERE id = OLD.library_id) BEGIN
+    INSERT INTO access_now (account_id) VALUES (OLD.account_id);
+END;
 CREATE TRIGGER library_forgotten AFTER DELETE ON libraries
 WHEN EXISTS (SELECT 1 FROM access_record r, json_each(r.libraries) l WHERE l.value = OLD.id) BEGIN
     UPDATE access_record SET libraries =

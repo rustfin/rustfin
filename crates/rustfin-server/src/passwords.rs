@@ -202,8 +202,13 @@ fn is_like_ours(stored: &str) -> bool {
     })
 }
 
+/// Whether we would check a password against this hash.
+pub fn can_check(stored: &str) -> bool {
+    from_jellyfin(stored).is_some() || is_like_ours(stored)
+}
+
 /// Reads `$PBKDF2-SHA512$iterations=210000$<salt>$<hash>`, both in hex. None when it is something else.
-fn jellyfin_matches(typed: &[u8], stored: &str) -> Option<bool> {
+fn from_jellyfin(stored: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
     let stored = stored.strip_prefix("$PBKDF2-SHA512$iterations=")?;
     let (rounds, rest) = stored.split_once('$')?;
     let (salt, expected) = rest.split_once('$')?;
@@ -213,6 +218,11 @@ fn jellyfin_matches(typed: &[u8], stored: &str) -> Option<bool> {
         .filter(|n| (1..=MOST_ROUNDS).contains(n))?;
     let salt = HEXUPPER.decode(salt.as_bytes()).ok()?;
     let expected = HEXUPPER.decode(expected.as_bytes()).ok()?;
+    Some((rounds, salt, expected))
+}
+
+fn jellyfin_matches(typed: &[u8], stored: &str) -> Option<bool> {
+    let (rounds, salt, expected) = from_jellyfin(stored)?;
     let found: [u8; 64] = pbkdf2::pbkdf2_hmac_array::<Sha512, 64>(typed, &salt, rounds);
     Some(found.ct_eq(&expected[..]).into())
 }

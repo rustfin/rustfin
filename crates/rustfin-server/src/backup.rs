@@ -22,8 +22,8 @@ use crate::{
     accounts::Change,
     activity::{Entry, What},
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id},
-    clock, db, edit_settings, logs,
-    record::{check_change, lock_file},
+    clock, db, edit_settings, logs, passwords,
+    record::{is_possible, lock_file},
     restore::REPLACED,
     sessions::ConfirmedAdmin,
     settings::{Folders, Settings},
@@ -40,7 +40,8 @@ pub const TABLES: [(&str, bool); 16] = [
     ("accounts", true),
     ("activity", true),
     ("api_keys", true),
-    ("jobs", true),
+    // Each runs once after a restore, whatever a made-up backup says about them.
+    ("jobs", false),
     ("libraries", true),
     ("link_libraries", false),
     ("links", false),
@@ -111,7 +112,11 @@ impl Manifest {
         }
         ensure!(self.format == FORMAT, "it has an unknown form");
         ensure!(db::is_id(&self.server), "its server ID is not one");
-        check_change(self.change)
+        ensure!(
+            is_possible(self.change),
+            "its access record has an impossible number"
+        );
+        Ok(())
     }
 }
 
@@ -273,9 +278,6 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
     let copy = db::open_copy(&database).await?;
     let manifest = Manifest::of(&mut *copy.acquire().await?, now).await?;
     copy.close().await;
-    manifest
-        .check()
-        .context("a backup made now could never be restored")?;
     let texts = [
         serde_json::to_string(&manifest)?,
         serde_json::to_string(&edit_settings::moving(&settings.source)?)?,
@@ -390,11 +392,19 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
         .await?;
     let same = [(manifest.server.clone(), manifest.change)];
     ensure!(server == same, "its database is of another backup");
-    // SQLite takes any bytes as text, and then no list with this name in it can be shown.
-    let names = "SELECT name FROM accounts UNION ALL SELECT name FROM libraries";
-    let mut names = sqlx::query_scalar::<_, String>(names).fetch(copy);
-    while names.try_next().await?.is_some() {}
-    drop(names);
+    // SQLite takes any bytes as text, and then nobody with this name or library can be read.
+    let texts = "SELECT id, name, password_hash, pin_hash FROM accounts
+         UNION ALL SELECT id, name, NULL, NULL FROM libraries";
+    type Texts = (String, String, Option<String>, Option<String>);
+    let mut texts = sqlx::query_as::<_, Texts>(texts).fetch(copy);
+    while let Some((id, _, password, pin)) = texts.try_next().await? {
+        let can_be = |hash: &String| passwords::can_check(hash);
+        ensure!(
+            db::is_id(&id) && password.iter().chain(&pin).all(can_be),
+            "someone in it has an ID, a password or a PIN that isn't one"
+        );
+    }
+    drop(texts);
     let admins: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE role = 'admin'")
         .fetch_one(copy)
         .await?;
@@ -927,6 +937,9 @@ mod tests {
             // A rule that the next update would break.
             "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = replace(sql, 'version BIGINT', 'version BIGINT CHECK (version < 99)') WHERE name = '_sqlx_migrations'",
             "UPDATE accounts SET name = CAST(x'ff41' AS TEXT)",
+            "INSERT INTO libraries (id, name) VALUES (CAST(x'ff41' AS TEXT), 'Films')",
+            "INSERT INTO libraries (id, name) VALUES ('films', 'Films')",
+            "UPDATE accounts SET password_hash = replace(password_hash, 't=2', 't=4294967295')",
             "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1",
             // Two indexes in one place: only a look at the pages themselves finds that.
             "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage =
@@ -947,9 +960,11 @@ mod tests {
         let evil = "UPDATE server SET id = '../../evil'";
         let lie = |manifest: &mut Manifest| manifest.server = "../../evil".to_owned();
         assert_eq!(with(&server, &good, evil, lie).await.0, 409);
-        let highest = format!("UPDATE server SET access_change = {}", i64::MAX);
-        let lie = |manifest: &mut Manifest| manifest.change = i64::MAX;
-        assert_eq!(with(&server, &good, &highest, lie).await.0, 409);
+        for highest in [i64::MAX, clock::now() + 600_000] {
+            let change = format!("UPDATE server SET access_change = {highest}");
+            let lie = |manifest: &mut Manifest| manifest.change = highest;
+            assert_eq!(with(&server, &good, &change, lie).await.0, 409);
+        }
     }
 
     #[tokio::test]

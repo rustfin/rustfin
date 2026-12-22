@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
@@ -30,24 +30,19 @@ use crate::{
     accounts::Reason,
     api::{App, CommonErrors, ErrorCode, Failure, GuardErrors},
     backup::{new_file, open_plain},
-    db,
+    clock, db,
     edit_settings::replace,
     restore::{self, Case},
     sessions::Admin,
     settings::Folders,
 };
 
-const FILE: &str = "access-record.json";
+pub const FILE: &str = "access-record.json";
 const LOCK: &str = ".access-record.lock";
 const COPY_LOCK: &str = ".access-record-copy.lock";
 const FORMAT: u32 = 1;
 /// Far more than any server has. A file in the backups folder can be anyone's.
 const LONGEST: u64 = 64 * 1024 * 1024;
-/// So the number still has room to go up, whatever a file says.
-pub const HIGHEST_CHANGE: i64 = 1 << 53;
-/// A copy that is further ahead than this of all else we know is made up. Its number would leave no room
-/// for the server's own changes, and then no later backup could be restored.
-pub const FARTHEST: i64 = 1 << 32;
 /// How often to look for changes that a command made.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const COPY_RETRY: Duration = Duration::from_secs(60);
@@ -106,18 +101,18 @@ impl Record {
         let record: Self = serde_json::from_str(&read_text(path)?).ok()?;
         // A line that no database takes would stop every restore of a good backup.
         let mut ids = HashSet::new();
-        let is_possible = |line: &Line| {
+        let is_line = |line: &Line| {
             let cap_fits = |cap| cap <= 18 && line.role == "regular";
             line.rating_cap.is_none_or(cap_fits) && ids.insert(line.account_id.clone())
         };
         let is_usable = record.format == FORMAT
             && db::is_id(&record.server)
-            && (0..HIGHEST_CHANGE).contains(&record.change)
-            && record.accounts.iter().all(is_possible);
+            && is_possible(record.change)
+            && record.accounts.iter().all(is_line);
         is_usable.then_some(record)
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         serde_json::to_string(self).expect("a record can be written as JSON") + "\n"
     }
 }
@@ -185,6 +180,11 @@ impl Keeper {
     /// The record this machine has on disk, whichever server it is of.
     pub fn own(&self) -> Option<Record> {
         Record::read(&self.config.join(FILE))
+    }
+
+    /// That of the data the last restore replaced. It was this machine's own until then.
+    pub fn replaced(&self) -> Option<Record> {
+        Record::read(&self.config.join(restore::REPLACED).join(FILE))
     }
 
     pub fn copy_of(&self, server: &str) -> Option<Record> {
@@ -276,10 +276,12 @@ impl Keeper {
             let _lock = lock;
             let copy = || {
                 let old = read_text(&path);
-                // Only these two, so that one from a newer version counts too.
+                // Only these, so that one from a newer version counts too.
                 let there: Option<Dated> =
                     old.as_deref().and_then(|t| serde_json::from_str(t).ok());
-                if let Some(there) = there.filter(|there| there.change > change) {
+                // A made-up number would be in the way for ever.
+                let is_newer = |there: &Dated| there.change > change && is_possible(there.change);
+                if let Some(there) = there.filter(is_newer) {
                     return Ok(Some(there.changed_at));
                 }
                 let text = record.text();
@@ -409,13 +411,12 @@ async fn list_warnings(_by: Admin, State(app): State<App>) -> Result<Json<Vec<Wa
     Ok(Json(app.record.warnings(&app.db).await?))
 }
 
-/// For what a file says about itself.
-pub fn check_change(change: i64) -> Result<()> {
-    ensure!(
-        (0..HIGHEST_CHANGE).contains(&change),
-        "its access record has an impossible number"
-    );
-    Ok(())
+/// Whether a server can have made so many changes. A file can say anything, and a number near the largest
+/// there is would leave no room for our own. No server makes one every millisecond, so this limit is always
+/// ahead of them. The fixed number is for a machine whose clock starts at 1970.
+pub fn is_possible(change: i64) -> bool {
+    const IN_2026: i64 = 1_767_225_600_000;
+    (0..=clock::now().max(IN_2026)).contains(&change)
 }
 
 #[cfg(test)]
@@ -710,10 +711,13 @@ mod tests {
         };
         put(&|_| {});
         assert_eq!(from().await, "copy");
-        put(&|copy| copy.change = good.change + FARTHEST - 1);
+        put(&|copy| copy.change = clock::now());
         assert_eq!(from().await, "copy");
-        put(&|copy| copy.change = good.change + FARTHEST);
+        put(&|copy| copy.change = clock::now() + 60_000);
         assert_eq!(from().await, "this_machine");
+        // And it isn't in the way of a good one.
+        server.app.record.copy(&server.app.db).await.unwrap();
+        assert!(server.app.record.copy_of(&good.server).unwrap() == good);
         put(&|copy| copy.accounts.push(copy.accounts[0].clone()));
         assert_eq!(from().await, "this_machine");
         put(&|copy| copy.accounts[0].rating_cap = Some(19));

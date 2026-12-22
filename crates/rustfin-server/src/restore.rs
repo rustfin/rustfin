@@ -10,7 +10,7 @@
 //! | `swap.json` | puts the new data in place. From here on it only goes forward |
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, TryLockError},
     io::{self, BufRead},
     net::IpAddr,
@@ -38,7 +38,7 @@ use crate::{
     clock::{self, MINUTE},
     db,
     edit_settings::{self, replace},
-    record::{FARTHEST, Keeper, Line, Record, lock_file},
+    record::{self, Keeper, Line, Record, lock_file},
     sessions::ConfirmedAdmin,
     settings::Settings,
 };
@@ -94,6 +94,13 @@ pub async fn apply(
         .await?;
     let lines: HashMap<_, _> = record.accounts.iter().map(|l| (&l.account_id, l)).collect();
     let is_household = |line: &Line| line.role == "household";
+    // Numbers that are equal by chance, after two machines went their own ways: whoever the backup's own
+    // record knows, and ours doesn't, was removed here.
+    let in_backup: HashSet<String> = sqlx::query_scalar("SELECT account_id FROM access_record")
+        .fetch_all(&mut *db)
+        .await?
+        .into_iter()
+        .collect();
     for was in &accounts {
         let now = lines.get(&was.account_id);
         match now.filter(|now| is_household(now) == is_household(was)) {
@@ -107,7 +114,11 @@ pub async fn apply(
                 }
                 sqlx::query("UPDATE accounts SET was_removed = ? WHERE id = ?")
                     // The mark can also come with the backup, when that was made after a restore.
-                    .bind(was.was_removed || record.change > backup_change)
+                    .bind(
+                        was.was_removed
+                            || record.change > backup_change
+                            || (record.change == backup_change && in_backup.contains(id)),
+                    )
                     .bind(id)
                     .execute(&mut *db)
                     .await?;
@@ -301,25 +312,16 @@ impl Choice {
         keeper: &Keeper,
         live: Option<Record>,
         backup: &Manifest,
-        is_replaced: bool,
         new: &mut SqliteConnection,
     ) -> sqlx::Result<Self> {
-        // The replaced data was this machine's own until the last restore, so its record is too. Without
-        // it, going back after the backup of another server would switch everyone off.
-        let replaced = match is_replaced {
-            true => Some(Record::of(new).await?),
-            false => None,
-        };
-        let own = [replaced, live, keeper.own()].into_iter().flatten();
-        let own = own.filter(|record| record.server == backup.server);
-        let own: Vec<_> = own.collect();
-        let known = own.iter().map(|record| record.change);
-        let known = known.fold(backup.change, i64::max);
-        let copy = keeper.copy_of(&backup.server);
-        let copy = copy.filter(|copy| copy.change - known < FARTHEST);
-        let own = own
+        // The replaced data was this machine's own until the last restore, so its record is too. It is needed
+        // to go back after the backup of another server.
+        let own = [keeper.replaced(), live, keeper.own()]
             .into_iter()
-            .map(|record| (record, RecordFrom::ThisMachine));
+            .flatten();
+        let own = own.filter(|record| record.server == backup.server);
+        let own = own.map(|record| (record, RecordFrom::ThisMachine));
+        let copy = keeper.copy_of(&backup.server);
         // The last of equals wins, and that has to be this machine's own.
         let all = copy.map(|record| (record, RecordFrom::Copy)).into_iter();
         let newest = all.chain(own).max_by_key(|(record, _)| record.change);
@@ -357,7 +359,6 @@ impl Choice {
 #[derive(Deserialize, Serialize)]
 struct Ready {
     backup: Manifest,
-    is_replaced: bool,
     confirmed: Option<i64>,
     at: i64,
     by: Option<(String, String)>,
@@ -370,6 +371,8 @@ struct Swap {
     keep_old: bool,
     /// None: it can't be read.
     old: Option<Manifest>,
+    /// Its access record. That of a damaged database is the one on disk.
+    record: Option<Record>,
 }
 
 /// What a restore would do. Show it, and let an admin decide. Times are milliseconds since 1970.
@@ -408,7 +411,6 @@ struct Pending {
     change: i64,
     was_set_up: bool,
     backup: Manifest,
-    is_replaced: bool,
     _lock: File,
 }
 
@@ -502,10 +504,9 @@ impl Restores {
         new: &mut SqliteConnection,
         live: Option<Record>,
         backup: &Manifest,
-        is_replaced: bool,
         answer: Option<Option<i64>>,
     ) -> sqlx::Result<(Choice, bool)> {
-        let choice = Choice::make(&self.keeper, live, backup, is_replaced, new).await?;
+        let choice = Choice::make(&self.keeper, live, backup, new).await?;
         let case = choice.case(answer.unwrap_or(Some(choice.change)));
         apply(new, &choice.record, case, backup.change).await?;
         Ok((choice, accounts::has_working_admin(new).await?))
@@ -547,10 +548,7 @@ impl Restores {
             was_set_up = is_set_up(&mut live).await?;
         }
         let mut change = new.begin().await?;
-        let is_replaced = name == REPLACED;
-        let (choice, has_admin) = self
-            .try_out(&mut change, record, &backup, is_replaced, None)
-            .await?;
+        let (choice, has_admin) = self.try_out(&mut change, record, &backup, None).await?;
         let (gone, gone_names) = gone(&choice.record, live, &mut change).await?;
         change.rollback().await?;
         new.close().await;
@@ -573,7 +571,6 @@ impl Restores {
             change: choice.change,
             was_set_up,
             backup,
-            is_replaced,
             _lock: lock,
         })
     }
@@ -626,15 +623,13 @@ impl Restores {
         };
         let new = db::open_copy(&self.work().join(DATABASE)).await?;
         let mut change = new.begin().await?;
-        let (backup, is_replaced) = (&pending.backup, pending.is_replaced);
         let (_, has_admin) = self
-            .try_out(&mut change, record, backup, is_replaced, Some(confirmed))
+            .try_out(&mut change, record, &pending.backup, Some(confirmed))
             .await?;
         change.rollback().await?;
         new.close().await;
         let ready = Ready {
-            backup: backup.clone(),
-            is_replaced,
+            backup: pending.backup.clone(),
             confirmed,
             at: clock::now(),
             by,
@@ -787,6 +782,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     let mut swap = Swap {
         keep_old: false,
         old: None,
+        record: keeper.own(),
     };
     let mut live = None;
     if config.join(DATABASE).exists() {
@@ -794,6 +790,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
             Ok(db) => {
                 let mut old = db.begin().await?;
                 live = Some(Record::of(&mut old).await?);
+                swap.record.clone_from(&live);
                 swap.old = Some(Manifest::of(&mut old, ready.at).await?);
                 swap.keep_old = is_set_up(&mut old).await?;
                 old.rollback().await?;
@@ -806,7 +803,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     step("read the live data");
     let new = db::open_copy(&work.join(DATABASE)).await?;
     let mut change = new.begin().await?;
-    let choice = Choice::make(&keeper, live, &ready.backup, ready.is_replaced, &mut change).await?;
+    let choice = Choice::make(&keeper, live, &ready.backup, &mut change).await?;
     let case = choice.case(ready.confirmed);
     apply(&mut change, &choice.record, case, ready.backup.change).await?;
     // Once, also when this is done again after a crash.
@@ -846,6 +843,9 @@ fn swap_in(settings: &Settings, work: &Path) -> Result<()> {
             }
             if let Some(manifest) = &swap.old {
                 replace(&old.join(MANIFEST), &serde_json::to_string(manifest)?)?;
+            }
+            if let Some(record) = &swap.record {
+                replace(&old.join(record::FILE), &record.text())?;
             }
         }
         step("saved the old settings");
@@ -2188,6 +2188,31 @@ mod tests {
         let mut db = server.app.db.acquire().await.unwrap();
         let sam = line(&mut db, &sam).await;
         assert_eq!((sam.libraries, sam.household_id), (vec![shows], None));
+    }
+
+    /// The copy beside the backups can be missing. What this machine knew before the mistake still counts.
+    #[tokio::test]
+    async fn another_servers_backup_by_mistake_makes_nobody_forgotten() {
+        let mut server = TestServer::new().await;
+        let admin = server.admin().await;
+        let id = server.add(&admin, "robin", "regular").await;
+        let right = server.back_up().await;
+        let remove = format!("DELETE /v1/accounts/{id}");
+        assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 200);
+        let other = TestServer::new().await;
+        let wrong = other.back_up().await;
+        let (from, to) = (
+            other.backups().join(&wrong),
+            server.backups().join("wrong.zip"),
+        );
+        fs::copy(from, to).unwrap();
+        restore(&mut server, "wrong.zip").await;
+        server.recover("alex").await;
+        assert_eq!(
+            restore(&mut server, &right).await["record_from"],
+            "this_machine"
+        );
+        assert_eq!(robin(&server).await, (json!(true), false));
     }
 
     #[tokio::test]

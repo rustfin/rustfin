@@ -35,7 +35,7 @@ rustfin backup remove <name>
 
 An admin can do the same through `/v1/backups`. The server doesn't make backups by itself yet.
 
-**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries, people's own settings, activity, when jobs last ran, and the settings `http.allowed_websites`, `log.format` and `log.level`.
+**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries, people's own settings, activity, and the settings `http.allowed_websites`, `log.format` and `log.level`.
 
 **Never in a backup:** signed-in devices, and invites and reset links. Keys and certificates won't be either, once the server has them.
 
