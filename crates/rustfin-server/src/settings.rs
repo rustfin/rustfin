@@ -12,41 +12,69 @@ use anyhow::{Context, Result, bail, ensure};
 use axum::http::HeaderValue;
 use config::{Config, Environment, File, FileFormat, Value, ValueKind};
 use ipnet::IpNet;
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use url::Url;
+use utoipa::ToSchema;
 
-/// Every setting. The parser refuses an unknown one too, but can't say which file it is in.
-const KEYS: [&str; 13] = [
-    "ffmpeg_path",
-    "folders.backups",
-    "folders.cache",
-    "folders.config",
-    "folders.transcode",
-    "http.address",
-    "http.allowed_websites",
-    "http.home_networks",
-    "http.port",
-    "http.public_address",
-    "http.trusted_proxies",
-    "log.format",
-    "log.level",
+const NETWORKS: &str =
+    "This takes a list of addresses or ranges, such as 192.0.2.7 or 192.168.1.0/24.";
+
+/// Every setting, and what it takes, for people who change it through `/v1`. None: only on the
+/// server's machine, because a wrong value could run any program or leave no way back in.
+/// The parser refuses an unknown setting too, but can't say which file it is in.
+pub const KEYS: [(&str, Option<&str>); 13] = [
+    ("ffmpeg_path", None),
+    ("folders.backups", None),
+    ("folders.cache", None),
+    ("folders.config", None),
+    ("folders.transcode", None),
+    ("http.address", None),
+    (
+        "http.allowed_websites",
+        Some("This takes a list of exact addresses, such as https://app.example.com."),
+    ),
+    ("http.home_networks", Some(NETWORKS)),
+    ("http.port", None),
+    (
+        "http.public_address",
+        Some("This takes one exact address, such as https://tv.example.com."),
+    ),
+    ("http.trusted_proxies", Some(NETWORKS)),
+    ("log.format", Some("This takes text or json.")),
+    (
+        "log.level",
+        Some("This takes error, warn, info, debug or trace."),
+    ),
 ];
 
 type Env = HashMap<String, String>;
+/// Where each setting comes from.
+pub type Origins = HashMap<String, Origin>;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = SettingOrigin)]
+pub enum Origin {
+    Default,
+    File,
+    /// An environment variable. It wins over the file.
+    Variable,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(skip)]
+    pub source: Source,
     #[serde(default)]
     pub http: Http,
     pub folders: Folders,
     #[serde(default)]
     pub log: Log,
-    #[allow(dead_code, reason = "nothing converts video yet")]
-    pub ffmpeg_path: Option<PathBuf>,
+    ffmpeg_path: Option<PathBuf>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Http {
     /// `::` means every address, IPv4 too.
@@ -58,7 +86,7 @@ pub struct Http {
     pub trusted_proxies: Vec<IpNet>,
     #[serde(deserialize_with = "networks")]
     pub home_networks: Vec<IpNet>,
-    #[serde(deserialize_with = "websites")]
+    #[serde(deserialize_with = "websites", serialize_with = "website_texts")]
     pub allowed_websites: Vec<HeaderValue>,
 }
 
@@ -75,7 +103,7 @@ impl Default for Http {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Folders {
     pub config: PathBuf,
@@ -84,14 +112,14 @@ pub struct Folders {
     backups: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Log {
     pub format: LogFormat,
     pub level: LogLevel,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogFormat {
     #[default]
@@ -99,8 +127,9 @@ pub enum LogFormat {
     Json,
 }
 
-/// Rustfin's own level. Other crates stay at `warn`: below it, some write addresses and headers.
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+/// How bad a line in the log is, the worst first. As a setting it is for Rustfin's own lines: other
+/// crates stay at `warn`, because below it some write addresses and headers.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, PartialOrd, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Error,
@@ -132,27 +161,74 @@ impl Settings {
             env.entry("RUSTFIN_FFMPEG_PATH".into()).or_insert(path);
         }
 
-        let config_folder = xdg(&env, "XDG_CONFIG_HOME", ".config");
-        let cache_folder = xdg(&env, "XDG_CACHE_HOME", ".cache");
-        let default_file = env
-            .get("RUSTFIN_FOLDERS__CONFIG")
-            .map_or(config_folder.clone(), PathBuf::from)
-            .join("rustfin.toml");
+        // Kept while the server runs, so without what else is in there: it can be anyone's secret.
+        env.retain(|name, _| {
+            let name = name.to_ascii_lowercase();
+            ["home", "rustfin_", "xdg_"]
+                .iter()
+                .any(|start| name.starts_with(start))
+        });
+        let folder = env.get("RUSTFIN_FOLDERS__CONFIG");
+        let folder = folder.map_or_else(|| config_folder(&env), PathBuf::from);
+        let source = Source {
+            file: file.map_or(folder.join("rustfin.toml"), Path::to_owned),
+            is_named: file.is_some(),
+            env,
+        };
+        let settings = source.read(None)?.0;
+        Ok(Self { source, ..settings })
+    }
+}
 
+/// What the settings are read from, to read them again while the server runs.
+#[derive(Clone, Debug, Default)]
+pub struct Source {
+    pub file: PathBuf,
+    is_named: bool,
+    env: Env,
+}
+
+impl Source {
+    /// Reads the settings the way every start does. `text` takes the place of the file.
+    pub fn read(&self, text: Option<&str>) -> Result<(Settings, Origins)> {
+        let (settings, origins) = self.parse(text)?;
+        for (key, path) in settings.folders.all() {
+            ensure!(
+                path.is_absolute(),
+                "{key} must be a full path starting with /, but it is {path:?}"
+            );
+        }
+        Ok((settings, origins))
+    }
+
+    /// The settings of a server like the one `now` is for, with nothing set.
+    pub fn defaults(&self, now: &Settings) -> Result<Settings> {
+        let mut nothing_set = self.clone();
+        let is_setting = |name: &str| name.to_ascii_lowercase().starts_with("rustfin_");
+        nothing_set.env.retain(|name, _| !is_setting(name));
+        let mut defaults = nothing_set.parse(Some(""))?.0;
+        defaults.folders.backups = Some(now.folders.config.join("backups"));
+        Ok(defaults)
+    }
+
+    fn parse(&self, text: Option<&str>) -> Result<(Settings, Origins)> {
+        let cache_folder = xdg(&self.env, "XDG_CACHE_HOME", ".cache");
         let mut builder = Config::builder();
         for (key, path) in [
-            ("folders.config", config_folder),
+            ("folders.config", config_folder(&self.env)),
             ("folders.transcode", cache_folder.join("transcode")),
             ("folders.cache", cache_folder),
         ] {
             builder = builder.set_default(key, path.to_string_lossy().into_owned())?;
         }
-        // A file named on purpose must be there; the default one is optional.
-        if file.is_some() || default_file.is_absolute() {
+        if let Some(text) = text {
+            builder = builder.add_source(File::from_str(text, FileFormat::Toml));
+        } else if self.is_named || self.file.is_absolute() {
+            // A file named on purpose must be there; the default one is optional.
             builder = builder.add_source(
-                File::from(file.unwrap_or(&default_file))
+                File::from(&*self.file)
                     .format(FileFormat::Toml)
-                    .required(file.is_some()),
+                    .required(self.is_named),
             );
         }
         let config = builder
@@ -160,20 +236,15 @@ impl Settings {
                 Environment::with_prefix("RUSTFIN")
                     .prefix_separator("_")
                     .separator("__")
-                    .source(Some(env)),
+                    .source(Some(self.env.clone())),
             )
             .build()
             .context("can't read the settings")?;
-        refuse_unknown(&config.cache, "")?;
-        let settings: Self = config.try_deserialize().context("can't use the settings")?;
-
-        for (key, path) in settings.folders.all() {
-            ensure!(
-                path.is_absolute(),
-                "{key} must be a full path starting with /, but it is {path:?}"
-            );
-        }
-        Ok(settings)
+        let mut origins = Origins::new();
+        find_origins(&config.cache, "", &mut origins)?;
+        let mut settings: Settings = config.try_deserialize().context("can't use the settings")?;
+        settings.folders.backups = Some(settings.folders.backups());
+        Ok((settings, origins))
     }
 }
 
@@ -182,6 +253,10 @@ impl Folders {
         self.backups
             .clone()
             .unwrap_or_else(|| self.config.join("backups"))
+    }
+
+    pub fn logs(&self) -> PathBuf {
+        self.config.join("logs")
     }
 
     fn all(&self) -> [(&'static str, PathBuf); 4] {
@@ -195,7 +270,8 @@ impl Folders {
 
     /// Creates missing folders, for the server's user only, and checks that each can be written to.
     pub fn create(&self) -> Result<()> {
-        for (key, path) in self.all() {
+        let logs = ("folders.config", self.logs());
+        for (key, path) in self.all().into_iter().chain([logs]) {
             let create = || {
                 DirBuilder::new()
                     .recursive(true)
@@ -248,6 +324,14 @@ fn websites<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<HeaderValu
     })
 }
 
+fn website_texts<S: Serializer>(websites: &[HeaderValue], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(
+        websites
+            .iter()
+            .map(|website| website.to_str().unwrap_or_default()),
+    )
+}
+
 fn public_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     let address = String::deserialize(deserializer)?;
     if !address.starts_with("https://") {
@@ -280,7 +364,8 @@ fn exact_address(text: &str) -> Result<String, String> {
     }
 }
 
-fn refuse_unknown(value: &Value, key: &str) -> Result<()> {
+/// Finds where each setting comes from, and refuses one that doesn't exist.
+fn find_origins(value: &Value, key: &str, origins: &mut Origins) -> Result<()> {
     if let ValueKind::Table(table) = &value.kind {
         for (name, value) in table {
             let key = if key.is_empty() {
@@ -288,15 +373,26 @@ fn refuse_unknown(value: &Value, key: &str) -> Result<()> {
             } else {
                 format!("{key}.{name}")
             };
-            refuse_unknown(value, &key)?;
+            find_origins(value, &key, origins)?;
         }
-    } else if !KEYS.contains(&key) {
+    } else if KEYS.iter().any(|(name, _)| *name == key) {
+        let from = match value.origin() {
+            None => Origin::Default,
+            Some("the environment") => Origin::Variable,
+            Some(_) => Origin::File,
+        };
+        origins.insert(key.to_owned(), from);
+    } else {
         bail!(
             "unknown setting {key} in {}",
             value.origin().unwrap_or("the settings")
         );
     }
     Ok(())
+}
+
+fn config_folder(env: &Env) -> PathBuf {
+    xdg(env, "XDG_CONFIG_HOME", ".config")
 }
 
 /// Rustfin's own folder in an XDG base folder. The XDG rules say to ignore a relative path.

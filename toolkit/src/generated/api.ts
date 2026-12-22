@@ -8,24 +8,36 @@
 import type {
   Account,
   AccountChange,
+  AccountSettings,
+  ActivityPage,
+  AddedApiKey,
   ApiError,
+  ApiKey,
   Credentials,
   Device,
   FirstAdmin,
+  JobState,
   Library,
+  ListActivityParams,
+  ListLogsParams,
   LiveEvent,
+  LogPage,
   Me,
   NewAccount,
+  NewApiKey,
   NewLibrary,
   NewToken,
   PasswordAgain,
   PasswordChange,
   Server,
+  Setting,
+  SettingChange,
   SetupStatus
 } from './models';
 
 import {
-  execute
+  execute,
+  serializeQuery
 } from './runtime';
 import type {
   CallOptions,
@@ -119,6 +131,42 @@ export const getSwitchAccountOnUrl = (id: string,) => {
 
 
 
+export type listActivityResponse = ResponseOf<{ 200: ActivityPage; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListActivityUrl = (params?: ListActivityParams,) => {
+
+
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/activity?${stringifiedParams}` : `/v1/activity`
+}
+
+
+
+export type listApiKeysResponse = ResponseOf<{ 200: ApiKey[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListApiKeysUrl = () => {
+
+
+
+
+  return `/v1/api-keys`
+}
+
+
+
+export type removeApiKeyResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemoveApiKeyUrl = (id: string,) => {
+
+
+
+
+  return `/v1/api-keys/${encodeURIComponent(String(id))}`
+}
+
+
+
 export type listDevicesResponse = ResponseOf<{ 200: Device[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getListDevicesUrl = () => {
@@ -139,6 +187,30 @@ export const getSignOutDeviceUrl = (id: string,) => {
 
 
   return `/v1/devices/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type listJobsResponse = ResponseOf<{ 200: JobState[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListJobsUrl = () => {
+
+
+
+
+  return `/v1/jobs`
+}
+
+
+
+export type startJobResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getStartJobUrl = (name: string,) => {
+
+
+
+
+  return `/v1/jobs/${encodeURIComponent(String(name))}/start`
 }
 
 
@@ -191,6 +263,18 @@ export const getOpenLiveUrl = () => {
 
 
 
+export type listLogsResponse = ResponseOf<{ 200: LogPage; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListLogsUrl = (params?: ListLogsParams,) => {
+
+
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/logs?${stringifiedParams}` : `/v1/logs`
+}
+
+
+
 export type getMeResponse = ResponseOf<{ 200: Me; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetMeUrl = () => {
@@ -199,6 +283,42 @@ export const getGetMeUrl = () => {
 
 
   return `/v1/me`
+}
+
+
+
+export type listMyApiKeysResponse = ResponseOf<{ 200: ApiKey[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListMyApiKeysUrl = () => {
+
+
+
+
+  return `/v1/me/api-keys`
+}
+
+
+
+export type addApiKeyResponse = ResponseOf<{ 201: AddedApiKey; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAddApiKeyUrl = () => {
+
+
+
+
+  return `/v1/me/api-keys`
+}
+
+
+
+export type removeMyApiKeyResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemoveMyApiKeyUrl = (id: string,) => {
+
+
+
+
+  return `/v1/me/api-keys/${encodeURIComponent(String(id))}`
 }
 
 
@@ -251,6 +371,30 @@ export const getChangeMyPasswordUrl = () => {
 
 
 
+export type getMySettingsResponse = ResponseOf<{ 200: AccountSettings; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetMySettingsUrl = () => {
+
+
+
+
+  return `/v1/me/settings`
+}
+
+
+
+export type changeMySettingsResponse = ResponseOf<{ 200: AccountSettings; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getChangeMySettingsUrl = () => {
+
+
+
+
+  return `/v1/me/settings`
+}
+
+
+
 export type getDescriptionResponse = ResponseOf<{ 200: unknown; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetDescriptionUrl = () => {
@@ -263,6 +407,18 @@ export const getGetDescriptionUrl = () => {
 
 
 
+export type restartResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRestartUrl = () => {
+
+
+
+
+  return `/v1/restart`
+}
+
+
+
 export type getServerResponse = ResponseOf<{ 200: Server; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetServerUrl = () => {
@@ -271,6 +427,30 @@ export const getGetServerUrl = () => {
 
 
   return `/v1/server`
+}
+
+
+
+export type listSettingsResponse = ResponseOf<{ 200: Setting[]; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListSettingsUrl = () => {
+
+
+
+
+  return `/v1/settings`
+}
+
+
+
+export type changeSettingResponse = ResponseOf<{ 200: Setting; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getChangeSettingUrl = (name: string,) => {
+
+
+
+
+  return `/v1/settings/${encodeURIComponent(String(name))}`
 }
 
 
@@ -415,6 +595,37 @@ const switchAccountOn = (id: string, options?: CallOptions) =>
   });
 
 /**
+ * @summary Who did what, the newest first. For admins.
+ */
+const listActivity = (params?: ListActivityParams, options?: CallOptions) =>
+  execute<listActivityResponse>({
+    url: getListActivityUrl(params),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Everyone's API keys. For admins, after their own password.
+ */
+const listApiKeys = ( options?: CallOptions) =>
+  execute<listApiKeysResponse>({
+    url: getListApiKeysUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Remove anyone's API key. For admins, after their own password.
+ */
+const removeApiKey = (id: string, options?: CallOptions) =>
+  execute<removeApiKeyResponse>({
+    url: getRemoveApiKeyUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Everyone's devices. For admins.
  */
 const listDevices = ( options?: CallOptions) =>
@@ -431,6 +642,27 @@ const signOutDevice = (id: string, options?: CallOptions) =>
   execute<signOutDeviceResponse>({
     url: getSignOutDeviceUrl(id),
     method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary The scheduled jobs. For admins, and their API keys.
+ */
+const listJobs = ( options?: CallOptions) =>
+  execute<listJobsResponse>({
+    url: getListJobsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Start a job now. For admins, and their API keys.
+ */
+const startJob = (name: string, options?: CallOptions) =>
+  execute<startJobResponse>({
+    url: getStartJobUrl(name),
+    method: 'POST',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
   });
@@ -484,12 +716,57 @@ const openLive = ( options?: SseCallOptions) =>
   });
 
 /**
+ * @summary The server's log of the last days, the newest line first. For admins.
+ */
+const listLogs = (params?: ListLogsParams, options?: CallOptions) =>
+  execute<listLogsResponse>({
+    url: getListLogsUrl(params),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Who is signed in.
  */
 const getMe = ( options?: CallOptions) =>
   execute<getMeResponse>({
     url: getGetMeUrl(),
     method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Your API keys. After your own password.
+ */
+const listMyApiKeys = ( options?: CallOptions) =>
+  execute<listMyApiKeysResponse>({
+    url: getListMyApiKeysUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * It may do what you may do, at any moment, except accounts, rights, API keys, server settings and
+ * whatever asks for a password.
+ * @summary Make an API key. After your own password.
+ */
+const addApiKey = (newApiKey: NewApiKey, options?: CallOptions) =>
+  execute<addApiKeyResponse>({
+    url: getAddApiKeyUrl(),
+    method: 'POST',
+    body: newApiKey,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Remove one of your API keys. After your own password.
+ */
+const removeMyApiKey = (id: string, options?: CallOptions) =>
+  execute<removeMyApiKeyResponse>({
+    url: getRemoveMyApiKeyUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -541,6 +818,29 @@ const changeMyPassword = (passwordChange: PasswordChange, options?: CallOptions)
   });
 
 /**
+ * @summary Your own settings: values that apps keep for you.
+ */
+const getMySettings = ( options?: CallOptions) =>
+  execute<getMySettingsResponse>({
+    url: getGetMySettingsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * At most 100, each at most 4 KiB as JSON. A name has 1 to 64 of the characters `a-z 0-9 . _ -`.
+ * @summary Change your own settings. Those left out stay as they are, and `null` takes one away.
+ */
+const changeMySettings = (accountSettings: AccountSettings, options?: CallOptions) =>
+  execute<changeMySettingsResponse>({
+    url: getChangeMySettingsUrl(),
+    method: 'PATCH',
+    body: accountSettings,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary This description.
  */
 const getDescription = ( options?: CallOptions) =>
@@ -551,12 +851,48 @@ const getDescription = ( options?: CallOptions) =>
   });
 
 /**
+ * It stops the way it always does, so films stop too, and is back after a few seconds.
+ * @summary Restart the server, so that changed settings count. For admins, after their own password.
+ */
+const restart = ( options?: CallOptions) =>
+  execute<restartResponse>({
+    url: getRestartUrl(),
+    method: 'POST',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary What this server is.
  */
 const getServer = ( options?: CallOptions) =>
   execute<getServerResponse>({
     url: getGetServerUrl(),
     method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary The server's settings. For admins.
+ */
+const listSettings = ( options?: CallOptions) =>
+  execute<listSettingsResponse>({
+    url: getListSettingsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * `after_restart` in the answer says whether it counts now or from the next start.
+ * @summary Change a setting, in the settings file. For admins, after their own password.
+ */
+const changeSetting = (name: string,
+    settingChange: SettingChange, options?: CallOptions) =>
+  execute<changeSettingResponse>({
+    url: getChangeSettingUrl(name),
+    method: 'PATCH',
+    body: settingChange,
+    contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -616,5 +952,5 @@ const createToken = (credentials: Credentials, options?: CallOptions) =>
     contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, openLive, getOpenLiveUrl, getMe, getGetMeUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getDescription, getGetDescriptionUrl, getServer, getGetServerUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
 };

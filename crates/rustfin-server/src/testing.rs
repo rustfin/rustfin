@@ -1,6 +1,6 @@
 //! For tests: a server with a real database, a first admin (or none yet) and a clock that can be moved.
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::Path};
 
 use axum::{
     Router,
@@ -14,12 +14,25 @@ use tower::ServiceExt;
 use crate::{
     accounts::{self, Role},
     api::App,
-    settings::Http,
+    settings::{Http, Settings},
 };
 
 pub const ADMIN_PASSWORD: &str = "seven green lamps by the harbour";
 /// Good enough for everyone but an admin.
 pub const PASSWORD: &str = "soupy tractor";
+
+/// The settings of a server with every folder in `folder`.
+pub fn settings(folder: &Path, http: &Http) -> Settings {
+    let folder = folder.to_str().unwrap().to_owned();
+    let env = [
+        ("HOME", folder.clone()),
+        ("RUSTFIN_FOLDERS__CONFIG", folder),
+    ];
+    let env = env.map(|(name, value)| (name.to_owned(), value));
+    let mut settings = Settings::load(None, env.into()).unwrap();
+    settings.http = http.clone();
+    settings
+}
 
 pub struct TestServer {
     pub app: App,
@@ -47,8 +60,10 @@ impl TestServer {
 
     pub async fn not_set_up(settings: &Http) -> Self {
         let folder = tempfile::tempdir().unwrap();
+        let settings = self::settings(folder.path(), settings);
+        settings.folders.create().unwrap();
         let db = crate::db::open(folder.path()).await.unwrap();
-        let app = App::new(settings, folder.path(), db.clone());
+        let app = App::new(&settings, db.clone());
         Self {
             router: crate::http::router(db, app.clone(), Vec::new()),
             app,
@@ -137,5 +152,14 @@ impl TestServer {
         let answer = self.ask(admin, "POST /v1/libraries", new).await;
         assert_eq!(answer.status, 201, "{}", answer.body);
         answer.body["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Makes an API key for whoever `token` belongs to, and returns it with its ID.
+    pub async fn add_key(&self, token: &str) -> (String, String) {
+        let new = json!({"name": "a script"});
+        let answer = self.ask(token, "POST /v1/me/api-keys", new).await;
+        assert_eq!(answer.status, 201, "{}", answer.body);
+        let text = |name: &str| answer.body[name].as_str().unwrap().to_owned();
+        (text("token"), text("id"))
     }
 }

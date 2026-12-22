@@ -1,53 +1,122 @@
 //! Scheduled jobs: each runs again a fixed time after its last finished run, also across restarts.
+//! Admins see them and can start one now.
 
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::Duration,
+};
 
 use anyhow::Result;
+use axum::{Json, extract::State, http::StatusCode};
+use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
-use tokio::{sync::watch, task::JoinSet, time};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinSet,
+    time,
+};
+use utoipa::ToSchema;
+use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::{clock::now, logging::redact};
+use crate::{
+    api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id},
+    clock::now,
+    logging::redact,
+    sessions::{Admin, OrKey},
+};
 
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 // Sleeping in short steps notices a changed clock and a machine that was suspended.
 const LONGEST_SLEEP: Duration = Duration::from_secs(60 * 60);
 
+pub fn routes() -> OpenApiRouter<App> {
+    OpenApiRouter::new()
+        .routes(routes!(list))
+        .routes(routes!(start_now))
+}
+
+/// Every job there is. The loops of `Jobs` and the routes share it.
+#[derive(Clone, Default)]
+pub struct JobList(Arc<Mutex<Vec<Arc<Job>>>>);
+
+struct Job {
+    name: &'static str,
+    every: Duration,
+    /// Also true for the moment between being asked to start and starting.
+    is_running: AtomicBool,
+    start_now: Notify,
+}
+
+impl JobList {
+    fn all(&self) -> Vec<Arc<Job>> {
+        self.0.lock().expect("no panic while locked").clone()
+    }
+}
+
 pub struct Jobs {
     db: SqlitePool,
+    list: JobList,
     stop: watch::Sender<()>,
     loops: JoinSet<()>,
 }
 
 impl Jobs {
-    pub fn new(db: SqlitePool) -> Self {
+    pub fn new(db: SqlitePool, list: JobList) -> Self {
         Self {
             db,
+            list,
             stop: watch::Sender::new(()),
             loops: JoinSet::new(),
         }
     }
 
-    /// Runs `job` when it is due, from now on. One loop per job, so it never overlaps itself.
-    pub fn start<F, Fut>(&mut self, name: &'static str, every: Duration, job: F)
+    /// Runs `run` when it is due or an admin asks, from now on. One loop per job, so it never
+    /// overlaps itself.
+    pub fn start<F, Fut>(&mut self, name: &'static str, every: Duration, run: F)
     where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         let db = self.db.clone();
         let mut stop = self.stop.subscribe();
+        let job = Arc::new(Job {
+            name,
+            every,
+            is_running: AtomicBool::new(false),
+            start_now: Notify::new(),
+        });
+        let mut list = self.list.0.lock().expect("no panic while locked");
+        list.push(job.clone());
         self.loops.spawn(async move {
+            let run = || {
+                job.is_running.store(true, SeqCst);
+                run()
+            };
+            let mut is_asked = false;
             loop {
-                let wait = run_if_due(&db, name, every, now, &job)
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::error!(job = name, %error, "can't read or save when a job ran");
-                        FIRST_RETRY
-                    });
-                tokio::select! {
+                let done = if is_asked {
+                    run_now(&db, name, now, &run).await.map(|()| Duration::ZERO)
+                } else {
+                    run_if_due(&db, name, every, now, &run).await
+                };
+                // Not after only looking: an admin can have asked for a start in the meantime.
+                if done.as_ref().map_or(true, Duration::is_zero) {
+                    job.is_running.store(false, SeqCst);
+                }
+                let wait = done.unwrap_or_else(|error| {
+                    tracing::error!(job = name, %error, "can't read or save when a job ran");
+                    FIRST_RETRY
+                });
+                is_asked = tokio::select! {
                     biased;
                     _ = stop.changed() => return,
-                    () = time::sleep(wait.min(LONGEST_SLEEP)) => {}
-                }
+                    () = job.start_now.notified() => true,
+                    () = time::sleep(wait.min(LONGEST_SLEEP)) => false,
+                };
             }
         });
     }
@@ -65,14 +134,23 @@ impl Jobs {
     }
 }
 
-#[derive(FromRow)]
+#[derive(Default, FromRow)]
 struct LastRun {
     finished_at: Option<i64>,
     failed_at: Option<i64>,
     failures: u32,
+    error: Option<String>,
 }
 
 impl LastRun {
+    async fn read(db: &SqlitePool, name: &str) -> sqlx::Result<Self> {
+        let last = sqlx::query_as(
+            "SELECT finished_at, failed_at, failures, error FROM jobs WHERE name = ?",
+        );
+        let last = last.bind(name).fetch_optional(db).await?;
+        Ok(last.unwrap_or_default())
+    }
+
     /// How long until the job is due. Zero means now.
     fn wait(&self, every: Duration, now: i64) -> Duration {
         let (last, gap) = if self.failures > 0 {
@@ -89,7 +167,8 @@ impl LastRun {
     }
 }
 
-/// Runs the job if it is due and saves how it went. Returns how long to wait before asking again.
+/// Runs the job if it is due and saves how it went. Returns how long to wait before asking again:
+/// zero after a run.
 async fn run_if_due<F, Fut>(
     db: &SqlitePool,
     name: &str,
@@ -101,16 +180,24 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    let last: Option<LastRun> =
-        sqlx::query_as("SELECT finished_at, failed_at, failures FROM jobs WHERE name = ?")
-            .bind(name)
-            .fetch_optional(db)
-            .await?;
-    let wait = last.map_or(Duration::ZERO, |last| last.wait(every, now()));
-    if !wait.is_zero() {
-        return Ok(wait);
+    let wait = LastRun::read(db, name).await?.wait(every, now());
+    if wait.is_zero() {
+        run_now(db, name, now, job).await?;
     }
+    Ok(wait)
+}
 
+/// Runs the job and saves how it went.
+async fn run_now<F, Fut>(
+    db: &SqlitePool,
+    name: &str,
+    now: impl Fn() -> i64,
+    job: &F,
+) -> sqlx::Result<()>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
     // Its own task, so a panic counts as a failure and doesn't end the loop.
     let mut task = JoinSet::new();
     task.spawn(job());
@@ -143,7 +230,74 @@ where
             .await?;
         }
     }
-    Ok(Duration::ZERO)
+    Ok(())
+}
+
+/// A scheduled job.
+#[derive(Serialize, ToSchema)]
+struct JobState {
+    name: &'static str,
+    is_running: bool,
+    /// When its last run ended, in milliseconds since 1970. None: it never ran.
+    last_run_at: Option<i64>,
+    /// When it runs again by itself, in milliseconds since 1970.
+    next_run_at: i64,
+    /// What went wrong, if its last run failed.
+    last_error: Option<String>,
+}
+
+/// The scheduled jobs. For admins, and their API keys.
+#[utoipa::path(
+    get,
+    path = "/jobs",
+    operation_id = "listJobs",
+    responses((status = 200, description = "The jobs", body = Vec<JobState>), GuardErrors, CommonErrors)
+)]
+async fn list(_by: OrKey<Admin>, State(app): State<App>) -> Result<Json<Vec<JobState>>, Failure> {
+    let mut jobs = Vec::new();
+    for job in app.jobs.all() {
+        // First, so that a run that ends in between is in what is read next.
+        let is_running = job.is_running.load(SeqCst);
+        let last = LastRun::read(&app.db, job.name).await?;
+        let now = app.clock.now();
+        jobs.push(JobState {
+            name: job.name,
+            is_running,
+            last_run_at: last.finished_at.max(last.failed_at),
+            next_run_at: now + last.wait(job.every, now).as_millis() as i64,
+            last_error: last.error.filter(|_| last.failures > 0),
+        });
+    }
+    Ok(Json(jobs))
+}
+
+/// Start a job now. For admins, and their API keys.
+#[utoipa::path(
+    post,
+    path = "/jobs/{name}/start",
+    operation_id = "startJob",
+    params(("name" = String, Path)),
+    responses(
+        (status = 204, description = "It starts"),
+        (status = 404, description = "No such job", body = ApiError),
+        (status = 409, description = "It is running", body = ApiError),
+        GuardErrors,
+        CommonErrors,
+    )
+)]
+async fn start_now(
+    _by: OrKey<Admin>,
+    State(app): State<App>,
+    Id(name): Id,
+) -> Result<StatusCode, Failure> {
+    let job = app.jobs.all().into_iter().find(|job| job.name == name);
+    let job =
+        job.ok_or_else(|| Failure::from(ErrorCode::NotFound).message("There is no such job."))?;
+    if job.is_running.swap(true, SeqCst) {
+        return Err(Failure::from(ErrorCode::Conflict).message("This job is running already."));
+    }
+    job.start_now.notify_one();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -154,9 +308,11 @@ mod tests {
     };
 
     use anyhow::bail;
+    use serde_json::Value;
     use tokio::sync::Semaphore;
 
     use super::*;
+    use crate::testing::TestServer;
 
     const HOUR: Duration = Duration::from_secs(3600);
     const MINUTE: i64 = 60_000;
@@ -215,6 +371,7 @@ mod tests {
             finished_at: None,
             failed_at: Some(0),
             failures: u32::MAX,
+            error: None,
         };
         assert_eq!(last.wait(HOUR, 0), HOUR);
     }
@@ -236,7 +393,7 @@ mod tests {
         let (_dir, db) = database().await;
         let gate = Arc::new(Semaphore::new(0));
         let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-        let mut jobs = Jobs::new(db.clone());
+        let mut jobs = Jobs::new(db.clone(), JobList::default());
         let job_gate = gate.clone();
         // Due again at once, all the time.
         jobs.start("test", Duration::ZERO, move || {
@@ -263,9 +420,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admins_see_the_jobs_and_start_one_but_never_two_at_once() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let gate = Arc::new(Semaphore::new(1));
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let mut jobs = Jobs::new(server.app.db.clone(), server.app.jobs.clone());
+        let job_gate = gate.clone();
+        jobs.start("scan & sort", HOUR, move || {
+            started.send(()).unwrap();
+            let gate = job_gate.clone();
+            async move {
+                gate.acquire().await?.forget();
+                bail!("no luck")
+            }
+        });
+        let list = async || {
+            let answer = server.ask(&admin, "GET /v1/jobs", Value::Null).await;
+            answer.body[0].clone()
+        };
+        let start = async || {
+            let what = "POST /v1/jobs/scan%20%26%20sort/start";
+            server.ask(&admin, what, Value::Null).await.status
+        };
+        let ended = async || {
+            // Until its loop has saved how it went. A test that hangs here has failed.
+            loop {
+                let job = list().await;
+                if job["is_running"] == false && !job["last_run_at"].is_null() {
+                    return job;
+                }
+                time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        // Due at once, because it never ran.
+        starts.recv().await.unwrap();
+        let job = ended().await;
+        assert_eq!(
+            (&job["name"], &job["last_error"]),
+            (&"scan & sort".into(), &"no luck".into())
+        );
+        // The first retry comes a minute after a failure.
+        let wait = job["next_run_at"].as_i64().unwrap() - job["last_run_at"].as_i64().unwrap();
+        assert_eq!(wait, MINUTE);
+
+        assert_eq!(start().await, 204);
+        assert_eq!(list().await["is_running"], true);
+        assert_eq!(start().await, 409);
+        starts.recv().await.unwrap();
+        assert_eq!(start().await, 409);
+        gate.add_permits(1);
+        ended().await;
+        assert!(starts.is_empty(), "a refused start ran after all");
+        assert_eq!(start().await, 204);
+        starts.recv().await.unwrap();
+        let answer = server
+            .ask(&admin, "POST /v1/jobs/none/start", Value::Null)
+            .await;
+        assert_eq!(answer.status, 404);
+    }
+
+    #[tokio::test]
     async fn stopping_gives_up_on_a_stuck_job() {
         let (_dir, db) = database().await;
-        let mut jobs = Jobs::new(db);
+        let mut jobs = Jobs::new(db, JobList::default());
         jobs.start("test", HOUR, std::future::pending::<Result<()>>);
         jobs.stop(Duration::from_millis(1)).await;
     }

@@ -574,3 +574,46 @@ fn password_checks_give_their_memory_back() {
         "{before} MiB before, {after} MiB after"
     );
 }
+
+#[test]
+fn a_changed_setting_counts_after_a_restart_that_an_admin_asks_for() {
+    let dir = TempDir::new().unwrap();
+    let logs = dir.path().join("config/logs");
+    fs::create_dir_all(&logs).unwrap();
+    for day in 1..=9 {
+        fs::write(logs.join(format!("rustfin.2020-01-0{day}.log")), "").unwrap();
+    }
+    let mut server = Server::start(dir.path());
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    let answer = server.sign_in("alex", PASSWORD);
+    let token = token(&answer);
+    let ask = |server: &Server, what: &str, body: &str| {
+        let head = format!(
+            "{what} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+        );
+        server.send(&head, body)
+    };
+    let port = server.port;
+    let value = r#"{"value":"json"}"#;
+    let changed = ask(&server, "PATCH /v1/settings/log.format", value);
+    assert!(changed.contains(r#""after_restart":true"#), "{changed}");
+    let process = server.process.id();
+    assert!(ask(&server, "POST /v1/restart", "").contains(" 204 "));
+    server.wait_for_line("stopping");
+    let line = server.wait_for_line("is listening on");
+    assert!(
+        line.starts_with('{') && line.contains(&port.to_string()),
+        "{line}"
+    );
+    assert_eq!(server.process.id(), process);
+    let now = ask(&server, "GET /v1/settings", "");
+    assert!(
+        now.contains(r#""value":"json""#) && !now.contains(r#""after_restart":true"#),
+        "{now}"
+    );
+    // The log goes on in the same file, and only the newest seven are kept.
+    let log = ask(&server, "GET /v1/logs", "");
+    assert!(log.contains(r#""text":"stopping""#), "{log}");
+    assert_eq!(fs::read_dir(&logs).unwrap().count(), 7);
+    server.stop("-TERM");
+}

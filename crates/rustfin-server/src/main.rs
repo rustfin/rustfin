@@ -1,14 +1,18 @@
 //! The `rustfin` program: its commands, and the order the server starts and stops in.
 
+mod account_settings;
 mod accounts;
 mod activity;
 mod api;
+mod api_keys;
 mod clock;
 mod db;
+mod edit_settings;
 mod http;
 mod jobs;
 mod live;
 mod logging;
+mod logs;
 mod passwords;
 mod recover;
 mod sessions;
@@ -22,13 +26,15 @@ mod visitor;
 mod web;
 
 use std::{
+    env,
     io::{self, Write},
+    os::unix::process::CommandExt,
     path::PathBuf,
-    process::ExitCode,
+    process::{self, ExitCode},
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -70,10 +76,21 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Asked now: after an update the running program is no longer at this path, but the new one is.
+    let program = env::current_exe();
     let cli = Cli::parse();
     let settings = || Settings::load(cli.config.as_deref(), settings::environment());
     let result = match cli.command.unwrap_or(Command::Serve) {
-        Command::Serve => settings().and_then(serve),
+        Command::Serve => settings().and_then(|settings| {
+            if serve(settings)? {
+                // Takes this process's place, and only returns if it can't.
+                let error = process::Command::new(program?)
+                    .args(env::args_os().skip(1))
+                    .exec();
+                return Err(error).context("can't start again");
+            }
+            Ok(())
+        }),
         Command::Health => settings().and_then(|settings| http::check_health(&settings.http)),
         Command::SetupCode => settings().and_then(setup::show_code),
         Command::RecoverAdmin { name } => {
@@ -93,20 +110,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// Returns whether to start again.
 #[tokio::main]
-async fn serve(settings: Settings) -> Result<()> {
-    logging::init(&settings.log);
-    give_memory_back();
+async fn serve(settings: Settings) -> Result<bool> {
     // Listened for from the start: in a container nothing else would act on a stop during startup.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
 
     settings.folders.create()?;
+    logging::init(&settings.log, &settings.folders.logs())?;
+    give_memory_back();
     // Before the database, so a second copy started by mistake stops here and changes nothing.
     let listener = http::listen(&settings.http)?;
     let db = db::open(&settings.folders.config).await?;
 
-    let mut jobs = jobs::Jobs::new(db.clone());
+    let app = api::App::new(&settings, db.clone());
+    let mut jobs = jobs::Jobs::new(db.clone(), app.jobs.clone());
     let upkeep_db = db.clone();
     jobs.start("database upkeep", DAY, move || {
         db::upkeep(upkeep_db.clone())
@@ -119,15 +138,17 @@ async fn serve(settings: Settings) -> Result<()> {
         address,
         settings.folders.config.display()
     );
-    let app = api::App::new(&settings.http, &settings.folders.config, db.clone());
     setup::announce(&app, address.port(), &settings).await?;
     let live = app.live.clone();
+    let mut restart = app.restart.subscribe();
+    let wants_restart = restart.clone();
     let watch = tokio::spawn(live.clone().watch(db.clone()));
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
+            _ = restart.wait_for(|wanted| *wanted) => {}
         }
         tracing::info!("stopping");
         live.stop();
@@ -142,7 +163,7 @@ async fn serve(settings: Settings) -> Result<()> {
     {
         tracing::warn!("the database was still in use at exit");
     }
-    Ok(())
+    Ok(*wants_restart.borrow())
 }
 
 /// Left alone, glibc keeps the 19 MiB of every password check, once per thread. Above this size it
