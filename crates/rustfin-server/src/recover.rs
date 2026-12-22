@@ -21,6 +21,8 @@ pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
     // Before the question, so nobody types a password for nothing.
     let db = db::open_existing(&settings.folders.config).await?;
     let name = accounts::clean_name(&name).map_err(said)?;
+    let found = accounts::find_to_recover(&mut *db.acquire().await?, &name).await;
+    found.map_err(said)?;
     let password = read_password(&name)?;
     let password = Passwords::new().make(&password, &name, Role::Admin).await;
     let password = password.map_err(said)?;
@@ -38,7 +40,11 @@ pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
 
 fn said(failure: Failure) -> anyhow::Error {
     let message = failure.message;
-    anyhow!(message.unwrap_or("the database can't be changed right now"))
+    let message = message.unwrap_or("the database can't be changed right now");
+    if failure.names.is_empty() {
+        return anyhow!(message);
+    }
+    anyhow!("{message} There is: {}", failure.names.join(", "))
 }
 
 /// Never an argument: the shell's history and the list of processes show those.

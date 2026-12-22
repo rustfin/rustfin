@@ -399,7 +399,7 @@ async fn set_up(
         .passwords
         .make(&sent.password, &name, Role::Admin)
         .await?;
-    let id = accounts::insert(&mut change, &name, Role::Admin, None).await?;
+    let id = accounts::insert(&mut change, &name, Some(Role::Admin), None).await?;
     accounts::set_password(&mut change, &id, &password, None).await?;
     let entry = Entry {
         at: app.clock.now(),

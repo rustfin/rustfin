@@ -33,6 +33,10 @@ setTimeout(stop, 60_000);
 - Decide by `data.error`. `data.message` is for people, in English.
 - Live updates connect again by themselves, with growing waits, until you call the function `subscribe` returned. `onReload` means some may have been missed: load again what is on the screen. `onLost`, if you give it, means the server can't be reached right now.
 - `onSignedOut` means the server no longer knows this sign-in: someone signed the device out, the password changed or the account was switched off. The updates have stopped then. Sign in, and call `subscribe` again.
+- **A household's sign-in** answers with `account: null`: nobody is watching yet. Create the client with its token, call `getMe`, show `listProfiles`, and let someone open one with `openProfile`. `asks` says what each profile wants first. `leaveProfile` goes back.
+- `openProfile` and `leaveProfile` give the device a new `token`. The client goes on with it by itself, but save it: the old one stopped working. After a cookie sign-in it is `null`, and the browser has the new cookie.
+- The client sends the number of the last person the server named, so an old screen never acts for someone else. When the server refuses that, or a profile closed by itself, it calls `onProfileChanged` from `createClient`: call `getMe` and show who is there now. A saved token needs `getMe` first, too.
+- A grown-up's profile closes after 4 hours without use. Pass `background` to every call the app makes by itself, such as `client.listLibraries(background)`, or it never does.
 - Save the token as you would a password. `createToken` returns it only once, and `signIn` is for Rustfin's own web app, which gets a cookie instead.
-- A `password_needed` error means: let the admin type their password, send it with `confirmPassword`, and try again.
+- A `password_needed` error means: let the person type their own password, send it with `confirmPassword`, and try again.
 - A website on another address than the server must be in the server's `http.allowed_websites` setting.

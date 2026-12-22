@@ -14,4 +14,6 @@ export interface ApiError {
   error: ErrorCode;
   /** What a person can do about it, in English. */
   message?: string;
+  /** Whom the message is about, when that isn't clear from what was asked. */
+  names?: string[];
 }

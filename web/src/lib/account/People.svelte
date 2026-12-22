@@ -28,7 +28,8 @@
   const isSwitchedOff = (person: Account) => person.off.includes("switched_off");
 
   function about({ role, off, has_password }: Account) {
-    const roleName = role === "admin" ? m.people_admin() : m.people_regular();
+    const roleName =
+      role === "admin" ? m.people_admin() : role ? m.people_regular() : m.people_household();
     if (off.length > 0) {
       return m.people_off({
         role: roleName,

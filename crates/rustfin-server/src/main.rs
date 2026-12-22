@@ -8,6 +8,7 @@ mod api_keys;
 mod clock;
 mod db;
 mod edit_settings;
+mod households;
 mod http;
 mod jobs;
 mod links;

@@ -35,6 +35,7 @@
 
   "account_title": "Your account",
   "account_who_admin": "You are signed in as {name}, an admin.",
+  "account_who_household": "You are signed in with the household {name}. This page doesn't show its profiles yet.",
   "account_who_regular": "You are signed in as {name}, a regular user.",
 
   "password_change": "Change password",
@@ -56,6 +57,7 @@
   "people_title": "People",
   "people_you": "{name} (you)",
   "people_admin": "Admin",
+  "people_household": "Household",
   "people_regular": "Regular user",
   "people_on": "{role}, switched on",
   "people_off": "{role}, off: {reasons}",

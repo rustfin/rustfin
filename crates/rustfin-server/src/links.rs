@@ -348,7 +348,7 @@ async fn add_invite(
     Ok((StatusCode::CREATED, Json(added)))
 }
 
-/// Make a link that lets someone set a new password. It works for 24 hours, and ends any older one
+/// Make a link that lets someone set a new password, for themselves or for a household. It works for 24 hours, and ends any older one
 /// for the same account. For admins, after their own password.
 ///
 /// It changes nothing about the account until it is used.
@@ -493,7 +493,7 @@ async fn save_join(
 ) -> Result<String, Failure> {
     let mut change = db::change(&app.db).await?;
     let link = find_open(app, visitor, &mut change, secret, LinkKind::Invite).await?;
-    let id = accounts::insert(&mut change, name, Role::Regular, link.rating_cap).await;
+    let id = accounts::insert(&mut change, name, Some(Role::Regular), link.rating_cap).await;
     let id = id.map_err(accounts::name_taken)?;
     accounts::set_libraries(&mut change, &id, &link.libraries).await?;
     accounts::set_password(&mut change, &id, password, None).await?;
@@ -527,8 +527,9 @@ struct PasswordWasReset {
     off: Vec<Reason>,
 }
 
-/// Set a new password with a reset link, which uses it up. It signs out all the account's devices,
-/// and signs nobody in.
+/// Set a new password with a reset link, which uses it up. It signs out all the account's devices, for a
+/// household whoever is watching, and signs nobody in. Households' devices that show the person go back
+/// to the picker.
 #[utoipa::path(
     post,
     path = "/reset-password",
@@ -580,7 +581,7 @@ async fn check_reset(
     drop(db);
     let password = app
         .passwords
-        .make(&sent.password, &account.name, account.role);
+        .make(&sent.password, &account.name, account.password_rule());
     password.await
 }
 

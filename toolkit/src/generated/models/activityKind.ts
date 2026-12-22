@@ -37,4 +37,6 @@ export const ActivityKind = {
   reset_link_added: 'reset_link_added',
   reset_link_cancelled: 'reset_link_cancelled',
   reset_link_used: 'reset_link_used',
+  pin_set: 'pin_set',
+  pin_removed: 'pin_removed',
 } as const;

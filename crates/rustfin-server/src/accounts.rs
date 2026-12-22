@@ -1,4 +1,5 @@
-//! Accounts and libraries: who there is, what each may do, and every change to that.
+//! Accounts, of people and of households, and libraries: who there is, what each may do, and every
+//! change to that.
 
 use std::ops::{Deref, DerefMut};
 
@@ -14,7 +15,7 @@ use crate::{
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
     db,
     logging::Secret,
-    passwords::{NewPassword, good_enough},
+    passwords::{ADMIN_PIN_DIGITS, NewPassword, good_enough},
     sessions::{self, Admin, ConfirmedAdmin, OrKey, SignedIn},
 };
 
@@ -57,7 +58,10 @@ pub enum Reason {
 pub struct Account {
     pub id: String,
     pub name: String,
-    pub role: Role,
+    /// None: it is a household, which only signs in and never watches.
+    pub role: Option<Role>,
+    /// The household this person belongs to.
+    pub household_id: Option<String>,
     /// Nothing rated for people older than this. Never set for an admin.
     #[schema(minimum = 0, maximum = 18)]
     pub rating_cap: Option<u8>,
@@ -69,13 +73,40 @@ pub struct Account {
     pub off: Vec<Reason>,
     /// Without one, nobody can sign in to it.
     pub has_password: bool,
+    /// A PIN opens this profile on a household's device, and nothing else.
+    pub has_pin: bool,
+}
+
+impl Account {
+    pub fn is_admin(&self) -> bool {
+        self.role == Some(Role::Admin)
+    }
+
+    /// Whose rule its password has to meet.
+    pub fn password_rule(&self) -> Role {
+        self.role.unwrap_or(Role::Regular)
+    }
+}
+
+/// An account that signs devices in for the people who belong to it.
+#[derive(Clone, FromRow, Serialize, ToSchema)]
+pub struct Household {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<Account> for Household {
+    fn from(Account { id, name, .. }: Account) -> Self {
+        Self { id, name }
+    }
 }
 
 /// Reads accounts. Takes what comes after `FROM accounts a`.
 macro_rules! select_accounts {
     ($rest:literal) => {
         concat!(
-            "SELECT a.id, a.name, a.role, a.rating_cap, a.password_hash IS NOT NULL AS has_password,
+            "SELECT a.id, a.name, iif(a.is_household, NULL, a.role) AS role, a.household_id, a.rating_cap,
+                 a.password_hash IS NOT NULL AS has_password, a.pin_hash IS NOT NULL AS has_pin,
                  (SELECT json_group_array(reason ORDER BY reason) FROM account_off
                   WHERE account_id = a.id) AS off,
                  (SELECT json_group_array(l.id ORDER BY l.id) FROM libraries l
@@ -100,6 +131,8 @@ pub struct Change<'a> {
     db: Transaction<'static, Sqlite>,
     by: &'a SignedIn,
     at: i64,
+    /// `unguarded` before the change.
+    unguarded: Vec<(String, String)>,
 }
 
 impl Deref for Change<'_> {
@@ -123,25 +156,39 @@ impl<'a> Change<'a> {
         let mut db = db::change(&app.db).await?;
         let at = app.clock.now();
         let now = by.again(&mut db, at).await?;
-        if by.account.role == Role::Admin && now.account.role != Role::Admin {
+        if by.account.is_admin() && !now.account.is_admin() {
             return Err(sessions::admins_only());
         }
-        Ok(Self { db, by, at })
+        let unguarded = unguarded(&mut db).await?;
+        Ok(Self {
+            db,
+            by,
+            at,
+            unguarded,
+        })
     }
 
     pub async fn save(mut self, what: What, about: Named<'_>) -> Result<(), Failure> {
         // Only for admins: nobody else can take one away, and after a restore there may be none.
-        if self.by.account.role == Role::Admin && !has_working_admin(&mut self.db).await? {
+        if self.by.account.is_admin() && !has_working_admin(&mut self.db).await? {
             return Err(Failure::from(ErrorCode::Conflict).message(
                 "This is the last admin who can sign in. Make someone else an admin first.",
             ));
+        }
+        // Only what this change did: a restored database can hold some, and then the way out must work.
+        let mut names = unguarded(&mut self.db).await?;
+        names.retain(|(id, _)| self.unguarded.iter().all(|(before, _)| before != id));
+        if !names.is_empty() {
+            return Err(Failure::from(ErrorCode::Conflict)
+                .message("In a household with a kids' profile, everyone without a rating cap needs a password. Someone there has none.")
+                .names(names.into_iter().map(|(_, name)| name).collect()));
         }
         let entry = Entry {
             at: self.at,
             what,
             about,
             by: Some((&self.by.account.id, &self.by.account.name)),
-            address: Some(self.by.address),
+            address: Some(self.by.session.address),
         };
         entry.add(&mut self.db).await?;
         Ok(self.db.commit().await?)
@@ -161,8 +208,23 @@ async fn has_working_admin(db: &mut SqliteConnection) -> sqlx::Result<bool> {
     .await
 }
 
-/// The one way to a new password. It signs out every other device, and its stamp ends the wait after
-/// wrong tries. Looks at the role again: it can have changed since the password was judged.
+/// The people a child could be: they have no rating cap and no password, in a household with a kids'
+/// profile. Also those who are switched off, because switching on must not be refused. IDs and names.
+async fn unguarded(db: &mut SqliteConnection) -> sqlx::Result<Vec<(String, String)>> {
+    sqlx::query_as(
+        "SELECT id, name FROM accounts
+         WHERE rating_cap IS NULL AND password_hash IS NULL AND household_id IN
+             (SELECT household_id FROM accounts WHERE rating_cap IS NOT NULL)
+         ORDER BY name_key",
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// The one way to a new password. It signs out every other device, for a household whoever is watching,
+/// and sends households' other devices from this person's profile back to the picker. Its stamp ends the
+/// wait after wrong tries, and it clears the count of wrong PINs. Looks at the role again: it can have
+/// changed since the password was judged.
 pub async fn set_password(
     db: &mut SqliteConnection,
     id: &str,
@@ -176,7 +238,8 @@ pub async fn set_password(
         ));
     }
     sqlx::query(
-        "UPDATE accounts SET password_hash = ?, password_stamp = ?, password_meets = ? WHERE id = ?",
+        "UPDATE accounts SET password_hash = ?, password_stamp = ?, password_meets = ?, pin_wrong = 0
+         WHERE id = ?",
     )
     .bind(&new.hash)
     .bind(&new.stamp)
@@ -188,32 +251,63 @@ pub async fn set_password(
         .bind(id)
         .execute(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE account_id = ? AND id IS NOT ?")
-        .bind(id)
-        .bind(keep_session)
-        .execute(db)
-        .await?;
+    for query in [
+        "DELETE FROM sessions WHERE account_id = ? AND id IS NOT ?",
+        "UPDATE sessions SET watching_id = NULL WHERE watching_id = ? AND id IS NOT ?",
+    ] {
+        sqlx::query(query)
+            .bind(id)
+            .bind(keep_session)
+            .execute(&mut *db)
+            .await?;
+    }
     Ok(())
 }
 
+/// `role`: none makes a household.
 pub async fn insert(
     db: &mut SqliteConnection,
     name: &str,
-    role: Role,
+    role: Option<Role>,
     rating_cap: Option<u8>,
 ) -> sqlx::Result<String> {
     let id = db::random_id();
     sqlx::query(
-        "INSERT INTO accounts (id, name, name_key, role, rating_cap) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO accounts (id, name, name_key, role, is_household, rating_cap)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(name)
     .bind(name_key(name))
-    .bind(role)
+    .bind(role.unwrap_or(Role::Regular))
+    .bind(role.is_none())
     .bind(rating_cap)
     .execute(db)
     .await?;
     Ok(id)
+}
+
+/// Finds whom `rustfin recover-admin` is about: the ID and the name as it is spelled. A household is
+/// refused, because it can't be an admin.
+pub async fn find_to_recover(
+    db: &mut SqliteConnection,
+    name: &str,
+) -> Result<Option<(String, String)>, Failure> {
+    let found: Option<(String, String, bool)> =
+        sqlx::query_as("SELECT id, name, is_household FROM accounts WHERE name_key = ?")
+            .bind(name_key(name))
+            .fetch_optional(&mut *db)
+            .await?;
+    let Some((id, name, is_household)) = found else {
+        return Ok(None);
+    };
+    if is_household {
+        let admins = "SELECT name FROM accounts WHERE role = 'admin' ORDER BY name_key";
+        return Err(Failure::from(ErrorCode::Conflict)
+            .message("This is a household's name, and a household can't be an admin. Use an admin's name.")
+            .names(sqlx::query_scalar(admins).fetch_all(db).await?));
+    }
+    Ok(Some((id, name)))
 }
 
 /// Makes `name` an admin who can sign in, whatever is in the way. Returns the name as it is spelled,
@@ -226,20 +320,20 @@ pub async fn recover_admin(
 ) -> Result<(String, bool), Failure> {
     let name = clean_name(name)?;
     let mut change = db::change(db).await?;
-    let found: Option<(String, String)> =
-        sqlx::query_as("SELECT id, name FROM accounts WHERE name_key = ?")
-            .bind(name_key(&name))
-            .fetch_optional(&mut *change)
-            .await?;
+    let found = find_to_recover(&mut change, &name).await?;
     let is_new = found.is_none();
     let (id, name) = match found {
         Some(found) => found,
-        None => (insert(&mut change, &name, Role::Admin, None).await?, name),
+        None => {
+            let id = insert(&mut change, &name, Some(Role::Admin), None).await?;
+            (id, name)
+        }
     };
     sqlx::query("UPDATE accounts SET role = 'admin', rating_cap = NULL WHERE id = ?")
         .bind(&id)
         .execute(&mut *change)
         .await?;
+    clear_pin(&mut change, &id).await?;
     set_libraries(&mut change, &id, &[]).await?;
     set_password(&mut change, &id, password, None).await?;
     sqlx::query("DELETE FROM account_off WHERE account_id = ?")
@@ -262,7 +356,38 @@ fn no_account() -> Failure {
     Failure::from(ErrorCode::NotFound).message("There is no such account.")
 }
 
-fn wrong_input(message: &'static str) -> Failure {
+pub async fn clear_pin(db: &mut SqliteConnection, id: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE accounts SET pin_hash = NULL, pin_stamp = NULL, pin_digits = NULL, pin_wrong = 0
+         WHERE id = ?",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Puts a person in a household, or in none.
+async fn set_household(
+    db: &mut SqliteConnection,
+    person: &str,
+    household: Option<&str>,
+) -> Result<(), Failure> {
+    let set = sqlx::query(
+        "UPDATE accounts SET household_id = ?1 WHERE id = ?2
+             AND (?1 IS NULL OR ?1 IN (SELECT id FROM accounts WHERE is_household))",
+    )
+    .bind(household)
+    .bind(person)
+    .execute(db)
+    .await?;
+    if set.rows_affected() == 0 {
+        return Err(wrong_input("There is no such household."));
+    }
+    Ok(())
+}
+
+pub fn wrong_input(message: &'static str) -> Failure {
     Failure::from(ErrorCode::UnprocessableEntity).message(message)
 }
 
@@ -341,7 +466,7 @@ pub async fn set_libraries(
     Ok(())
 }
 
-/// Everyone who has an account. For admins.
+/// Everyone who has an account, households included. For admins.
 #[utoipa::path(
     get,
     path = "/accounts",
@@ -369,9 +494,14 @@ struct NewAccount {
     /// The IDs of the libraries it reaches. Not for an admin, who reaches all.
     #[serde(default)]
     libraries: Vec<String>,
+    /// The household they belong to: an ID.
+    household_id: Option<String>,
 }
 
-/// Add an account. For admins, after their own password.
+/// Add a person. `addHousehold` adds a household. For admins, after their own password.
+///
+/// In a household with a kids' profile, which is anyone with a rating cap, everyone without a cap needs
+/// a password. A change that would leave someone there without one is refused, and `names` says who.
 #[utoipa::path(
     post,
     path = "/accounts",
@@ -379,7 +509,7 @@ struct NewAccount {
     request_body = NewAccount,
     responses(
         (status = 201, description = "The new account", body = Account),
-        (status = 409, description = "Someone has this name", body = ApiError),
+        (status = 409, description = "Someone has this name, or someone in the household needs a password first", body = ApiError),
         GuardErrors,
         InputErrors,
         CommonErrors,
@@ -398,9 +528,10 @@ async fn add(
         None => None,
     };
     let mut change = Change::start(&app, &by).await?;
-    let id = insert(&mut change, &name, new.role, new.rating_cap).await;
+    let id = insert(&mut change, &name, Some(new.role), new.rating_cap).await;
     let id = id.map_err(name_taken)?;
     set_libraries(&mut change, &id, &new.libraries).await?;
+    set_household(&mut change, &id, new.household_id.as_deref()).await?;
     if let Some(password) = password {
         set_password(&mut change, &id, &password, None).await?;
     }
@@ -409,7 +540,7 @@ async fn add(
     Ok((StatusCode::CREATED, Json(account)))
 }
 
-/// What to change. Everything left out stays as it is.
+/// What to change. Everything left out stays as it is. A household only has a name.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct AccountChange {
@@ -423,14 +554,26 @@ struct AccountChange {
     #[schema(value_type = Option<u8>, minimum = 0, maximum = 18)]
     rating_cap: Option<Option<u8>>,
     libraries: Option<Vec<String>>,
+    /// The household they belong to: an ID. `null` takes them out of it.
+    #[serde(default, deserialize_with = "even_null")]
+    #[schema(value_type = Option<String>)]
+    household_id: Option<Option<String>>,
 }
 
 /// Tells `null` apart from a field that was left out.
-fn even_null<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Option<u8>>, D::Error> {
+fn even_null<'de, T, D>(field: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
     Deserialize::deserialize(field).map(Some)
 }
 
-/// Change someone's name or rights. For admins, after their own password.
+/// Change someone's name, rights or household. For admins, after their own password.
+///
+/// Whoever gains rights, by a higher cap, no cap or becoming an admin, or gets another household, is
+/// sent back to the picker on every household's device they are watching on. Becoming an admin also takes
+/// away a PIN of fewer than 6 digits. Who needs a password in a household says `addAccount`.
 #[utoipa::path(
     patch,
     path = "/accounts/{id}",
@@ -440,7 +583,7 @@ fn even_null<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Option<u8>>, 
     responses(
         (status = 200, description = "The account as it is now", body = Account),
         (status = 404, description = "No such account", body = ApiError),
-        (status = 409, description = "The name is taken, the password is too weak for an admin, or this is the last working admin", body = ApiError),
+        (status = 409, description = "The name is taken, the password is too weak for an admin, this is the last working admin, or someone in the household needs a password first", body = ApiError),
         GuardErrors,
         InputErrors,
         CommonErrors,
@@ -458,10 +601,20 @@ async fn change(
         Some(name) => clean_name(name)?,
         None => old.name,
     };
-    let role = new.role.unwrap_or(old.role);
+    let gets_rights = new.role.is_some()
+        || new.rating_cap.is_some()
+        || new.libraries.is_some()
+        || new.household_id.is_some();
+    if old.role.is_none() && gets_rights {
+        return Err(wrong_input(
+            "A household has no rights and belongs to no other household. Only its name can change.",
+        ));
+    }
+    // For a household that is what the table says too.
+    let role = new.role.or(old.role).unwrap_or(Role::Regular);
     let rating_cap = new.rating_cap.unwrap_or(old.rating_cap);
     check_rights(role, rating_cap, new.libraries.as_deref().unwrap_or(&[]))?;
-    if role == Role::Admin && old.role != Role::Admin {
+    if role == Role::Admin && old.role != Some(Role::Admin) {
         let meets: Option<Role> =
             sqlx::query_scalar("SELECT password_meets FROM accounts WHERE id = ?")
                 .bind(&id)
@@ -473,6 +626,14 @@ async fn change(
             ));
         }
         set_libraries(&mut change, &id, &[]).await?;
+        let digits: Option<i64> =
+            sqlx::query_scalar("SELECT pin_digits FROM accounts WHERE id = ?")
+                .bind(&id)
+                .fetch_one(&mut **change)
+                .await?;
+        if digits.is_some_and(|digits| digits < ADMIN_PIN_DIGITS as i64) {
+            clear_pin(&mut change, &id).await?;
+        }
     }
     sqlx::query(
         "UPDATE accounts SET name = ?, name_key = ?, role = ?, rating_cap = ? WHERE id = ?",
@@ -488,19 +649,45 @@ async fn change(
     if let Some(libraries) = &new.libraries {
         set_libraries(&mut change, &id, libraries).await?;
     }
+    if let Some(household) = &new.household_id {
+        set_household(&mut change, &id, household.as_deref()).await?;
+    }
     let account = change.account(&id).await?;
     change.save(What::AccountChanged, (&id, &name)).await?;
     Ok(Json(account))
 }
 
+/// Who can still open the profile of someone who was switched off or removed.
+#[derive(Serialize, ToSchema)]
+struct StillIn {
+    /// That person's household, when it works. They may know its password, and then they can still sign
+    /// in with it and open the profiles that don't ask. A new password for the household ends that.
+    still_let_in_by: Option<Household>,
+}
+
+/// Reads it after the change: for a household itself, and for a person without one, it is none.
+async fn still_in(change: &mut Change<'_>, account: &Account) -> Result<StillIn, Failure> {
+    let household = match &account.household_id {
+        Some(id) => find(change, id).await?,
+        None => None,
+    };
+    let works = |household: &Account| household.off.is_empty() && household.has_password;
+    Ok(StillIn {
+        still_let_in_by: household.filter(works).map(Into::into),
+    })
+}
+
 /// Remove an account for good. For admins, after their own password.
+///
+/// Removing a person sends the household's devices they are watching on back to the picker. Removing a
+/// household signs out every device it signed in, and its people stay, without a household.
 #[utoipa::path(
     delete,
     path = "/accounts/{id}",
     operation_id = "removeAccount",
     params(("id" = String, Path)),
     responses(
-        (status = 204, description = "Removed"),
+        (status = 200, description = "Removed", body = StillIn),
         (status = 404, description = "No such account", body = ApiError),
         (status = 409, description = "This is the last working admin", body = ApiError),
         GuardErrors,
@@ -511,17 +698,27 @@ async fn remove(
     by: ConfirmedAdmin,
     State(app): State<App>,
     Id(id): Id,
-) -> Result<StatusCode, Failure> {
+) -> Result<Json<StillIn>, Failure> {
     let mut change = Change::start(&app, &by).await?;
     let account = change.account(&id).await?;
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(&id)
         .execute(&mut **change)
         .await?;
+    let still_in = still_in(&mut change, &account).await?;
     change
         .save(What::AccountRemoved, (&id, &account.name))
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(still_in))
+}
+
+/// An account that is off now.
+#[derive(Serialize, ToSchema)]
+struct AccountOff {
+    #[serde(flatten)]
+    account: Account,
+    #[serde(flatten)]
+    still_in: StillIn,
 }
 
 /// Adds or clears one reason, and returns the account as it is then.
@@ -532,7 +729,7 @@ async fn set_reason(
     reason: Reason,
     is_set: bool,
     what: What,
-) -> Result<Json<Account>, Failure> {
+) -> Result<Json<AccountOff>, Failure> {
     let mut change = Change::start(app, by).await?;
     let name = change.account(id).await?.name;
     let query = if is_set {
@@ -546,18 +743,22 @@ async fn set_reason(
         .execute(&mut **change)
         .await?;
     let account = change.account(id).await?;
+    let still_in = still_in(&mut change, &account).await?;
     change.save(what, (id, &name)).await?;
-    Ok(Json(account))
+    Ok(Json(AccountOff { account, still_in }))
 }
 
 /// Switch an account off, which also signs it out everywhere. For admins, after their own password.
+///
+/// A household's devices that show the person go back to the picker, and stay signed in. Switching off a
+/// household signs out every device it signed in, whoever is watching.
 #[utoipa::path(
     post,
     path = "/accounts/{id}/switch-off",
     operation_id = "switchAccountOff",
     params(("id" = String, Path)),
     responses(
-        (status = 200, description = "The account as it is now", body = Account),
+        (status = 200, description = "The account as it is now", body = AccountOff),
         (status = 404, description = "No such account", body = ApiError),
         (status = 409, description = "This is the last working admin", body = ApiError),
         GuardErrors,
@@ -568,7 +769,7 @@ async fn switch_off(
     by: ConfirmedAdmin,
     State(app): State<App>,
     Id(id): Id,
-) -> Result<Json<Account>, Failure> {
+) -> Result<Json<AccountOff>, Failure> {
     let what = What::AccountSwitchedOff;
     set_reason(&app, &by, &id, Reason::SwitchedOff, true, what).await
 }
@@ -593,18 +794,21 @@ async fn switch_on(
     Id(id): Id,
 ) -> Result<Json<Account>, Failure> {
     let what = What::AccountSwitchedOn;
-    set_reason(&app, &by, &id, Reason::SwitchedOff, false, what).await
+    let switched = set_reason(&app, &by, &id, Reason::SwitchedOff, false, what).await?;
+    Ok(Json(switched.0.account))
 }
 
 /// Keep an account off until it has a new password, which takes a link from `addResetLink`. For
 /// admins, after their own password.
+///
+/// For the devices it does the same as `switchAccountOff`.
 #[utoipa::path(
     post,
     path = "/accounts/{id}/require-password",
     operation_id = "requireNewPassword",
     params(("id" = String, Path)),
     responses(
-        (status = 200, description = "The account as it is now", body = Account),
+        (status = 200, description = "The account as it is now", body = AccountOff),
         (status = 404, description = "No such account", body = ApiError),
         (status = 409, description = "This is the last working admin", body = ApiError),
         GuardErrors,
@@ -615,7 +819,7 @@ async fn require_password(
     by: ConfirmedAdmin,
     State(app): State<App>,
     Id(id): Id,
-) -> Result<Json<Account>, Failure> {
+) -> Result<Json<AccountOff>, Failure> {
     let what = What::PasswordRequired;
     set_reason(&app, &by, &id, Reason::NeedsPassword, true, what).await
 }
@@ -856,6 +1060,50 @@ mod tests {
         assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 204);
         let (removed, _) = record(&server).await;
         assert_eq!((removed, keys().await), (added + 1, "[],[]".into()));
+
+        // The household and the PIN, each on its own.
+        let robins = async || -> (Option<String>, Option<String>) {
+            record(&server).await;
+            let line = "SELECT r.household_id, r.pin_stamp FROM access_record r JOIN accounts a
+                 ON a.id = r.account_id WHERE a.name = 'robin'";
+            sqlx::query_as(line)
+                .fetch_one(&server.app.db)
+                .await
+                .unwrap()
+        };
+        let household = server.add_household(&admin, "home").await;
+        let (_, lines) = record(&server).await;
+        let home = lines.iter().find(|line| line.0 == "home").unwrap();
+        assert_eq!(home.2, "household");
+        let db = &server.app.db;
+        let robin: String = sqlx::query_scalar("SELECT id FROM accounts WHERE name = 'robin'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        let inside = json!({"household_id": household});
+        server.change(&admin, &robin, inside).await;
+        assert_eq!(robins().await, (Some(household.clone()), None));
+        let remove = format!("DELETE /v1/accounts/{household}");
+        assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 200);
+        assert_eq!(robins().await, (None, None));
+
+        let password = PASSWORD.into();
+        let made = server.app.passwords.make(&password, "", Role::Regular);
+        let password = made.await.unwrap();
+        set_password(&mut db.acquire().await.unwrap(), &robin, &password, None)
+            .await
+            .unwrap();
+        let token = server.sign_in("robin", PASSWORD).await;
+        let mut stamps = Vec::new();
+        for _ in 0..2 {
+            let pin = json!({"pin": "2580"});
+            server.ask(&token, "POST /v1/me/pin", pin).await;
+            stamps.push(robins().await.1.unwrap());
+        }
+        assert_ne!(stamps[0], stamps[1], "a new one each time");
+        let no_pin = format!("DELETE /v1/accounts/{robin}/pin");
+        assert_eq!(server.ask(&admin, &no_pin, Value::Null).await.status, 200);
+        assert_eq!(robins().await, (None, None));
     }
 
     #[tokio::test]

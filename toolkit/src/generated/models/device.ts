@@ -7,9 +7,10 @@
  */
 
 /**
- * A device someone is signed in on.
+ * A device that is signed in.
  */
 export interface Device {
+  /** Whose password signed it in: a person's or a household's. */
   account_id: string;
   account_name: string;
   id: string;
@@ -20,4 +21,11 @@ export interface Device {
   signed_in_at: number;
   /** The one this request came from. */
   this_one: boolean;
+  /**
+     * Who was watching when it was last used. None: a household's device that shows the picker.
+     * @nullable
+     */
+  watching_id?: string | null;
+  /** @nullable */
+  watching_name?: string | null;
 }

@@ -50,6 +50,9 @@ export function subscribe(client: Client, { onEvent, onReload, onLost, onSignedO
             onSignedOut();
           });
           return;
+        } else if (reply.status === 403) {
+          // The server is there. Nobody is picked, or the app was told that someone else is.
+          answered = true;
         }
       } catch {
         // No connection, or a cut one: the same as an answer that ended.

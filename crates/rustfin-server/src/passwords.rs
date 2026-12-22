@@ -1,4 +1,4 @@
-//! Passwords: hashing and checking them, and which rule each one meets.
+//! Passwords and PINs: hashing and checking them, and which rule each one meets.
 
 use std::{sync::Arc, time::Duration};
 
@@ -33,6 +33,16 @@ pub struct NewPassword {
     /// Changes with the password, so anything that remembers a stamp knows when it is out of date.
     pub stamp: String,
     pub meets: Option<Role>,
+}
+
+pub const ADMIN_PIN_DIGITS: usize = 6;
+
+/// A new PIN, ready to be saved.
+pub struct NewPin {
+    pub hash: String,
+    /// Changes with the PIN.
+    pub stamp: String,
+    pub digits: usize,
 }
 
 /// What is known about a password once it was typed right.
@@ -80,6 +90,29 @@ impl Passwords {
             })
         })
         .await?
+    }
+
+    /// Hashes a new PIN, if it is good enough for `role`. `check` checks it later, like a password.
+    pub async fn make_pin(&self, typed: &Secret, role: Role) -> Result<NewPin, Failure> {
+        let typed = typed.clone();
+        self.take_turn(move || {
+            let typed = text(&typed);
+            if let Some(problem) = pin_problem(typed, role) {
+                return Err(Failure::from(ErrorCode::UnprocessableEntity).message(problem));
+            }
+            Ok(NewPin {
+                hash: hash(typed),
+                stamp: crate::db::random_id(),
+                digits: typed.len(),
+            })
+        })
+        .await?
+    }
+
+    /// From now on it is too busy for everyone.
+    #[cfg(test)]
+    pub fn be_too_busy(&self) {
+        self.0.close();
     }
 
     /// Runs `work` off the threads that answer requests, and never more than a few at once.
@@ -187,6 +220,25 @@ fn meets(password: &str, name: &str) -> Option<Role> {
         .into_iter()
         .find(|&(role, least)| length >= shortest(role) && score >= least)
         .map(|(role, _)| role)
+}
+
+fn pin_problem(pin: &str, role: Role) -> Option<&'static str> {
+    let digits = pin.as_bytes();
+    if !(4..=8).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
+        return Some("A PIN has 4 to 8 digits, and nothing else.");
+    }
+    if role == Role::Admin && digits.len() < ADMIN_PIN_DIGITS {
+        return Some("An admin's PIN needs at least 6 digits.");
+    }
+    // 1111 and 1212: every digit is the same as the one two places before.
+    let repeats = digits.windows(3).all(|three| three[0] == three[2]);
+    // 1234 and 4321, also past the zero.
+    let runs = |step: u8| {
+        let mut pairs = digits.windows(2);
+        pairs.all(|two| (two[0] - b'0' + step) % 10 == two[1] - b'0')
+    };
+    (repeats || runs(1) || runs(9))
+        .then_some("This PIN is too easy to guess. Don't repeat or count.")
 }
 
 fn too_weak(password: &str, role: Role) -> Failure {

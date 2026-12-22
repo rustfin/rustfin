@@ -53,6 +53,8 @@ pub enum What {
     ResetLinkAdded,
     ResetLinkCancelled,
     ResetLinkUsed,
+    PinSet,
+    PinRemoved,
 }
 
 /// An ID and a name. The name is kept because the account or library can be removed later. Empty

@@ -6,15 +6,23 @@
  * OpenAPI spec version: 1
  */
 import type { Account } from './account';
+import type { Household } from './household';
 
 /**
- * The person who is signed in, on this device.
+ * Who is there, on this device.
  */
 export interface Me {
-  account: Account;
+  account?: Account | null;
   /**
      * This device's ID in the list of devices. None for an API key.
      * @nullable
      */
   device_id?: string | null;
+  household?: Household | null;
+  /**
+     * The header `Rustfin-Switch-Number` of every call from a screen that shows this person. It goes up
+     * whenever that changes. None for an API key.
+     * @nullable
+     */
+  switch_number?: number | null;
 }

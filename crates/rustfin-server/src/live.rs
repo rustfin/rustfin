@@ -6,8 +6,9 @@ use std::{
 };
 
 use axum::{
-    extract::State,
-    http::{HeaderName, header::CACHE_CONTROL},
+    extract::{Request, State},
+    http::{HeaderName, HeaderValue, header::CACHE_CONTROL},
+    middleware,
     response::{IntoResponse, Sse, sse},
 };
 use futures_util::{Stream, StreamExt, stream};
@@ -18,10 +19,11 @@ use tokio::sync::{
     watch,
 };
 use utoipa::ToSchema;
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     api::{App, CommonErrors, Failure, GuardErrors},
-    sessions::{self, OrKey, SignedIn},
+    sessions::{self, BACKGROUND, OrKey, SignedIn},
 };
 
 /// How many events a slow app can be behind before it is told to reload.
@@ -104,11 +106,22 @@ impl Live {
     }
 }
 
+pub fn routes() -> OpenApiRouter<App> {
+    OpenApiRouter::new()
+        .routes(routes!(open))
+        // An app keeps them open by itself, so they never count as use.
+        .layer(middleware::map_request(async |mut request: Request| {
+            let headers = request.headers_mut();
+            headers.insert(BACKGROUND, HeaderValue::from_static("1"));
+            request
+        }))
+}
+
 /// Live updates, as Server-Sent Events.
 ///
 /// After a lost connection, connect again and load again what is on the screen: missed events are
-/// not sent again. It ends when you are signed out, and when what you may do changes: connect again
-/// to find out.
+/// not sent again. It ends when you are signed out, when what you may do changes, and when someone else
+/// is watching on this device or nobody is: connect again to find out.
 #[utoipa::path(
     get,
     path = "/live",
@@ -119,7 +132,7 @@ impl Live {
         CommonErrors,
     )
 )]
-pub async fn open(
+async fn open(
     OrKey(by): OrKey<SignedIn>,
     State(app): State<App>,
 ) -> Result<impl IntoResponse, Failure> {
@@ -130,7 +143,7 @@ pub async fn open(
         app,
     };
     // Something can have changed between the guard and the line above.
-    if !listener.is_still_allowed().await {
+    if !listener.is_still_allowed().await? {
         return Err(sessions::not_signed_in());
     }
     let events = events(listener).map(|event| sse::Event::default().json_data(event));
@@ -164,7 +177,8 @@ impl Listener {
                 Ok(()) = self.look_again.changed() => None,
             };
             // Also before each event: nothing goes to someone who was signed out a moment ago.
-            if !self.is_still_allowed().await {
+            // Without an answer from the database, nobody is allowed.
+            if !self.is_still_allowed().await.unwrap_or(false) {
                 return None;
             }
             if event.is_some() {
@@ -173,14 +187,12 @@ impl Listener {
         }
     }
 
-    /// Whether this person is signed in and may do the same as when they connected.
-    async fn is_still_allowed(&self) -> bool {
-        let look = async {
-            let mut db = self.app.db.acquire().await?;
-            self.by.again(&mut db, self.app.clock.now()).await
-        };
-        // Without an answer from the database, nobody is allowed.
-        look.await.is_ok_and(|now| now.account == self.by.account)
+    /// Whether this person may do the same as when they connected. An error: they aren't signed in any
+    /// more, or not watching on this device.
+    async fn is_still_allowed(&self) -> Result<bool, Failure> {
+        let mut db = self.app.db.acquire().await?;
+        let now = self.by.again(&mut db, self.app.clock.now()).await?;
+        Ok(now.account == self.by.account)
     }
 }
 
@@ -203,7 +215,7 @@ mod tests {
     use crate::{
         clock::{DAY, MINUTE},
         http::tests::from_home,
-        testing::{PASSWORD, TestServer},
+        testing::{PASSWORD, TestServer, Tv},
     };
 
     /// Connects, and reads the first event.
@@ -327,6 +339,52 @@ mod tests {
         server.app.clock.move_on(Duration::from_secs(60));
         server.app.live.look_again.send_replace(());
         assert_eq!(next(&mut stream).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_stream_on_a_households_device_ends_at_every_switch_and_never_counts_as_use() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let household = server.add_household(&admin, "home").await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        server
+            .change(&admin, &sam, json!({"household_id": household}))
+            .await;
+        let mut tv = server.tv("home").await;
+        let connect = async |tv: &Tv| {
+            let mut request = from_home("/v1/live");
+            let headers = request.headers_mut();
+            let token = format!("Bearer {}", tv.token).parse().unwrap();
+            headers.insert("authorization", token);
+            headers.insert("rustfin-switch-number", tv.number.parse().unwrap());
+            let response = server.router.clone().oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let mut stream = Body::into_data_stream(response.into_body());
+            next(&mut stream).await.unwrap();
+            (status, stream)
+        };
+        assert_eq!(connect(&tv).await.0, 403, "nobody is picked");
+        // To the same person again, and then to nobody.
+        assert_eq!(server.switch(&mut tv, &sam, json!({})).await.status, 200);
+        for to in [&*sam, ""] {
+            let (_, mut stream) = connect(&tv).await;
+            assert_eq!(server.switch(&mut tv, to, json!({})).await.status, 200);
+            send(&server, LiveEvent::Reload);
+            assert_eq!(next(&mut stream).await, None);
+        }
+
+        assert_eq!(server.switch(&mut tv, &sam, json!({})).await.status, 200);
+        let hours = |n: u64| Duration::from_secs(n * 60 * 60);
+        server.app.clock.move_on(hours(3));
+        let (status, mut stream) = connect(&tv).await;
+        assert_eq!(status, 200);
+        send(&server, LiveEvent::Reload);
+        assert!(next(&mut stream).await.unwrap().contains("reload"));
+        server.app.clock.move_on(hours(1));
+        send(&server, LiveEvent::Reload);
+        assert_eq!(next(&mut stream).await, None);
+        assert_eq!(connect(&tv).await.0, 403);
+        assert_eq!(server.watching(&mut tv).await, "");
     }
 
     #[test]

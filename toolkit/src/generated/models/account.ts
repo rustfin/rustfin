@@ -11,6 +11,13 @@ import type { Role } from './role';
 export interface Account {
   /** Without one, nobody can sign in to it. */
   has_password: boolean;
+  /** A PIN opens this profile on a household's device, and nothing else. */
+  has_pin: boolean;
+  /**
+     * The household this person belongs to.
+     * @nullable
+     */
+  household_id?: string | null;
   id: string;
   /** The IDs of the libraries this account reaches. For an admin that is every library. */
   libraries: string[];
@@ -24,5 +31,5 @@ export interface Account {
      * @nullable
      */
   rating_cap?: number | null;
-  role: Role;
+  role?: Role | null;
 }

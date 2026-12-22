@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClient, type LiveEvent, subscribe } from "./index";
+import { background, createClient, type LiveEvent, subscribe } from "./index";
 
 const program = join(import.meta.dir, "../../target/debug/rustfin");
 
@@ -59,7 +59,8 @@ function counter() {
   };
 }
 
-test("signs in, and live updates come back after the server was away but not after a sign-out", async () => {
+/** Starts a server on a folder of its own, with alex as its admin. */
+async function startWithAlex() {
   if (!existsSync(program)) throw new Error("build the server first: cargo build");
   const folder = mkdtempSync(join(tmpdir(), "rustfin-toolkit-"));
   cleanUps.push(() => rmSync(folder, { recursive: true }));
@@ -74,7 +75,11 @@ test("signs in, and live updates come back after the server was away but not aft
     stdin: Buffer.from(password),
   });
   expect(made.exitCode).toBe(0);
-  const baseUrl = `http://127.0.0.1:${port}`;
+  return { baseUrl: `http://127.0.0.1:${port}`, folder, port, password, stopServer };
+}
+
+test("signs in, and live updates come back after the server was away but not after a sign-out", async () => {
+  const { baseUrl, folder, port, password, stopServer } = await startWithAlex();
   const nobody = createClient({ baseUrl });
   expect((await nobody.getMe()).status).toBe(401);
   const signIn = await nobody.createToken({ name: "alex", password });
@@ -131,6 +136,121 @@ test("signs in, and live updates come back after the server was away but not aft
   expect((await client.signOut()).status).toBe(204);
   await signedOut.reaches(1);
 }, 30_000);
+
+test("a household's device acts for whoever its screen shows, and hears when that is over", async () => {
+  const { baseUrl, password } = await startWithAlex();
+  const signIn = async (name: string, password: string) => {
+    const reply = await createClient({ baseUrl }).createToken({ name, password });
+    if (reply.status !== 200) throw new Error(`refused: ${reply.data.error}`);
+    return reply.data.token;
+  };
+  const alex = createClient({ baseUrl, token: await signIn("alex", password) });
+  const home = { name: "home", password: "yellow kettle drum" };
+  const household = await alex.addHousehold(home);
+  if (household.status !== 201) throw new Error(`refused: ${household.data.error}`);
+  const added = await alex.addAccount({
+    name: "robin",
+    role: "regular",
+    rating_cap: 6,
+    household_id: household.data.id,
+  });
+  if (added.status !== 201) throw new Error(`refused: ${added.data.error}`);
+  const robin = added.data.id;
+
+  const changes = counter();
+  const token = await signIn(home.name, home.password);
+  const tv = createClient({ baseUrl, token, onProfileChanged: changes.count });
+  expect((await tv.getMe()).data).toMatchObject({ account: null, household: { name: "home" } });
+  expect((await tv.listProfiles()).data).toEqual([{ id: robin, name: "robin", asks: "nothing" }]);
+  const refused = await tv.listLibraries();
+  expect(refused).toMatchObject({ status: 403, data: { error: "profile_needed" } });
+  expect(changes.times).toHaveLength(0);
+
+  // The new token and the new number, without any help of the app.
+  const opened = await tv.openProfile(robin, {});
+  expect(opened).toMatchObject({ status: 200, data: { account: { name: "robin" } } });
+  expect((await tv.listLibraries()).status).toBe(200);
+  expect((await tv.listLibraries(background)).status).toBe(200);
+
+  const hellos = counter();
+  const losses = counter();
+  cleanUps.push(
+    subscribe(tv, {
+      onEvent: hellos.count,
+      onReload() {},
+      onLost: losses.count,
+      onSignedOut: () => losses.count(),
+    }),
+  );
+  await hellos.reaches(1);
+  // More rights than when it was opened: back to the picker. The updates find out by themselves.
+  await alex.changeAccount(robin, { rating_cap: 12 });
+  await changes.reaches(1);
+  expect((await tv.listLibraries()).data).toMatchObject({ error: "profile_changed" });
+  await changes.reaches(2);
+  expect((await tv.getMe()).data).toMatchObject({ account: null });
+  expect((await tv.openProfile(robin, {})).status).toBe(200);
+  await hellos.reaches(2);
+  expect(losses.times).toHaveLength(0);
+}, 30_000);
+
+test("the client goes on with every answer that says who is there", async () => {
+  const description = await Bun.file(join(import.meta.dir, "../../api/openapi.json")).json();
+  const says = (schema: any): boolean =>
+    schema?.$ref
+      ? says(description.components.schemas[schema.$ref.split("/").pop()])
+      : !!schema?.properties?.switch_number || !!schema?.allOf?.some(says);
+  const operations: any[] = Object.values(description.paths).flatMap((path: any) => Object.values(path));
+  const names: string[] = operations
+    .filter((operation) => says(operation.responses["200"]?.content?.["application/json"]?.schema))
+    .map((operation) => operation.operationId);
+  expect(names).toContain("openProfile");
+
+  let number = 1;
+  let refuse = () => {};
+  const presses = counter();
+  const sent: (string | null)[] = [];
+  const standIn = Bun.serve({
+    port: 0,
+    fetch(request) {
+      sent.push(request.headers.get("rustfin-switch-number"));
+      if (request.url.endsWith("/v1/libraries")) {
+        const refusal = Response.json({ error: "profile_changed" }, { status: 403 });
+        return new Promise<Response>((resolve) => {
+          refuse = () => resolve(refusal);
+          presses.count();
+        });
+      }
+      return Response.json({ switch_number: number });
+    },
+  });
+  cleanUps.push(() => standIn.stop(true));
+  const changes = counter();
+  const client = createClient({ baseUrl: standIn.url.origin, onProfileChanged: changes.count });
+  await client.getMe();
+  for (const name of names) {
+    const before = String(number);
+    number += 1;
+    await (client as any)[name]({}, {});
+    await client.getServer();
+    const isFollowed = name !== "createToken";
+    expect([name, sent.at(-1)!]).toEqual([name, isFollowed ? String(number) : before]);
+  }
+
+  // Sent before the app knew who is there now, and refused after it.
+  for (const isLate of [true, false]) {
+    const press = client.listLibraries();
+    await presses.reaches(isLate ? 1 : 2);
+    if (isLate) {
+      number += 1;
+      await client.getMe();
+    }
+    refuse();
+    expect((await press).status).toBe(403);
+    await Bun.sleep(0);
+    expect(changes.times).toHaveLength(isLate ? 0 : 1);
+  }
+});
 
 test("a refusal is a value, and live updates rest while the page is hidden", async () => {
   const page = Object.assign(new EventTarget(), { hidden: false });

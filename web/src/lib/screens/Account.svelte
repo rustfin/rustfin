@@ -9,6 +9,8 @@
   import { session, signOut } from "../session.svelte.ts";
 
   let me = $derived(session.me?.account);
+  /** Signed in with a household, and nobody is picked: the page for that comes later. */
+  let household = $derived(me ? undefined : session.me?.household);
   let problem = $state("");
 
   async function leave() {
@@ -18,15 +20,21 @@
 </script>
 
 <Frame title={m.account_title()} isWide>
-  <!-- Nobody, for the moment it takes to go to the sign-in page. -->
-  {#if me}
+  <!-- Neither, for the moment it takes to go to the sign-in page. -->
+  {#if me || household}
     <p>
-      {me.role === "admin"
-        ? m.account_who_admin({ name: me.name })
-        : m.account_who_regular({ name: me.name })}
+      {#if household}
+        {m.account_who_household({ name: household.name })}
+      {:else if me}
+        {me.role === "admin"
+          ? m.account_who_admin({ name: me.name })
+          : m.account_who_regular({ name: me.name })}
+      {/if}
     </p>
     <button class="second" type="button" onclick={leave}>{m.sign_out()}</button>
     <p class="problem" role="alert">{problem}</p>
+  {/if}
+  {#if me}
     <Password {me} />
     <Devices />
     <People {me} />

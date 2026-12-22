@@ -420,6 +420,18 @@ fn recover_admin_lets_the_owner_back_in_while_the_server_runs() {
     assert!(text.contains("no account called alex"), "{text}");
 
     let first = server.sign_in("alex", PASSWORD);
+    let head = format!(
+        "POST /v1/households HTTP/1.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n",
+        token(&first)
+    );
+    let home = r#"{"name":"home","password":"yellow kettle drum"}"#;
+    assert!(server.send(&head, home).contains(" 201 "));
+    // Before it reads a password: this one would be refused too.
+    let text = said(recover_admin(dir.path(), "Home", "short"));
+    assert!(
+        text.contains("a household can't be an admin") && text.ends_with("There is: alex\n"),
+        "{text}"
+    );
     let mut live = server.live(token(&first));
     for _ in 0..5 {
         assert!(server.sign_in("alex", "wrong").contains(" 401 "));
