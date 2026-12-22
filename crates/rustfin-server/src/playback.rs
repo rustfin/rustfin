@@ -764,7 +764,7 @@ mod tests {
     }
 
     fn started_with(body: &Value) -> (String, String) {
-        let text = |name: &str| body[name].as_str().expect(&body.to_string()).to_owned();
+        let text = |name: &str| body[name].as_str().unwrap().to_owned();
         (text("id"), text("address"))
     }
 
