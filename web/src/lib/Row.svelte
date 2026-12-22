@@ -1,0 +1,43 @@
+<!-- One line of a list: what it is, what can be done with it, and why that didn't work. -->
+<script lang="ts">
+  import type { Snippet } from "svelte";
+
+  type Props = { name: string; about: string; problem?: string | undefined; children?: Snippet };
+  let { name, about, problem, children }: Props = $props();
+</script>
+
+<li>
+  <div class="words">
+    <strong>{name}</strong>
+    <p class="hint">{about}</p>
+  </div>
+  {#if children}<div class="buttons">{@render children()}</div>{/if}
+  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+</li>
+
+<style>
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--rf-space-l);
+    padding-block: var(--rf-space-m);
+    border-top: 1px solid var(--rf-line);
+  }
+
+  .words {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .buttons {
+    display: flex;
+    gap: var(--rf-space-l);
+  }
+
+  .problem {
+    flex-basis: 100%;
+    margin-top: var(--rf-space-xs);
+    color: var(--rf-error);
+  }
+</style>

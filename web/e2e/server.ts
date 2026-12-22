@@ -1,0 +1,160 @@
+// What the tests in this folder share: the real program on a folder of its own, and a page that may not complain.
+import { AxeBuilder } from "@axe-core/playwright";
+import { expect, type Page, test as base } from "@playwright/test";
+import { type Client, createClient } from "@rustfin/toolkit";
+import { Database } from "bun:sqlite";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = join(import.meta.dirname, "../..");
+const program = join(root, "target/debug/rustfin");
+
+/** The first admin. */
+export const ALEX = { name: "alex", password: "seven green lamps by the harbour" };
+
+export class Server {
+  /** From the console. */
+  code = "";
+  readonly #folder = mkdtempSync(join(tmpdir(), "rustfin-web-"));
+  /** Any free one at first, and then the same again, so an open page finds the server back. */
+  #port = "0";
+  #process: ChildProcess | undefined;
+
+  get url() {
+    return `http://127.0.0.1:${this.#port}`;
+  }
+
+  get #env() {
+    return {
+      ...process.env,
+      RUSTFIN_HTTP__ADDRESS: "127.0.0.1",
+      RUSTFIN_HTTP__PORT: this.#port,
+      RUSTFIN_FOLDERS__CONFIG: join(this.#folder, "config"),
+      RUSTFIN_FOLDERS__CACHE: join(this.#folder, "cache"),
+      RUSTFIN_FOLDERS__TRANSCODE: join(this.#folder, "transcode"),
+    };
+  }
+
+  async start() {
+    if (!existsSync(program)) throw new Error("build the server first: cargo build");
+    if (!existsSync(join(root, "web/build/index.html")))
+      throw new Error("build the web app first: bun run build");
+    const started = spawn(program, { env: this.#env });
+    this.#process = started;
+    let said = "";
+    await new Promise<void>((resolve, reject) => {
+      const read = (chunk: Buffer) => {
+        said += chunk;
+        this.code ||= /setup code: ([0-9A-Z-]{19})/.exec(said)?.[1] ?? "";
+        const port = /is listening on http:\S+:(\d+),/.exec(said)?.[1];
+        // They come through two pipes, so in any order. A later start has no new code.
+        if (!port || !this.code) return;
+        this.#port = port;
+        resolve();
+      };
+      started.stdout.on("data", read);
+      started.stderr.on("data", read);
+      started.on("exit", () => reject(new Error(`the server did not start: ${said}`)));
+    });
+  }
+
+  async stop() {
+    const stopping = this.#process;
+    this.#process = undefined;
+    if (!stopping) return;
+    const gone = new Promise((resolve) => stopping.once("exit", resolve));
+    stopping.kill();
+    await gone;
+  }
+
+  async remove() {
+    await this.stop();
+    rmSync(this.#folder, { recursive: true });
+  }
+
+  /** Runs a command beside the server. */
+  run(...command: string[]) {
+    const { status, stderr } = spawnSync(program, command, { env: this.#env });
+    expect(status, String(stderr)).toBe(0);
+  }
+
+  /** Makes the first admin, as the set-up page does. */
+  async claim() {
+    const reply = await createClient({ baseUrl: this.url }).setUp({ code: this.code, ...ALEX });
+    expect(reply.status).toBe(200);
+  }
+
+  /** Another app, signed in as this person. */
+  async app(who = ALEX): Promise<Client> {
+    const reply = await createClient({ baseUrl: this.url }).createToken(who);
+    if (reply.status !== 200) throw new Error(`refused: ${reply.data.error}`);
+    return createClient({ baseUrl: this.url, token: reply.data.token });
+  }
+
+  /** As if everyone typed their password more than 15 minutes ago. */
+  letTimePass() {
+    const db = new Database(join(this.#folder, "config/rustfin.db"));
+    db.run("UPDATE sessions SET confirmed_at = 0");
+    db.close();
+  }
+}
+
+export const test = base.extend<{ quiet: void }, { server: Server }>({
+  /** Set up already, and shared: for tests that leave it as it is. */
+  server: [
+    async ({}, use) => {
+      const server = new Server();
+      await server.start();
+      await server.claim();
+      await use(server);
+      await server.remove();
+    },
+    { scope: "worker" },
+  ],
+  baseURL: ({ server }, use) => use(server.url),
+  /** Fails when a page complains: a script the page policy refuses only shows up in the console. */
+  quiet: [
+    async ({ page }, use) => {
+      const said: string[] = [];
+      page.on("console", (line) => {
+        // Browsers also write down every refusal of the server, which is a normal answer.
+        const isAnswer = line.location().url.includes("/v1/");
+        // And that one header does nothing on http://, except at localhost.
+        const isPlain = line.text().includes("Cross-Origin-Opener-Policy header has been ignored");
+        // Firefox's number for a font that was still on its way when the page was left.
+        const isLeft = line.text().includes("status=2152398850");
+        if (line.type() === "error" && !isAnswer && !isPlain && !isLeft) said.push(line.text());
+      });
+      page.on("pageerror", (error) => said.push(error.message));
+      await use();
+      expect(said).toEqual([]);
+    },
+    { auto: true },
+  ],
+});
+
+export const PHONE = { width: 390, height: 844 };
+export const COMPUTER = { width: 1280, height: 800 };
+export const TV = { width: 1920, height: 1080 };
+
+export const title = (page: Page) => page.getByRole("heading", { level: 1 });
+
+/** Signs this browser in without the sign-in page. */
+export async function signIn(page: Page, who = ALEX) {
+  const reply = await page.request.post("/v1/sign-in", { data: who });
+  expect(reply.status()).toBe(200);
+}
+
+/** What a screen reader and the browser's own rules would trip over. */
+export async function expectAccessible(page: Page) {
+  // Late fonts would move the text while it's being judged.
+  await page.evaluate(() => document.fonts.ready);
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
+    .analyze();
+  expect(
+    violations.map(({ id, nodes }) => ({ id, nodes: nodes.map((node) => node.html) })),
+  ).toEqual([]);
+}

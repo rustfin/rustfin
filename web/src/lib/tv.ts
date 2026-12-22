@@ -20,7 +20,9 @@ setKeyMap({ enter: [] });
 
 /** Tells Norigin what is on the screen now, so no screen or plugin panel has to do it. */
 function look() {
-  const stops = [...document.querySelectorAll<HTMLElement>(STOPS)];
+  // Behind an open dialog nothing can be reached.
+  const front = document.querySelector("dialog:modal") ?? document;
+  const stops = [...front.querySelectorAll<HTMLElement>(STOPS)];
   const shown = stops.filter((node) => node.getClientRects().length > 0);
   for (const [node, focusKey] of keys) {
     if (shown.includes(node as HTMLElement)) continue;
@@ -69,10 +71,20 @@ function movesInText(field: Element, key: string) {
   return key === "ArrowRight" && start !== null && start < field.value.length;
 }
 
+// What had the focus can go away: a removed row, or a page that came in after the first look.
+new MutationObserver(() => {
+  if (document.activeElement === document.body) focusFirst();
+}).observe(document.body, { childList: true, subtree: true });
+
 // Before Norigin sees the key.
 window.addEventListener(
   "keydown",
   (event) => {
+    // A remote has no space bar, and Enter on a box would send its form.
+    if (event.key === "Enter" && (event.target as Element).matches("[type='checkbox']")) {
+      event.preventDefault();
+      (event.target as HTMLElement).click();
+    }
     if (!event.key.startsWith("Arrow")) return;
     look();
     const at = document.activeElement!;
