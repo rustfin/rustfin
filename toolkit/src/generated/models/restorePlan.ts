@@ -42,9 +42,4 @@ export interface RestorePlan {
      * @nullable
      */
   recovery_command?: string | null;
-  /**
-     * The keys and certificates to type in again on a new machine: a backup never holds them. Always
-     * empty for now, because the server has none yet.
-     */
-  type_in_again: string[];
 }

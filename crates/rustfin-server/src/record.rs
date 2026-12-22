@@ -47,7 +47,7 @@ const LONGEST: u64 = 64 * 1024 * 1024;
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const COPY_RETRY: Duration = Duration::from_secs(60);
 
-/// What one account may do. A column that the table gets later goes here, and in `restore::apply`.
+/// What one account may do. A column that the table gets later goes here, and in `restore::narrow`.
 #[derive(Clone, Debug, Deserialize, FromRow, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {

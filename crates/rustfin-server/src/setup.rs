@@ -379,7 +379,7 @@ struct FirstAdmin {
     responses(
         (status = 200, description = "Set up, and signed in. The cookie comes along", body = Me),
         (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
-        (status = 409, description = "Already set up", body = ApiError),
+        (status = 409, description = "Already set up, or a backup is being restored", body = ApiError),
         (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,

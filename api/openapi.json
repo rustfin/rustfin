@@ -6008,7 +6008,7 @@
             }
           },
           "409": {
-            "description": "Already set up",
+            "description": "Already set up, or a backup is being restored",
             "content": {
               "application/json": {
                 "schema": {
@@ -8500,8 +8500,7 @@
           "record_from",
           "asks",
           "gone",
-          "gone_names",
-          "type_in_again"
+          "gone_names"
         ],
         "properties": {
           "answer_by": {
@@ -8551,13 +8550,6 @@
               "null"
             ],
             "description": "Run this on the server's machine afterwards, because no admin will be able to sign in. None: one\nwill. When `asks` is true this is about a yes, and after a no it is always needed."
-          },
-          "type_in_again": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The keys and certificates to type in again on a new machine: a backup never holds them. Always\nempty for now, because the server has none yet."
           }
         }
       },

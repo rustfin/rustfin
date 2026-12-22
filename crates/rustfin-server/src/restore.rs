@@ -54,9 +54,6 @@ const LOCK: &str = ".restore.lock";
 const ANSWER_WITHIN: i64 = 15 * MINUTE;
 const RECOVERY: &str = "rustfin recover-admin <name>";
 const RUNNING: &str = "A restore is running already. Wait until it is done, or cancel it.";
-/// What a backup never holds, so it has to be typed in again on a new machine. The pieces that bring
-/// keys to other services add theirs.
-const TYPE_IN_AGAIN: [&str; 0] = [];
 
 /// Which access record a restore goes by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -396,9 +393,6 @@ pub struct Plan {
     gone: usize,
     /// The names of those that this machine knows by name.
     gone_names: Vec<String>,
-    /// The keys and certificates to type in again on a new machine: a backup never holds them. Always
-    /// empty for now, because the server has none yet.
-    type_in_again: Vec<String>,
     /// Run this on the server's machine afterwards, because no admin will be able to sign in. None: one
     /// will. When `asks` is true this is about a yes, and after a no it is always needed.
     recovery_command: Option<String>,
@@ -549,7 +543,11 @@ impl Restores {
         }
         let mut change = new.begin().await?;
         let (choice, has_admin) = self.try_out(&mut change, record, &backup, None).await?;
-        let (gone, gone_names) = gone(&choice.record, live, &mut change).await?;
+        // The record also has people who went with an earlier restore, so it only counts when this machine
+        // doesn't know better.
+        let knows_all = was_set_up && choice.from == RecordFrom::ThisMachine;
+        let lines = Some(&choice.record.accounts).filter(|_| !knows_all);
+        let (gone, gone_names) = gone(lines.into_iter().flatten(), live, &mut change).await?;
         change.rollback().await?;
         new.close().await;
         let has_record = choice.from != RecordFrom::Nowhere;
@@ -562,7 +560,6 @@ impl Restores {
             asks: matches!(choice.from, RecordFrom::Copy | RecordFrom::Backup),
             gone,
             gone_names,
-            type_in_again: TYPE_IN_AGAIN.map(str::to_owned).to_vec(),
             recovery_command: (!has_admin).then(|| RECOVERY.to_owned()),
         };
         step("prepared");
@@ -673,12 +670,12 @@ impl Restores {
 
 /// Who won't be there any more: how many, and the names this machine knows.
 async fn gone(
-    record: &Record,
+    lines: impl Iterator<Item = &Line>,
     live: Option<&SqlitePool>,
     new: &mut SqliteConnection,
 ) -> sqlx::Result<(usize, Vec<String>)> {
     let mut all: HashMap<String, Option<String>> = HashMap::new();
-    for line in &record.accounts {
+    for line in lines {
         all.insert(line.account_id.clone(), None);
     }
     if let Some(live) = live {
@@ -972,12 +969,6 @@ fn describe(plan: &Plan) -> String {
         lines.push(format!(
             "Accounts that will be gone, because they are not in it: {}{names}",
             plan.gone
-        ));
-    }
-    if !plan.type_in_again.is_empty() {
-        lines.push(format!(
-            "Type in again afterwards: {}",
-            plan.type_in_again.join(", ")
         ));
     }
     if plan.recovery_command.is_some() {
@@ -2153,7 +2144,8 @@ mod tests {
             if let Some(name) = again {
                 restore(&mut server, name).await;
             }
-            restore(&mut server, again.unwrap_or(&second)).await;
+            let plan = restore(&mut server, again.unwrap_or(&second)).await;
+            assert_eq!(plan["gone"], 0, "{again:?}");
             assert_eq!(robin(&server).await, (json!(true), false), "{again:?}");
 
             // By name. After that the record has robin, so an older mark says nothing any more.
@@ -2195,6 +2187,25 @@ mod tests {
         let mut db = server.app.db.acquire().await.unwrap();
         let sam = line(&mut db, &sam).await;
         assert_eq!((sam.libraries, sam.household_id), (vec![shows], None));
+    }
+
+    #[tokio::test]
+    async fn whoever_went_with_an_earlier_restore_is_not_counted_again() {
+        let mut server = TestServer::new().await;
+        let old = server.back_up().await;
+        let admin = server.admin().await;
+        server.add(&admin, "robin", "regular").await;
+        let plan = restore(&mut server, &old).await;
+        assert_eq!(
+            (&plan["gone"], &plan["gone_names"]),
+            (&json!(1), &json!(["robin"]))
+        );
+        let new = server.back_up().await;
+        let plan = restore(&mut server, &new).await;
+        assert_eq!(
+            (&plan["gone"], &plan["gone_names"]),
+            (&json!(0), &json!([]))
+        );
     }
 
     /// Two machines that went their own ways can get to the same number.
