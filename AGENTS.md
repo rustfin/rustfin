@@ -54,7 +54,7 @@ docker build -t rustfin docker
   | `migrations/` | Built into the program. Never edit one that was released: add a new one |
   | `tests/` | Start the real program on a temporary folder |
 
-- `api/` — the description of `/v1`, printed by `rustfin openapi`. MIT. Never edit it by hand.
+- `api/`: the description of `/v1`, printed by `rustfin openapi`. MIT. Never edit it by hand.
 - `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
 - `docs/decisions/` — one numbered record per decision, listed in its README.
