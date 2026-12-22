@@ -8,6 +8,11 @@
 import type { Role } from './role';
 
 export interface NewAccount {
+  /**
+     * The household they belong to: an ID.
+     * @nullable
+     */
+  household_id?: string | null;
   /** The IDs of the libraries it reaches. Not for an admin, who reaches all. */
   libraries?: string[];
   /**

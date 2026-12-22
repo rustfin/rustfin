@@ -8,9 +8,14 @@
 import type { Role } from './role';
 
 /**
- * What to change. Everything left out stays as it is.
+ * What to change. Everything left out stays as it is. A household only has a name.
  */
 export interface AccountChange {
+  /**
+     * The household they belong to: an ID. `null` takes them out of it.
+     * @nullable
+     */
+  household_id?: string | null;
   /** @nullable */
   libraries?: string[] | null;
   /**

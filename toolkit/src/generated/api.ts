@@ -8,6 +8,7 @@
 import type {
   Account,
   AccountChange,
+  AccountOff,
   AccountSettings,
   ActivityPage,
   AddedApiKey,
@@ -19,28 +20,35 @@ import type {
   FirstAdmin,
   JobState,
   Join,
+  Leaving,
   Library,
   Link,
   LinkSecret,
   ListActivityParams,
   ListLogsParams,
+  ListedProfile,
   LiveEvent,
   LogPage,
   Me,
   NewAccount,
   NewApiKey,
+  NewHousehold,
   NewInvite,
   NewLibrary,
   NewLink,
   NewToken,
+  Opening,
   PasswordAgain,
   PasswordChange,
   PasswordReset,
   PasswordWasReset,
+  PinChange,
   Server,
   Setting,
   SettingChange,
-  SetupStatus
+  SetupStatus,
+  StillIn,
+  Switched
 } from './models';
 
 import {
@@ -79,7 +87,7 @@ export const getAddAccountUrl = () => {
 
 
 
-export type removeAccountResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+export type removeAccountResponse = ResponseOf<{ 200: StillIn; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getRemoveAccountUrl = (id: string,) => {
 
@@ -103,7 +111,19 @@ export const getChangeAccountUrl = (id: string,) => {
 
 
 
-export type requireNewPasswordResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+export type removePinResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemovePinUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}/pin`
+}
+
+
+
+export type requireNewPasswordResponse = ResponseOf<{ 200: AccountOff; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getRequireNewPasswordUrl = (id: string,) => {
 
@@ -127,7 +147,7 @@ export const getAddResetLinkUrl = (id: string,) => {
 
 
 
-export type switchAccountOffResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+export type switchAccountOffResponse = ResponseOf<{ 200: AccountOff; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getSwitchAccountOffUrl = (id: string,) => {
 
@@ -219,6 +239,18 @@ export const getSignOutDeviceUrl = (id: string,) => {
 
 
   return `/v1/devices/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type addHouseholdResponse = ResponseOf<{ 201: Account; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAddHouseholdUrl = () => {
+
+
+
+
+  return `/v1/households`
 }
 
 
@@ -451,6 +483,18 @@ export const getChangeMyPasswordUrl = () => {
 
 
 
+export type setMyPinResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSetMyPinUrl = () => {
+
+
+
+
+  return `/v1/me/pin`
+}
+
+
+
 export type getMySettingsResponse = ResponseOf<{ 200: AccountSettings; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetMySettingsUrl = () => {
@@ -483,6 +527,42 @@ export const getGetDescriptionUrl = () => {
 
 
   return `/v1/openapi.json`
+}
+
+
+
+export type listProfilesResponse = ResponseOf<{ 200: ListedProfile[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListProfilesUrl = () => {
+
+
+
+
+  return `/v1/profiles`
+}
+
+
+
+export type leaveProfileResponse = ResponseOf<{ 200: Switched; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getLeaveProfileUrl = () => {
+
+
+
+
+  return `/v1/profiles/leave`
+}
+
+
+
+export type openProfileResponse = ResponseOf<{ 200: Switched; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getOpenProfileUrl = (id: string,) => {
+
+
+
+
+  return `/v1/profiles/${encodeURIComponent(String(id))}/open`
 }
 
 
@@ -610,7 +690,7 @@ export const getCreateTokenUrl = () => {
 
 export const getOperations = (fetchFn: typeof globalThis.fetch = fetch) => {
 /**
- * @summary Everyone who has an account. For admins.
+ * @summary Everyone who has an account, households included. For admins.
  */
 const listAccounts = ( options?: CallOptions) =>
   execute<listAccountsResponse>({
@@ -620,7 +700,9 @@ const listAccounts = ( options?: CallOptions) =>
   });
 
 /**
- * @summary Add an account. For admins, after their own password.
+ * In a household with a kids' profile, which is anyone with a rating cap, everyone without a cap needs
+ * a password. A change that would leave someone there without one is refused, and `names` says who.
+ * @summary Add a person. `addHousehold` adds a household. For admins, after their own password.
  */
 const addAccount = (newAccount: NewAccount, options?: CallOptions) =>
   execute<addAccountResponse>({
@@ -632,18 +714,22 @@ const addAccount = (newAccount: NewAccount, options?: CallOptions) =>
   });
 
 /**
+ * Removing a person sends the household's devices they are watching on back to the picker. Removing a
+ * household signs out every device it signed in, and its people stay, without a household.
  * @summary Remove an account for good. For admins, after their own password.
  */
 const removeAccount = (id: string, options?: CallOptions) =>
   execute<removeAccountResponse>({
     url: getRemoveAccountUrl(id),
     method: 'DELETE',
-    responseType: 'void',
     options: { fetch: fetchFn, ...options },
   });
 
 /**
- * @summary Change someone's name or rights. For admins, after their own password.
+ * Whoever gains rights, by a higher cap, no cap or becoming an admin, or gets another household, is
+ * sent back to the picker on every household's device they are watching on. Becoming an admin also takes
+ * away a PIN of fewer than 6 digits. For everyone without a password, see `addAccount`.
+ * @summary Change someone's name, rights or household. For admins, after their own password.
  */
 const changeAccount = (id: string,
     accountChange: AccountChange, options?: CallOptions) =>
@@ -656,6 +742,18 @@ const changeAccount = (id: string,
   });
 
 /**
+ * The profile then asks for the password, or for nothing: see `openProfile`.
+ * @summary Take someone's PIN away. For admins, after their own password.
+ */
+const removePin = (id: string, options?: CallOptions) =>
+  execute<removePinResponse>({
+    url: getRemovePinUrl(id),
+    method: 'DELETE',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * For the devices it does the same as `switchAccountOff`.
  * @summary Keep an account off until it has a new password, which takes a link from `addResetLink`. For
 admins, after their own password.
  */
@@ -668,7 +766,7 @@ const requireNewPassword = (id: string, options?: CallOptions) =>
 
 /**
  * It changes nothing about the account until it is used.
- * @summary Make a link that lets someone set a new password. It works for 24 hours, and ends any older one
+ * @summary Make a link that lets someone set a new password, for themselves or for a household. It works for 24 hours, and ends any older one
 for the same account. For admins, after their own password.
  */
 const addResetLink = (id: string, options?: CallOptions) =>
@@ -679,6 +777,8 @@ const addResetLink = (id: string, options?: CallOptions) =>
   });
 
 /**
+ * A household's devices that show the person go back to the picker, and stay signed in. Switching off a
+ * household signs out every device it signed in, whoever is watching.
  * @summary Switch an account off, which also signs it out everywhere. For admins, after their own password.
  */
 const switchAccountOff = (id: string, options?: CallOptions) =>
@@ -743,7 +843,7 @@ const checkLink = (linkSecret: LinkSecret, options?: CallOptions) =>
   });
 
 /**
- * @summary Everyone's devices. For admins.
+ * @summary Everyone's devices, those of households too. For admins.
  */
 const listDevices = ( options?: CallOptions) =>
   execute<listDevicesResponse>({
@@ -760,6 +860,21 @@ const signOutDevice = (id: string, options?: CallOptions) =>
     url: getSignOutDeviceUrl(id),
     method: 'DELETE',
     responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * It is an account without a role. `changeAccount` puts people in it and changes its name, and it is
+ * switched off, switched on, given a reset link and removed like any other account.
+ * @summary Add a household: a name and a password that sign in a device for several people, who then pick who is
+watching. It never watches itself. For admins, after their own password.
+ */
+const addHousehold = (newHousehold: NewHousehold, options?: CallOptions) =>
+  execute<addHouseholdResponse>({
+    url: getAddHouseholdUrl(),
+    method: 'POST',
+    body: newHousehold,
+    contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -866,8 +981,8 @@ const cancelLink = (id: string, options?: CallOptions) =>
 
 /**
  * After a lost connection, connect again and load again what is on the screen: missed events are
- * not sent again. It ends when you are signed out, and when what you may do changes: connect again
- * to find out.
+ * not sent again. It ends when you are signed out, when what you may do changes, and when someone else
+ * is watching on this device or nobody is: connect again to find out.
  * @summary Live updates, as Server-Sent Events.
  */
 const openLive = ( options?: SseCallOptions) =>
@@ -890,7 +1005,9 @@ const listLogs = (params?: ListLogsParams, options?: CallOptions) =>
   });
 
 /**
- * @summary Who is signed in.
+ * It needs no switch number, because it is how an app gets that. Show the person in the answer: a
+ * screen that shows someone else must not go on with the new number.
+ * @summary Who is there.
  */
 const getMe = ( options?: CallOptions) =>
   execute<getMeResponse>({
@@ -935,7 +1052,8 @@ const removeMyApiKey = (id: string, options?: CallOptions) =>
   });
 
 /**
- * @summary Type your own password again. For the next 15 minutes this device may do what asks for it.
+ * @summary Type your own password again, never the household's. For the next 15 minutes this device may do what
+asks for it, or until someone else is watching on it.
  */
 const confirmPassword = (passwordAgain: PasswordAgain, options?: CallOptions) =>
   execute<confirmPasswordResponse>({
@@ -948,7 +1066,8 @@ const confirmPassword = (passwordAgain: PasswordAgain, options?: CallOptions) =>
   });
 
 /**
- * @summary The devices you are signed in on.
+ * @summary The devices that are signed in with your own password. Not a household's, also when you are watching
+on one.
  */
 const listMyDevices = ( options?: CallOptions) =>
   execute<listMyDevicesResponse>({
@@ -958,7 +1077,7 @@ const listMyDevices = ( options?: CallOptions) =>
   });
 
 /**
- * @summary Sign one of your devices out.
+ * @summary Sign one of your devices out, of those in `listMyDevices`.
  */
 const signOutMyDevice = (id: string, options?: CallOptions) =>
   execute<signOutMyDeviceResponse>({
@@ -969,13 +1088,29 @@ const signOutMyDevice = (id: string, options?: CallOptions) =>
   });
 
 /**
- * @summary Change your own password. Signs out all your other devices.
+ * @summary Change your own password. Signs out all your other devices, and sends households' other devices that
+show you back to the picker.
  */
 const changeMyPassword = (passwordChange: PasswordChange, options?: CallOptions) =>
   execute<changeMyPasswordResponse>({
     url: getChangeMyPasswordUrl(),
     method: 'POST',
     body: passwordChange,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * It opens your profile on a household's device, and always asks from then on. It never signs anyone in,
+ * and never counts where your password is asked for again.
+ * @summary Set your PIN, or change it. After your own password.
+ */
+const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
+  execute<setMyPinResponse>({
+    url: getSetMyPinUrl(),
+    method: 'POST',
+    body: pinChange,
     contentType: 'application/json',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
@@ -1015,8 +1150,56 @@ const getDescription = ( options?: CallOptions) =>
   });
 
 /**
- * @summary Set a new password with a reset link, which uses it up. It signs out all the account's devices,
-and signs nobody in.
+ * Everyone in it who is switched on. While a kids' profile is open, only those without a rating cap:
+ * nobody else can let someone out of it.
+ * @summary The household's profiles that can be opened from here. Only on a device that is signed in with a
+household.
+ */
+const listProfiles = ( options?: CallOptions) =>
+  execute<listProfilesResponse>({
+    url: getListProfilesUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * From a kids' profile that takes a grown-up: someone in the household who is switched on and has no
+ * rating cap, with their own PIN or password. The limits on wrong ones are those of `openProfile`.
+ * @summary Go back to the picker. Only on a device that is signed in with a household.
+ */
+const leaveProfile = (leaving: Leaving, options?: CallOptions) =>
+  execute<leaveProfileResponse>({
+    url: getLeaveProfileUrl(),
+    method: 'POST',
+    body: leaving,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * Every answer of `listProfiles` says what it asks for. An admin's profile always asks, and so does
+ * one with a PIN and, in a household with a kids' profile, everyone's without a rating cap. While a
+ * kids' profile is open, only a profile without a rating cap opens, with its own PIN or password.
+ *
+ * A password that was typed for this counts for what asks for the password again. A PIN doesn't. After
+ * 5 wrong PINs for one profile, on all devices together, the next one waits, but the password doesn't.
+ * After 100 in a row the PIN is off until that person types their password anywhere.
+ * @summary Open a profile on this device. Only on a device that is signed in with a household.
+ */
+const openProfile = (id: string,
+    opening: Opening, options?: CallOptions) =>
+  execute<openProfileResponse>({
+    url: getOpenProfileUrl(id),
+    method: 'POST',
+    body: opening,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Set a new password with a reset link, which uses it up. It signs out all the account's devices, for a
+household whoever is watching, and signs nobody in. Households' devices that show the person go back
+to the picker.
  */
 const resetPassword = (passwordReset: PasswordReset, options?: CallOptions) =>
   execute<resetPasswordResponse>({
@@ -1096,6 +1279,7 @@ const setUp = (firstAdmin: FirstAdmin, options?: CallOptions) =>
   });
 
 /**
+ * With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.
  * @summary Sign in with a cookie. For Rustfin's own web app: other apps use `createToken`.
  */
 const signIn = (credentials: Credentials, options?: CallOptions) =>
@@ -1108,7 +1292,7 @@ const signIn = (credentials: Credentials, options?: CallOptions) =>
   });
 
 /**
- * @summary Sign this device out.
+ * @summary Sign this device out. It works from every screen and every profile, and needs no switch number.
  */
 const signOut = ( options?: CallOptions) =>
   execute<signOutResponse>({
@@ -1119,6 +1303,7 @@ const signOut = ( options?: CallOptions) =>
   });
 
 /**
+ * With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.
  * @summary Sign in with a token, for any app.
  */
 const createToken = (credentials: Credentials, options?: CallOptions) =>
@@ -1129,5 +1314,5 @@ const createToken = (credentials: Credentials, options?: CallOptions) =>
     contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
 };

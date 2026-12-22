@@ -1,5 +1,6 @@
 // The Rustfin toolkit: everything an app needs to talk to a Rustfin server.
 import { getOperations } from "./generated/api";
+import type { ApiError, Me, Switched } from "./generated/models";
 
 export * from "./generated/models";
 export { type LiveHandlers, subscribe } from "./live";
@@ -9,21 +10,72 @@ export type ClientOptions = {
   baseUrl: string;
   /** Sent with every request. Leave it out when the browser signs in with a cookie. */
   token?: string | undefined;
+  /**
+   * A call was refused because someone else may be watching on this device by now, or nobody. Call
+   * `getMe` and show who that is, or load the whole app again. It can come more than once.
+   */
+  onProfileChanged?: () => void;
 };
 
 export type Client = ReturnType<typeof createClient>;
 
 /**
+ * Give this to a call the app makes by itself, such as `client.listLibraries(background)`. Without it a
+ * grown-up's profile that nobody uses never closes. Live updates have it already.
+ */
+export const background = { headers: { "Rustfin-Background": "1" } };
+
+/**
  * One client per server. Its calls answer with `status` and `data`, also when the server refuses.
  * They only throw when no usable answer came: no connection, or something else than Rustfin.
+ *
+ * It remembers who is watching from the last answer that said so (`getMe`, `signIn`, `openProfile` and
+ * the like), and every call after that only works for that person. So show the person in those answers.
  */
-export function createClient({ baseUrl, token }: ClientOptions) {
+export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions) {
   const base = baseUrl.replace(/\/+$/, "");
-  const send = (path: string, init?: RequestInit) => {
+  let switchNumber: Me["switch_number"];
+
+  const send = async (path: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
+    const sent = switchNumber;
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    return fetch(base + path, { ...init, headers });
+    if (sent != null) headers.set("Rustfin-Switch-Number", String(sent));
+    const reply = await fetch(base + path, { ...init, headers });
+    // A late refusal of what an earlier screen sent is no news to the app.
+    if (reply.status === 403 && onProfileChanged && sent === switchNumber) {
+      const refusal: Partial<ApiError> = await reply.clone().json().catch(() => ({}));
+      if (refusal.error === "profile_changed") queueMicrotask(onProfileChanged);
+    }
+    return reply;
   };
+
+  /** Goes on as whoever the answer says is there. */
+  const follow =
+    <Sent extends unknown[], R extends { status: number; data: unknown }>(
+      call: (...sent: Sent) => Promise<R>,
+    ) =>
+    async (...sent: Sent) => {
+      const reply = await call(...sent);
+      if (reply.status === 200) {
+        const who = reply.data as Partial<Switched>;
+        switchNumber = who.switch_number;
+        // The one before it stopped working.
+        if (token && who.token) token = who.token;
+      }
+      return reply;
+    };
+
   // The generated calls only ever pass a path.
-  return getOperations(send as typeof fetch);
+  const calls = getOperations(send as typeof fetch);
+  return {
+    ...calls,
+    // Every call that answers who is there, except `createToken`: that token is for another client.
+    getMe: follow(calls.getMe),
+    signIn: follow(calls.signIn),
+    setUp: follow(calls.setUp),
+    join: follow(calls.join),
+    openProfile: follow(calls.openProfile),
+    leaveProfile: follow(calls.leaveProfile),
+  };
 }
