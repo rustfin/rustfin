@@ -3,7 +3,12 @@
 set -euo pipefail
 image=$1 program=$2
 dir=$(mktemp -d)
-trap 'docker rm -f smoke >/dev/null 2>&1 || true' EXIT
+clean_up() {
+  docker rm -f smoke >/dev/null 2>&1 || true
+  docker volume rm -f smoke-config >/dev/null 2>&1 || true
+  sudo rm -rf "$dir" # Some files in it belong to the containers' users.
+}
+trap clean_up EXIT
 
 healthy() {
   for _ in $(seq 60); do
@@ -32,7 +37,6 @@ for run in first second; do
 done
 server_id() { sqlite3 "$dir/$1/rustfin.db" 'SELECT id FROM server'; }
 [ -n "$(server_id first)" ] && [ "$(server_id first)" = "$(server_id second)" ]
-docker volume rm smoke-config >/dev/null
 
 echo "== as a careful owner: another user, read-only program files and media, no extra rights"
 mkdir "$dir/config" "$dir/media" && sudo chown 12345:23456 "$dir/config"
