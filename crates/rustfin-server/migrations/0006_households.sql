@@ -21,7 +21,6 @@ ALTER TABLE sessions ADD COLUMN watching_id TEXT REFERENCES accounts ON DELETE S
 -- Goes up whenever someone else is watching. It starts at the time of the sign-in, so a screen from
 -- an earlier sign-in never has the number of a later one.
 ALTER TABLE sessions ADD COLUMN switch_number INTEGER NOT NULL DEFAULT 0;
-UPDATE sessions SET switch_number = created_at;
 -- The token before the last switch. It opens nothing: it only tells a request that was under way
 -- from one that isn't signed in.
 ALTER TABLE sessions ADD COLUMN old_token_hash BLOB;

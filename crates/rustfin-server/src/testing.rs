@@ -20,6 +20,7 @@ use crate::{
 pub const ADMIN_PASSWORD: &str = "seven green lamps by the harbour";
 /// Good enough for everyone but an admin.
 pub const PASSWORD: &str = "soupy tractor";
+pub const HOUSEHOLD_PASSWORD: &str = "yellow kettle drum";
 
 /// The settings of a server with every folder in `folder`.
 pub fn settings(folder: &Path, http: &Http) -> Settings {
@@ -44,6 +45,22 @@ pub struct Answer {
     pub status: u16,
     pub headers: HeaderMap,
     pub body: Value,
+}
+
+/// A device that a household signed in, with the number its screen has.
+#[derive(Clone)]
+pub struct Tv {
+    pub token: String,
+    pub number: String,
+}
+
+impl Tv {
+    fn read(token: &Value, me: &Value) -> Self {
+        Self {
+            token: token.as_str().unwrap().to_owned(),
+            number: me["switch_number"].to_string(),
+        }
+    }
 }
 
 impl TestServer {
@@ -161,5 +178,62 @@ impl TestServer {
         assert_eq!(answer.status, 201, "{}", answer.body);
         let text = |name: &str| answer.body[name].as_str().unwrap().to_owned();
         (text("token"), text("id"))
+    }
+
+    /// Adds a household called `name` and returns its ID.
+    pub async fn add_household(&self, admin: &str, name: &str) -> String {
+        let new = json!({"name": name, "password": HOUSEHOLD_PASSWORD});
+        let answer = self.ask(admin, "POST /v1/households", new).await;
+        assert_eq!(answer.status, 201, "{}", answer.body);
+        answer.body["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Changes an account, which has to work.
+    pub async fn change(&self, admin: &str, account: &str, new: Value) {
+        let what = format!("PATCH /v1/accounts/{account}");
+        let answer = self.ask(admin, &what, new).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+    }
+
+    /// Signs a device in with a household. It shows the picker.
+    pub async fn tv(&self, household: &str) -> Tv {
+        let sent = json!({"name": household, "password": HOUSEHOLD_PASSWORD});
+        let answer = self.ask_with("POST /v1/tokens", sent, &[]).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.body["account"], Value::Null);
+        Tv::read(&answer.body["token"], &answer.body)
+    }
+
+    pub async fn ask_tv(&self, tv: &Tv, what: &str, body: Value) -> Answer {
+        let token = format!("Bearer {}", tv.token);
+        let headers = [
+            ("authorization", &*token),
+            ("rustfin-switch-number", &tv.number),
+        ];
+        self.ask_with(what, body, &headers).await
+    }
+
+    /// Opens a profile (`to` is its ID) or goes back to the picker (`to` is empty). When it works, the
+    /// device has its new token and number.
+    pub async fn switch(&self, tv: &mut Tv, to: &str, body: Value) -> Answer {
+        let what = if to.is_empty() {
+            "POST /v1/profiles/leave".to_owned()
+        } else {
+            format!("POST /v1/profiles/{to}/open")
+        };
+        let answer = self.ask_tv(tv, &what, body).await;
+        if answer.status == 200 {
+            *tv = Tv::read(&answer.body["token"], &answer.body);
+        }
+        answer
+    }
+
+    /// Who is watching. Empty: nobody. As a screen that has just loaded asks it.
+    pub async fn watching(&self, tv: &mut Tv) -> String {
+        let answer = self.ask(&tv.token, "GET /v1/me", Value::Null).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        tv.number = answer.body["switch_number"].to_string();
+        let name = answer.body["account"]["name"].as_str();
+        name.unwrap_or_default().to_owned()
     }
 }

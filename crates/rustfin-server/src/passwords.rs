@@ -109,6 +109,12 @@ impl Passwords {
         .await?
     }
 
+    /// From now on it is too busy for everyone.
+    #[cfg(test)]
+    pub fn be_too_busy(&self) {
+        self.0.close();
+    }
+
     /// Runs `work` off the threads that answer requests, and never more than a few at once.
     async fn take_turn<T: Send + 'static>(
         &self,

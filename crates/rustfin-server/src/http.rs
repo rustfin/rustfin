@@ -322,6 +322,13 @@ pub mod tests {
             let headers = response.headers();
             assert!(!headers.contains_key("access-control-allow-credentials"));
             let website = headers.get("access-control-allow-origin").cloned();
+            if website.is_some() && is_preflight {
+                let allowed = headers["access-control-allow-headers"].to_str().unwrap();
+                assert_eq!(
+                    allowed,
+                    "authorization,content-type,last-event-id,rustfin-switch-number,rustfin-background"
+                );
+            }
             // Not in the answer a browser asks for beforehand.
             if website.is_some() && !is_preflight {
                 assert_eq!(headers["access-control-expose-headers"], "retry-after");

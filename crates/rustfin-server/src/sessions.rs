@@ -757,7 +757,7 @@ mod tests {
     use super::*;
     use crate::{
         settings::Http,
-        testing::{ADMIN_PASSWORD, PASSWORD, TestServer},
+        testing::{ADMIN_PASSWORD, PASSWORD, TestServer, Tv},
     };
 
     /// Anyone may call these. Everything else asks who is there.
@@ -773,11 +773,12 @@ mod tests {
         "POST /v1/reset-password",
     ];
     /// Everyone who is signed in may call these. Everything else is for admins.
-    const FOR_EVERYONE: [&str; 13] = [
+    const FOR_EVERYONE: [&str; 14] = [
         "GET /v1/live",
         "GET /v1/me",
         "POST /v1/me/password",
         "POST /v1/me/confirm",
+        "POST /v1/me/pin",
         "GET /v1/me/devices",
         "DELETE /v1/me/devices/{id}",
         "POST /v1/sign-out",
@@ -789,11 +790,20 @@ mod tests {
         "DELETE /v1/me/api-keys/{id}",
     ];
     /// These ask for the password again, although they are for everyone.
-    const AFTER_PASSWORD: [&str; 3] = [
+    const AFTER_PASSWORD: [&str; 4] = [
+        "POST /v1/me/pin",
         "GET /v1/me/api-keys",
         "POST /v1/me/api-keys",
         "DELETE /v1/me/api-keys/{id}",
     ];
+    /// Only for a device that is signed in with a household, whoever is watching.
+    const FOR_HOUSEHOLDS: [&str; 3] = [
+        "GET /v1/profiles",
+        "POST /v1/profiles/{id}/open",
+        "POST /v1/profiles/leave",
+    ];
+    /// These work without the switch number, and for a household also while nobody is picked.
+    const FROM_ANY_SCREEN: [&str; 2] = ["GET /v1/me", "POST /v1/sign-out"];
     /// An API key may call these, and nothing else.
     const FOR_KEYS: [&str; 7] = [
         "GET /v1/live",
@@ -824,12 +834,33 @@ mod tests {
         server.add(&admin, "sam", "regular").await;
         let sam = server.sign_in("sam", PASSWORD).await;
         let (key, _) = server.add_key(&admin).await;
+        let household = server.add_household(&admin, "home").await;
+        let alex = server.ask(&admin, "GET /v1/me", Value::Null).await;
+        let alex = alex.body["account"]["id"].as_str().unwrap().to_owned();
+        server
+            .change(&admin, &alex, json!({"household_id": household}))
+            .await;
+        let kid = server.add(&admin, "robin", "regular").await;
+        let kids = json!({"household_id": household, "rating_cap": 6});
+        server.change(&admin, &kid, kids).await;
+        let answer = server
+            .ask(&admin, "POST /v1/me/pin", json!({"pin": "271828"}))
+            .await;
+        assert_eq!(answer.status, 204);
+        let picker = server.tv("home").await;
+        let mut kids = server.tv("home").await;
+        let opened = server.switch(&mut kids, &kid, json!({})).await;
+        assert_eq!(opened.status, 200);
+        // Never typed their password on this device.
+        let mut with_pin = server.tv("home").await;
+        let pin = json!({"pin": "271828"});
+        assert_eq!(server.switch(&mut with_pin, &alex, pin).await.status, 200);
         server.app.clock.move_on(Duration::from_secs(15 * 60));
         // Or the call for live updates would never end.
         server.app.live.stop();
 
         let description: Value = serde_json::from_str(crate::api::openapi()).unwrap();
-        let mut listed = [&OPEN[..], &FOR_EVERYONE, &WITHOUT_PASSWORD].concat();
+        let mut listed = [&OPEN[..], &FOR_EVERYONE, &FOR_HOUSEHOLDS, &WITHOUT_PASSWORD].concat();
         let mut listed_for_keys = FOR_KEYS.to_vec();
         for (path, methods) in description["paths"].as_object().unwrap() {
             for (method, route) in methods.as_object().unwrap() {
@@ -847,6 +878,14 @@ mod tests {
                     let answer = server.ask(token, &call, Value::Null).await;
                     (answer.status, answer.body["error"].clone())
                 };
+                let on = async |tv: &Tv| {
+                    // Signing out would end it for the calls after this one.
+                    if call.ends_with("sign-out") {
+                        return (204, Value::Null);
+                    }
+                    let answer = server.ask_tv(tv, &call, Value::Null).await;
+                    (answer.status, answer.body["error"].clone())
+                };
                 let signed_out = server.ask_with(&call, Value::Null, &[]).await;
                 assert_eq!(signed_out.status, 401, "{call}");
                 assert_eq!(ask("rf_s_made-up").await.0, 401, "{call}");
@@ -861,14 +900,43 @@ mod tests {
                         "{call} with a key"
                     );
                 }
-                if is(&FOR_EVERYONE) {
-                    let asks = ask(&sam).await == (403, "password_needed".into());
-                    assert_eq!(asks, is(&AFTER_PASSWORD), "{call}");
+                let refused = |code: &str| (403, Value::from(code));
+                if !is(&FROM_ANY_SCREEN) {
+                    // On every one of the household's devices, a screen has to say whom it shows.
+                    for tv in [&picker, &kids, &with_pin] {
+                        assert_eq!(ask(&tv.token).await, refused("profile_changed"), "{call}");
+                    }
+                }
+                if is(&FOR_HOUSEHOLDS) {
+                    for token in [&sam, &admin] {
+                        assert_eq!(ask(token).await, refused("forbidden"), "{call}");
+                    }
+                    for tv in [&picker, &kids, &with_pin] {
+                        let (status, _) = on(tv).await;
+                        assert!(!matches!(status, 401 | 403), "{call}: {status}");
+                    }
                     continue;
                 }
-                assert_eq!(ask(&sam).await, (403, "forbidden".into()), "{call}");
-                if !is(&WITHOUT_PASSWORD) {
-                    assert_eq!(ask(&admin).await, (403, "password_needed".into()), "{call}");
+                if is(&FROM_ANY_SCREEN) {
+                    assert!(on(&picker).await.0 < 300, "{call}");
+                } else {
+                    assert_eq!(on(&picker).await, refused("profile_needed"), "{call}");
+                }
+                if is(&FOR_EVERYONE) {
+                    for answer in [ask(&sam).await, on(&kids).await, on(&with_pin).await] {
+                        let asks = answer == refused("password_needed");
+                        assert_eq!(asks, is(&AFTER_PASSWORD), "{call}");
+                        let others = answer.0 == 401 || answer.0 == 403;
+                        assert_eq!(others, asks, "{call}: {answer:?}");
+                    }
+                    continue;
+                }
+                for answer in [ask(&sam).await, on(&kids).await] {
+                    assert_eq!(answer, refused("forbidden"), "{call}");
+                }
+                for answer in [ask(&admin).await, on(&with_pin).await] {
+                    let asks = answer == refused("password_needed");
+                    assert_eq!(asks, !is(&WITHOUT_PASSWORD), "{call}: {answer:?}");
                 }
             }
         }

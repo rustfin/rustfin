@@ -350,23 +350,47 @@ async fn switch(
     typed: Option<Typed>,
     to: Option<&str>,
 ) -> Result<(Secret, Session), Failure> {
-    // Also before the check, so nobody uses up tries on a profile that wouldn't open anyway.
+    let proof = check(app, by, key, typed, to).await?;
+    save(app, by, key, proof, to).await
+}
+
+/// The first half: takes a while, on purpose.
+async fn check(
+    app: &App,
+    by: &OnHousehold,
+    key: Option<&str>,
+    typed: Option<Typed>,
+    to: Option<&str>,
+) -> Result<Option<Proof>, Failure> {
+    // The rules come first, so nobody uses up the tries of a profile that wouldn't open anyway.
     let mut db = app.db.acquire().await?;
     may_switch(&mut db, by, &by.session, key, to, |_| typed.is_some()).await?;
     drop(db);
-    let proof = match (typed, key) {
-        (Some(Typed::Pin(pin)), Some(key)) => Some(Proof::Pin(check_pin(app, key, &pin).await?)),
-        (Some(Typed::Password(password)), Some(key)) => {
+    let (Some(typed), Some(key)) = (typed, key) else {
+        return Ok(None);
+    };
+    let proof = match typed {
+        Typed::Pin(pin) => Proof::Pin(check_pin(app, key, &pin).await?),
+        Typed::Password(password) => {
             let login = sign_in::check_here(app, &by.session, key, &password).await?;
             let login = login.ok_or_else(|| {
                 Failure::from(ErrorCode::WrongPassword)
                     .message("That is not the password of this profile.")
             })?;
-            Some(Proof::Password(login.password_stamp))
+            Proof::Password(login.password_stamp)
         }
-        _ => None,
     };
+    Ok(Some(proof))
+}
 
+/// The second half, in one write: everything has to be true still.
+async fn save(
+    app: &App,
+    by: &OnHousehold,
+    key: Option<&str>,
+    proof: Option<Proof>,
+    to: Option<&str>,
+) -> Result<(Secret, Session), Failure> {
     let mut change = db::change(&app.db).await?;
     let now = app.clock.now();
     let session = by.session.again(&mut change, now).await?;
@@ -551,4 +575,1215 @@ async fn remove_pin(
     let account = change.account(&id).await?;
     change.save(What::PinRemoved, (&id, &name)).await?;
     Ok(Json(account))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, time::Duration};
+
+    use axum::extract::{ConnectInfo, FromRequestParts};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{
+        clock::{HOUR, MINUTE},
+        testing::{ADMIN_PASSWORD, Answer, HOUSEHOLD_PASSWORD, PASSWORD, TestServer, Tv},
+    };
+
+    const PIN: &str = "271828";
+    const NEW_PASSWORD: &str = "nine red kites over the hill";
+
+    /// A server with a household. In it: alex, an admin; sam, a grown-up; robin and kim, two kids'
+    /// profiles without a password.
+    struct Home {
+        server: TestServer,
+        admin: String,
+        household: String,
+        /// Account IDs by name.
+        ids: HashMap<&'static str, String>,
+    }
+
+    impl Home {
+        async fn new() -> Self {
+            let server = TestServer::new().await;
+            let admin = server.admin().await;
+            let household = server.add_household(&admin, "home").await;
+            let me = server.ask(&admin, "GET /v1/me", Value::Null).await.body;
+            let alex = me["account"]["id"].as_str().unwrap().to_owned();
+            let sam = server.add(&admin, "sam", "regular").await;
+            for id in [&alex, &sam] {
+                let new = json!({"household_id": household});
+                server.change(&admin, id, new).await;
+            }
+            let mut home = Self {
+                ids: HashMap::from([("alex", alex), ("sam", sam)]),
+                server,
+                admin,
+                household,
+            };
+            for (name, cap) in [("robin", 6), ("kim", 12)] {
+                let id = home.add(name, Some(cap)).await;
+                home.ids.insert(name, id);
+            }
+            home
+        }
+
+        /// Adds a person without a password to the household.
+        async fn add(&self, name: &str, cap: Option<u8>) -> String {
+            let new = json!({"name": name, "role": "regular", "rating_cap": cap, "household_id": self.household});
+            let answer = self.server.ask(&self.admin, "POST /v1/accounts", new).await;
+            assert_eq!(answer.status, 201, "{}", answer.body);
+            answer.body["id"].as_str().unwrap().to_owned()
+        }
+
+        async fn tv(&self) -> Tv {
+            self.server.tv("home").await
+        }
+
+        async fn open(&self, tv: &mut Tv, name: &str, body: Value) -> (u16, String) {
+            result(self.server.switch(tv, &self.ids[name], body).await)
+        }
+
+        async fn leave(&self, tv: &mut Tv, name: &str, mut body: Value) -> (u16, String) {
+            body["grown_up"] = json!(self.ids[name]);
+            result(self.server.switch(tv, "", body).await)
+        }
+
+        /// By an admin, to someone. `call` has the method, and what comes after the account.
+        async fn admin_does(&self, call: &str, name: &str, body: Value) -> Answer {
+            let (method, rest) = call.split_once(' ').unwrap();
+            let what = format!("{method} /v1/accounts/{}{rest}", self.ids[name]);
+            self.server.ask(&self.admin, &what, body).await
+        }
+
+        async fn set_pin(&self, name: &str, password: &str, pin: &str) {
+            let token = self.server.sign_in(name, password).await;
+            let sent = json!({"pin": pin});
+            let answer = self.server.ask(&token, "POST /v1/me/pin", sent).await;
+            assert_eq!(answer.status, 204, "{}", answer.body);
+        }
+
+        async fn wrong_pins(&self, name: &str) -> i64 {
+            sqlx::query_scalar("SELECT pin_wrong FROM accounts WHERE name = ?")
+                .bind(name)
+                .fetch_one(&self.server.app.db)
+                .await
+                .unwrap()
+        }
+
+        fn wait(&self, milliseconds: i64) {
+            let time = Duration::from_millis(milliseconds as u64);
+            self.server.app.clock.move_on(time);
+        }
+    }
+
+    /// The status, and the error's code.
+    fn result(answer: Answer) -> (u16, String) {
+        let error = answer.body["error"].as_str().unwrap_or_default();
+        (answer.status, error.to_owned())
+    }
+
+    fn refused(code: &str) -> (u16, String) {
+        (403, code.to_owned())
+    }
+
+    fn done() -> (u16, String) {
+        (200, String::new())
+    }
+
+    fn pin(pin: &str) -> Value {
+        json!({"pin": pin})
+    }
+
+    fn password(password: &str) -> Value {
+        json!({"password": password})
+    }
+
+    /// What the picker shows: names, and what each asks.
+    async fn list(server: &TestServer, tv: &Tv) -> Value {
+        let answer = server.ask_tv(tv, "GET /v1/profiles", Value::Null).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let profiles = answer.body.as_array().unwrap().iter();
+        let line = |profile: &Value| json!([profile["name"], profile["asks"]]);
+        profiles.map(line).collect()
+    }
+
+    /// The device as a route gets it, for what happens between the two halves of a switch.
+    async fn guard(server: &TestServer, tv: &Tv) -> OnHousehold {
+        let peer = std::net::SocketAddr::from(([192, 168, 77, 5], 1));
+        let request = axum::http::Request::get("/")
+            .header("authorization", format!("Bearer {}", tv.token))
+            .header("rustfin-switch-number", &tv.number)
+            .extension(ConnectInfo(peer));
+        let mut parts = request.body(()).unwrap().into_parts().0;
+        let guard = OnHousehold::from_request_parts(&mut parts, &server.app);
+        guard.await.ok().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_child_opens_no_grown_ups_profile_and_nobody_elses_secret_helps() {
+        let home = Home::new().await;
+        home.set_pin("alex", ADMIN_PASSWORD, PIN).await;
+        let mut tv = home.tv().await;
+        assert_eq!(
+            list(&home.server, &tv).await,
+            json!([
+                ["alex", "pin_or_password"],
+                ["kim", "nothing"],
+                ["robin", "nothing"],
+                ["sam", "password"],
+            ])
+        );
+        for (name, body, expected) in [
+            ("alex", json!({}), refused("secret_needed")),
+            ("sam", json!({}), refused("secret_needed")),
+            (
+                "sam",
+                password(HOUSEHOLD_PASSWORD),
+                refused("wrong_password"),
+            ),
+            ("sam", password(ADMIN_PASSWORD), refused("wrong_password")),
+            ("alex", password(PASSWORD), refused("wrong_password")),
+            // Alex's PIN, and sam has none.
+            ("sam", pin(PIN), refused("pin_off")),
+            ("alex", pin("271829"), refused("wrong_pin")),
+            (
+                "alex",
+                json!({"pin": PIN, "password": ADMIN_PASSWORD}),
+                (422, "unprocessable_entity".into()),
+            ),
+        ] {
+            assert_eq!(home.open(&mut tv, name, body.clone()).await, expected);
+            assert_eq!(home.server.watching(&mut tv).await, "", "{name} {body}");
+        }
+        for (name, body) in [
+            ("sam", password(PASSWORD)),
+            ("alex", pin(PIN)),
+            ("alex", password(ADMIN_PASSWORD)),
+            ("robin", json!({})),
+        ] {
+            assert_eq!(home.open(&mut tv, name, body).await, done());
+            assert_eq!(home.server.watching(&mut tv).await, name);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_grown_up_gets_out_of_a_kids_profile_but_signing_out_always_works() {
+        let home = Home::new().await;
+        home.set_pin("sam", PASSWORD, "2580").await;
+        // A child's own secret is no way out either.
+        let link = home
+            .admin_does("POST /reset-link", "kim", Value::Null)
+            .await;
+        let secret = link.body["path"].as_str().unwrap().split_once('#').unwrap();
+        let sent = json!({"secret": secret.1, "password": NEW_PASSWORD});
+        home.server
+            .ask_with("POST /v1/reset-password", sent, &[])
+            .await;
+
+        let mut tv = home.tv().await;
+        assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+        assert_eq!(
+            list(&home.server, &tv).await,
+            json!([["alex", "password"], ["sam", "pin_or_password"]])
+        );
+        for name in ["robin", "kim"] {
+            assert_eq!(
+                home.open(&mut tv, name, json!({})).await,
+                refused("forbidden")
+            );
+        }
+        let kims = password(NEW_PASSWORD);
+        assert_eq!(
+            home.open(&mut tv, "kim", kims.clone()).await,
+            refused("forbidden")
+        );
+        assert_eq!(home.leave(&mut tv, "kim", kims).await, refused("forbidden"));
+        assert_eq!(
+            result(home.server.switch(&mut tv, "", json!({})).await),
+            refused("forbidden")
+        );
+        assert_eq!(
+            home.leave(&mut tv, "sam", json!({})).await,
+            refused("secret_needed")
+        );
+        assert_eq!(
+            home.leave(&mut tv, "sam", password(ADMIN_PASSWORD)).await,
+            refused("wrong_password")
+        );
+        let nobodys = home.server.switch(&mut tv, "", pin("2580")).await;
+        assert_eq!(nobodys.status, 422);
+        assert_eq!(home.server.watching(&mut tv).await, "robin");
+
+        assert_eq!(home.leave(&mut tv, "sam", pin("2580")).await, done());
+        assert_eq!(home.server.watching(&mut tv).await, "");
+        assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+        assert_eq!(
+            home.open(&mut tv, "alex", password(ADMIN_PASSWORD)).await,
+            done()
+        );
+        // From a grown-up's profile everyone gets back to the picker.
+        assert_eq!(
+            result(home.server.switch(&mut tv, "", json!({})).await),
+            done()
+        );
+
+        // Someone who is switched off lets nobody out, and is not on the picker.
+        assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+        home.admin_does("POST /switch-off", "sam", Value::Null)
+            .await;
+        for body in [pin("2580"), password(PASSWORD)] {
+            let not_found = (404, "not_found".into());
+            assert_eq!(
+                home.leave(&mut tv, "sam", body.clone()).await,
+                not_found.clone()
+            );
+            assert_eq!(home.open(&mut tv, "sam", body).await, not_found);
+        }
+        assert_eq!(list(&home.server, &tv).await, json!([["alex", "password"]]));
+        // Without the switch number.
+        let out = home
+            .server
+            .ask(&tv.token, "POST /v1/sign-out", Value::Null)
+            .await;
+        assert_eq!(out.status, 204);
+        let me = home.server.ask(&tv.token, "GET /v1/me", Value::Null).await;
+        assert_eq!(me.status, 401);
+    }
+
+    #[tokio::test]
+    async fn a_household_only_opens_its_own_people() {
+        let home = Home::new().await;
+        let other = home.server.add_household(&home.admin, "cabin").await;
+        let mut there = home.server.tv("cabin").await;
+        assert_eq!(list(&home.server, &there).await, json!([]));
+        assert_eq!(
+            home.open(&mut there, "robin", json!({})).await,
+            (404, "not_found".into())
+        );
+        let to_itself = home.server.switch(&mut there, &other, json!({})).await;
+        assert_eq!(to_itself.status, 404);
+        // No password: only the household's devices open it.
+        let sent = json!({"name": "robin", "password": ""});
+        let direct = home.server.ask_with("POST /v1/tokens", sent, &[]).await;
+        assert_eq!(direct.status, 401);
+    }
+
+    #[tokio::test]
+    async fn without_a_kids_profile_only_admins_and_people_with_a_pin_are_asked() {
+        let home = Home::new().await;
+        for name in ["robin", "kim"] {
+            home.admin_does("DELETE ", name, Value::Null).await;
+        }
+        home.add("guest", None).await;
+        let mut tv = home.tv().await;
+        let asks = |sam: &str| json!([["alex", "password"], ["guest", "nothing"], ["sam", sam]]);
+        assert_eq!(list(&home.server, &tv).await, asks("nothing"));
+        assert_eq!(home.open(&mut tv, "sam", json!({})).await, done());
+        home.set_pin("sam", PASSWORD, "2580").await;
+        assert_eq!(list(&home.server, &tv).await, asks("pin_or_password"));
+        assert_eq!(
+            home.open(&mut tv, "sam", json!({})).await,
+            refused("secret_needed")
+        );
+        let removed = home.admin_does("DELETE /pin", "sam", Value::Null).await;
+        assert_eq!(removed.body["has_pin"], false);
+        assert_eq!(list(&home.server, &tv).await, asks("nothing"));
+    }
+
+    /// Everything is checked again in the write that opens the profile.
+    #[tokio::test]
+    async fn what_changes_while_a_secret_is_checked_counts() {
+        for (what, expected) in [
+            ("nothing", None),
+            ("POST /switch-off", Some(ErrorCode::NotFound)),
+            ("move away", Some(ErrorCode::NotFound)),
+            ("new pin", Some(ErrorCode::SecretNeeded)),
+            ("another tab", Some(ErrorCode::ProfileChanged)),
+            ("household off", Some(ErrorCode::Unauthorized)),
+        ] {
+            let home = Home::new().await;
+            home.set_pin("sam", PASSWORD, "2580").await;
+            let mut tv = home.tv().await;
+            assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+            let by = guard(&home.server, &tv).await;
+            let (app, sam) = (&home.server.app, Some(&*home.ids["sam"]));
+            let typed = Some(Typed::Pin("2580".into()));
+            let proof = check(app, &by, sam, typed, sam).await.unwrap();
+            match what {
+                "nothing" => {}
+                "move away" => {
+                    let nowhere = json!({"household_id": null});
+                    let moved = home.admin_does("PATCH ", "sam", nowhere).await;
+                    assert_eq!(moved.status, 200);
+                }
+                "new pin" => home.set_pin("sam", PASSWORD, "3690").await,
+                "another tab" => {
+                    let left = home.leave(&mut tv, "alex", password(ADMIN_PASSWORD)).await;
+                    assert_eq!(left, done());
+                }
+                "household off" => {
+                    let off = format!("POST /v1/accounts/{}/switch-off", home.household);
+                    home.server.ask(&home.admin, &off, Value::Null).await;
+                }
+                _ => {
+                    home.admin_does(what, "sam", Value::Null).await;
+                }
+            }
+            let saved = save(app, &by, sam, proof, sam).await;
+            let error = saved.err().map(|failure| format!("{:?}", failure.error));
+            assert_eq!(error, expected.map(|code| format!("{code:?}")), "{what}");
+        }
+
+        // The same for a password, and for the lock: the profile got a rating cap meanwhile.
+        let home = Home::new().await;
+        let tv = home.tv().await;
+        let by = guard(&home.server, &tv).await;
+        let (app, sam) = (&home.server.app, Some(&*home.ids["sam"]));
+        let typed = Some(Typed::Password(PASSWORD.into()));
+        let proof = check(app, &by, sam, typed, sam).await.unwrap();
+        let token = home.server.sign_in("sam", PASSWORD).await;
+        let new = json!({"current": PASSWORD, "new": NEW_PASSWORD});
+        let changed = home.server.ask(&token, "POST /v1/me/password", new).await;
+        assert_eq!(changed.status, 204);
+        let late = save(app, &by, sam, proof, sam).await.err().unwrap();
+        assert!(matches!(late.error, ErrorCode::SecretNeeded));
+
+        let mut tv = home.tv().await;
+        assert_eq!(
+            home.open(&mut tv, "sam", password(NEW_PASSWORD)).await,
+            done()
+        );
+        let by = guard(&home.server, &tv).await;
+        assert!(check(app, &by, None, None, None).await.unwrap().is_none());
+        home.server
+            .change(&home.admin, &home.ids["sam"], json!({"rating_cap": 12}))
+            .await;
+        let late = save(app, &by, None, None, None).await.err().unwrap();
+        assert!(matches!(late.error, ErrorCode::Forbidden));
+    }
+
+    #[tokio::test]
+    async fn wrong_pins_count_for_the_profile_on_all_devices_and_never_hold_up_the_password() {
+        let home = Home::new().await;
+        home.set_pin("sam", PASSWORD, "2580").await;
+        let (mut tv, mut tablet) = (home.tv().await, home.tv().await);
+        assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+        // Tries on what wouldn't open anyway aren't counted.
+        let other = home.server.add_household(&home.admin, "cabin").await;
+        let mut elsewhere = home.server.tv("cabin").await;
+        assert_ne!(other, home.household);
+        assert_eq!(home.open(&mut elsewhere, "sam", pin("9999")).await.0, 404);
+        for n in 0..5 {
+            let device = if n % 2 == 0 { &mut tv } else { &mut tablet };
+            assert_eq!(
+                home.open(device, "sam", pin("9999")).await,
+                refused("wrong_pin")
+            );
+        }
+        let wait = async |tv: &mut Tv| {
+            let answer = home.server.switch(tv, &home.ids["sam"], pin("2580")).await;
+            let wait = answer.headers.get("retry-after");
+            let wait = wait.map(|wait| wait.to_str().unwrap().to_owned());
+            (answer.status, wait.unwrap_or_default())
+        };
+        // Also the right one, also on a new sign-in.
+        let mut new = home.tv().await;
+        for device in [&mut tv, &mut tablet, &mut new] {
+            assert_eq!(wait(device).await, (429, "5".into()));
+        }
+        // Nobody else's profile waits.
+        assert_eq!(
+            home.open(&mut tablet, "alex", password(ADMIN_PASSWORD))
+                .await,
+            done()
+        );
+        home.wait(5000);
+        assert_eq!(
+            home.open(&mut tv, "sam", pin("9999")).await,
+            refused("wrong_pin")
+        );
+        assert_eq!(wait(&mut tv).await, (429, "10".into()));
+
+        // The password goes through, and clears it.
+        assert_eq!(home.open(&mut tv, "sam", password(PASSWORD)).await, done());
+        assert_eq!(home.wrong_pins("sam").await, 0);
+        assert_eq!(
+            home.open(&mut tv, "sam", pin("9999")).await,
+            refused("wrong_pin")
+        );
+        assert_eq!(home.open(&mut tv, "sam", pin("2580")).await, done());
+        assert_eq!(home.wrong_pins("sam").await, 0, "in a row");
+    }
+
+    #[tokio::test]
+    async fn a_hundred_wrong_pins_in_a_row_turn_the_pin_off_until_the_password_is_typed() {
+        let home = Home::new().await;
+        for way_back in ["sign in", "confirm", "open", "new password", "new pin"] {
+            home.set_pin("sam", PASSWORD, "2580").await;
+            let token = home.server.sign_in("sam", PASSWORD).await;
+            let wrong = async |count: i64| {
+                sqlx::query("UPDATE accounts SET pin_wrong = ? WHERE name = 'sam'")
+                    .bind(count)
+                    .execute(&home.server.app.db)
+                    .await
+                    .unwrap();
+            };
+            home.wait(15 * MINUTE);
+            let mut tv = home.tv().await;
+            wrong(99).await;
+            assert_eq!(
+                home.open(&mut tv, "sam", pin("9999")).await,
+                refused("wrong_pin")
+            );
+            home.wait(24 * HOUR);
+            // Nor does a new sign-in help.
+            let mut tv = home.tv().await;
+            assert_eq!(
+                home.open(&mut tv, "sam", pin("2580")).await,
+                refused("pin_off")
+            );
+            let picker = list(&home.server, &tv).await;
+            assert_eq!(picker[3], json!(["sam", "password"]));
+
+            let ask = async |token: &str, what: &str, body: Value| {
+                let answer = home.server.ask(token, what, body).await;
+                assert!(answer.status < 300, "{way_back}: {}", answer.body);
+                answer.body
+            };
+            match way_back {
+                "sign in" => {
+                    home.server.sign_in("sam", PASSWORD).await;
+                }
+                "confirm" => {
+                    ask(&token, "POST /v1/me/confirm", password(PASSWORD)).await;
+                }
+                "open" => {
+                    assert_eq!(home.open(&mut tv, "sam", password(PASSWORD)).await, done());
+                }
+                "new password" => {
+                    let admin = home.server.admin().await;
+                    let what = format!("POST /v1/accounts/{}/reset-link", home.ids["sam"]);
+                    let link = ask(&admin, &what, Value::Null).await;
+                    let (_, secret) = link["path"].as_str().unwrap().split_once('#').unwrap();
+                    let sent = json!({"secret": secret, "password": PASSWORD});
+                    ask("", "POST /v1/reset-password", sent).await;
+                }
+                _ => {
+                    // Typed a moment before the last wrong one.
+                    let token = home.server.sign_in("sam", PASSWORD).await;
+                    wrong(100).await;
+                    ask(&token, "POST /v1/me/pin", pin("2580")).await;
+                }
+            }
+            assert_eq!(
+                home.open(&mut tv, "sam", pin("2580")).await,
+                done(),
+                "{way_back}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pins_sent_at_the_same_moment_dont_all_pass() {
+        let home = Home::new().await;
+        home.set_pin("sam", PASSWORD, "2580").await;
+        let tv = home.tv().await;
+        let tries = (0..20).map(async |_| {
+            let (code, _) = home.open(&mut tv.clone(), "sam", pin("9999")).await;
+            code
+        });
+        let codes = futures_util::future::join_all(tries).await;
+        let judged = codes.iter().filter(|code| **code == 403).count();
+        assert!((1..=5).contains(&judged), "{codes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_pin_nobody_looked_at_is_not_counted() {
+        let home = Home::new().await;
+        home.set_pin("sam", PASSWORD, "2580").await;
+        let mut tv = home.tv().await;
+        home.server.app.passwords.be_too_busy();
+        let (code, _) = home.open(&mut tv, "sam", pin("2580")).await;
+        assert_eq!((code, home.wrong_pins("sam").await), (503, 0));
+    }
+
+    #[tokio::test]
+    async fn a_screen_never_acts_for_someone_it_doesnt_show() {
+        let home = Home::new().await;
+        let mut tv = home.tv().await;
+        let picker = tv.clone();
+        assert_eq!(home.open(&mut tv, "sam", password(PASSWORD)).await, done());
+        let sams = tv.clone();
+        assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+        assert_ne!(sams.token, tv.token);
+        assert!(sams.number < tv.number);
+
+        let settings = async |token: &str, number: Option<&str>| {
+            let token = format!("Bearer {token}");
+            let mut headers = vec![("authorization", &*token)];
+            headers.extend(number.map(|number| ("rustfin-switch-number", number)));
+            let what = "PATCH /v1/me/settings";
+            let answer = home.server.ask_with(what, json!({"a": 1}), &headers).await;
+            result(answer)
+        };
+        let changed = refused("profile_changed");
+        // Another tab of the same browser: it has the new cookie and its old number.
+        assert_eq!(settings(&tv.token, Some(&sams.number)).await, changed);
+        assert_eq!(settings(&tv.token, None).await, changed);
+        for wrong in ["", "x", "-1"] {
+            assert_eq!(settings(&tv.token, Some(wrong)).await, changed, "{wrong}");
+        }
+        // A press that was under way during the switch.
+        assert_eq!(settings(&sams.token, Some(&sams.number)).await, changed);
+        // Long gone.
+        let old = settings(&picker.token, Some(&picker.number)).await;
+        assert_eq!(old, (401, "unauthorized".into()));
+        assert_eq!(settings(&tv.token, Some(&tv.number)).await, done());
+
+        // The second half of a double click.
+        let mut late = sams.clone();
+        assert_eq!(home.open(&mut late, "robin", json!({})).await, changed);
+
+        // A direct sign-in never needs the number, but a wrong one is refused there too.
+        home.wait(1);
+        let direct = home.server.sign_in("sam", PASSWORD).await;
+        assert_eq!(settings(&direct, None).await, done());
+        assert_eq!(settings(&direct, Some(&tv.number)).await, changed);
+        let (key, _) = home.server.add_key(&direct).await;
+        assert_eq!(settings(&key, None).await, done());
+        assert_eq!(settings(&key, Some("0")).await, changed);
+        // Nor does a screen from before a sign-out act for whoever signed in after it.
+        let newer = home.tv().await;
+        assert_eq!(
+            result(
+                home.server
+                    .ask_tv(
+                        &Tv {
+                            token: newer.token,
+                            number: picker.number,
+                        },
+                        "GET /v1/profiles",
+                        Value::Null,
+                    )
+                    .await
+            ),
+            changed
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grown_ups_profile_closes_after_4_hours_without_a_person() {
+        let home = Home::new().await;
+        let sams = async || {
+            let mut tv = home.tv().await;
+            assert_eq!(home.open(&mut tv, "sam", password(PASSWORD)).await, done());
+            tv
+        };
+        let by_itself = async |tv: &Tv| {
+            let token = format!("Bearer {}", tv.token);
+            let headers = [
+                ("authorization", &*token),
+                ("rustfin-switch-number", &tv.number),
+                ("rustfin-background", "1"),
+            ];
+            let what = "GET /v1/libraries";
+            result(home.server.ask_with(what, Value::Null, &headers).await)
+        };
+        let press = async |tv: &Tv| {
+            let what = "GET /v1/libraries";
+            result(home.server.ask_tv(tv, what, Value::Null).await)
+        };
+
+        // Used now and then, it stays.
+        let mut tv = sams().await;
+        for _ in 0..3 {
+            home.wait(4 * HOUR - 2 * MINUTE);
+            assert_eq!(press(&tv).await, done());
+        }
+        // A use soon after another one is written too, or this would be too late.
+        home.wait(3 * MINUTE);
+        assert_eq!(press(&tv).await, done());
+        home.wait(4 * HOUR - 2 * MINUTE);
+        assert_eq!(by_itself(&tv).await, done());
+        // What a screen that is out of date sends doesn't keep it open either.
+        let stale = Tv {
+            number: "0".into(),
+            ..tv.clone()
+        };
+        assert_eq!(press(&stale).await, refused("profile_changed"));
+        home.wait(2 * MINUTE);
+        assert_eq!(press(&tv).await, refused("profile_changed"));
+        assert_eq!(press(&tv).await, refused("profile_changed"));
+        assert_eq!(home.server.watching(&mut tv).await, "");
+        assert_eq!(press(&tv).await, refused("profile_needed"));
+
+        // Also when the first to come is the app itself, and it stays closed.
+        let mut tv = sams().await;
+        home.wait(4 * HOUR);
+        assert_eq!(by_itself(&tv).await, refused("profile_changed"));
+        assert_eq!(home.server.watching(&mut tv).await, "");
+
+        // A kids' profile stays, and so does someone who signed in themselves.
+        let mut tv = home.tv().await;
+        assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+        let direct = home.server.sign_in("sam", PASSWORD).await;
+        home.wait(24 * HOUR);
+        assert_eq!(press(&tv).await, done());
+        let me = home.server.ask(&direct, "GET /v1/me", Value::Null).await;
+        assert_eq!(me.body["account"]["name"], "sam");
+    }
+
+    /// Whatever ends a profile does so on every device that shows it, and leaves the others alone.
+    #[tokio::test]
+    async fn a_profile_closes_when_its_person_changes() {
+        for (name, call, body, expected) in [
+            // More rights than when it was opened.
+            ("kim", "PATCH ", json!({"rating_cap": 13}), ""),
+            ("sam", "PATCH ", json!({"role": "admin"}), ""),
+            // Not more: it stays, and is locked from now on.
+            ("kim", "PATCH ", json!({"rating_cap": 11}), "kim"),
+            ("sam", "PATCH ", json!({"rating_cap": 16}), "sam"),
+            ("alex", "PATCH ", json!({"role": "regular"}), "alex"),
+            ("sam", "PATCH ", json!({"name": "sammy"}), "sammy"),
+            // The household's password still works, so only the profile is gone.
+            ("sam", "POST /switch-off", Value::Null, ""),
+            ("sam", "POST /require-password", Value::Null, ""),
+            ("sam", "DELETE ", Value::Null, ""),
+            ("kim", "DELETE ", Value::Null, ""),
+            ("sam", "PATCH ", json!({"household_id": null}), ""),
+            ("sam", "recover", Value::Null, ""),
+        ] {
+            let home = Home::new().await;
+            let strong = json!({"current": PASSWORD, "new": NEW_PASSWORD});
+            let token = home.server.sign_in("sam", PASSWORD).await;
+            let answer = home
+                .server
+                .ask(&token, "POST /v1/me/password", strong)
+                .await;
+            assert_eq!(answer.status, 204);
+            // Someone else has to stay an admin.
+            home.server.add(&home.admin, "guest", "admin").await;
+            let guest = home.server.sign_in("guest", ADMIN_PASSWORD).await;
+
+            let secret = match name {
+                "alex" => password(ADMIN_PASSWORD),
+                "sam" => password(NEW_PASSWORD),
+                _ => json!({}),
+            };
+            let (mut tv, mut other) = (home.tv().await, home.tv().await);
+            assert_eq!(home.open(&mut tv, name, secret).await, done());
+            assert_eq!(home.open(&mut other, "robin", json!({})).await, done());
+            if call == "recover" {
+                home.server.recover(name).await;
+            } else {
+                let (method, rest) = call.split_once(' ').unwrap();
+                let what = format!("{method} /v1/accounts/{}{rest}", home.ids[name]);
+                let answer = home.server.ask(&guest, &what, body.clone()).await;
+                assert_eq!(answer.status, 200, "{}", answer.body);
+            }
+            let press = home
+                .server
+                .ask_tv(&tv, "GET /v1/libraries", Value::Null)
+                .await;
+            if expected.is_empty() {
+                assert_eq!(result(press), refused("profile_changed"), "{call} {body}");
+            } else {
+                assert_eq!(result(press), done(), "{call} {body}");
+            }
+            assert_eq!(
+                home.server.watching(&mut tv).await,
+                expected,
+                "{call} {body}"
+            );
+            assert_eq!(home.server.watching(&mut other).await, "robin");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kids_profile_is_locked_from_the_moment_it_has_a_rating_cap() {
+        let home = Home::new().await;
+        let mut tv = home.tv().await;
+        assert_eq!(home.open(&mut tv, "sam", password(PASSWORD)).await, done());
+        home.server
+            .change(&home.admin, &home.ids["sam"], json!({"rating_cap": 16}))
+            .await;
+        let leave = home.server.switch(&mut tv, "", json!({})).await;
+        assert_eq!(result(leave), refused("forbidden"));
+    }
+
+    #[tokio::test]
+    async fn a_new_password_closes_that_persons_profile_on_the_other_devices() {
+        let home = Home::new().await;
+        let (mut here, mut there) = (home.tv().await, home.tv().await);
+        for tv in [&mut here, &mut there] {
+            assert_eq!(home.open(tv, "sam", password(PASSWORD)).await, done());
+        }
+        let direct = home.server.sign_in("sam", PASSWORD).await;
+        let new = json!({"current": PASSWORD, "new": NEW_PASSWORD});
+        let changed = home.server.ask_tv(&here, "POST /v1/me/password", new).await;
+        assert_eq!(changed.status, 204);
+        assert_eq!(home.server.watching(&mut here).await, "sam");
+        assert_eq!(home.server.watching(&mut there).await, "");
+        let me = home.server.ask(&direct, "GET /v1/me", Value::Null).await;
+        assert_eq!(me.status, 401);
+    }
+
+    /// Whoever only knew the old password is out, and so is whoever they let in.
+    #[tokio::test]
+    async fn what_ends_a_household_signs_out_every_device_it_signed_in() {
+        for what in [
+            "new password",
+            "POST /switch-off",
+            "POST /require-password",
+            "DELETE ",
+        ] {
+            let home = Home::new().await;
+            let (mut tv, picker) = (home.tv().await, home.tv().await);
+            assert_eq!(home.open(&mut tv, "sam", password(PASSWORD)).await, done());
+            let direct = home.server.sign_in("sam", PASSWORD).await;
+            let account = format!("/v1/accounts/{}", home.household);
+            if what == "new password" {
+                let link = format!("POST {account}/reset-link");
+                let link = home.server.ask(&home.admin, &link, Value::Null).await;
+                let (_, secret) = link.body["path"].as_str().unwrap().split_once('#').unwrap();
+                let weak = json!({"secret": secret, "password": "short"});
+                let sent = json!({"secret": secret, "password": PASSWORD});
+                for (sent, status) in [(weak, 422), (sent, 200)] {
+                    let what = "POST /v1/reset-password";
+                    let answer = home.server.ask_with(what, sent, &[]).await;
+                    assert_eq!(answer.status, status, "{}", answer.body);
+                }
+                let old = json!({"name": "home", "password": HOUSEHOLD_PASSWORD});
+                let old = home.server.ask_with("POST /v1/tokens", old, &[]).await;
+                assert_eq!(old.status, 401);
+            } else {
+                let (method, rest) = what.split_once(' ').unwrap();
+                let call = format!("{method} {account}{rest}");
+                let answer = home.server.ask(&home.admin, &call, Value::Null).await;
+                assert_eq!(answer.status, 200, "{}", answer.body);
+                assert_eq!(answer.body["still_let_in_by"], Value::Null);
+            }
+            for (token, status) in [(&tv.token, 401), (&picker.token, 401), (&direct, 200)] {
+                let me = home.server.ask(token, "GET /v1/me", Value::Null).await;
+                assert_eq!(me.status, status, "{what}");
+            }
+            // Its people stay.
+            let everyone = home
+                .server
+                .ask(&home.admin, "GET /v1/accounts", Value::Null)
+                .await;
+            let everyone = everyone.body.as_array().unwrap().clone();
+            let robin = everyone.iter().find(|one| one["name"] == "robin").unwrap();
+            let its = if what == "DELETE " {
+                Value::Null
+            } else {
+                json!(home.household)
+            };
+            assert_eq!(robin["household_id"], its, "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admin_reads_that_the_households_password_still_lets_someone_in() {
+        let home = Home::new().await;
+        let let_in = json!({"id": home.household, "name": "home"});
+        for (what, name, expected) in [
+            ("POST /switch-off", "sam", let_in.clone()),
+            ("POST /require-password", "sam", let_in.clone()),
+            ("DELETE ", "sam", let_in),
+            ("household off", "", Value::Null),
+            ("POST /switch-off", "robin", Value::Null),
+            ("DELETE ", "robin", Value::Null),
+        ] {
+            if what == "household off" {
+                let off = format!("POST /v1/accounts/{}/switch-off", home.household);
+                home.server.ask(&home.admin, &off, Value::Null).await;
+                continue;
+            }
+            let answer = home.admin_does(what, name, Value::Null).await;
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert_eq!(answer.body["still_let_in_by"], expected, "{what} {name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nobody_without_a_password_or_a_cap_stays_beside_a_kids_profile() {
+        let home = Home::new().await;
+        let (server, admin) = (&home.server, &home.admin);
+        let conflict = |answer: Answer, names: Value| {
+            assert_eq!(answer.status, 409, "{}", answer.body);
+            assert_eq!(answer.body["names"], names);
+        };
+        let new = |name: &str, more: Value| {
+            let mut new = json!({"name": name, "role": "regular"});
+            new.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            new
+        };
+        let inside = json!({"household_id": home.household});
+        // Adding one, moving one in, and taking a cap away.
+        let added = server
+            .ask(admin, "POST /v1/accounts", new("guest", inside.clone()))
+            .await;
+        conflict(added, json!(["guest"]));
+        let guest = server
+            .ask(admin, "POST /v1/accounts", new("guest", json!({})))
+            .await;
+        let guest = guest.body["id"].as_str().unwrap().to_owned();
+        let guests = format!("PATCH /v1/accounts/{guest}");
+        conflict(
+            server.ask(admin, &guests, inside.clone()).await,
+            json!(["guest"]),
+        );
+        let no_cap = json!({"rating_cap": null});
+        conflict(
+            home.admin_does("PATCH ", "kim", no_cap.clone()).await,
+            json!(["kim"]),
+        );
+        // Both at once is fine.
+        let as_a_kid = json!({"household_id": home.household, "rating_cap": 6});
+        assert_eq!(server.ask(admin, &guests, as_a_kid).await.status, 200);
+
+        // Setting a cap, and moving a kids' profile in. Being switched off is no excuse.
+        let cabin = server.add_household(admin, "cabin").await;
+        let to_cabin = json!({"household_id": cabin, "rating_cap": null});
+        assert_eq!(server.ask(admin, &guests, to_cabin).await.status, 200);
+        let off = format!("POST /v1/accounts/{guest}/switch-off");
+        assert_eq!(server.ask(admin, &off, Value::Null).await.status, 200);
+        let kid = json!({"household_id": cabin, "rating_cap": 6});
+        conflict(
+            server
+                .ask(admin, "POST /v1/accounts", new("a kid", kid))
+                .await,
+            json!(["guest"]),
+        );
+        let to_cabin = json!({"household_id": cabin});
+        conflict(
+            home.admin_does("PATCH ", "robin", to_cabin.clone()).await,
+            json!(["guest"]),
+        );
+        assert_eq!(home.admin_does("PATCH ", "sam", to_cabin).await.status, 200);
+        let cap = json!({"rating_cap": 6});
+        conflict(
+            home.admin_does("PATCH ", "sam", cap).await,
+            json!(["guest"]),
+        );
+
+        // Taking a password away: no route does it, but none could.
+        let parts = axum::http::Request::get("/")
+            .header("authorization", format!("Bearer {admin}"))
+            .extension(ConnectInfo(std::net::SocketAddr::from((
+                [192, 168, 77, 5],
+                1,
+            ))));
+        let mut parts = parts.body(()).unwrap().into_parts().0;
+        let by = ConfirmedAdmin::from_request_parts(&mut parts, &server.app);
+        let by = by.await.ok().unwrap();
+        home.server
+            .change(admin, &home.ids["sam"], inside.clone())
+            .await;
+        let mut change = Change::start(&server.app, &by).await.unwrap();
+        sqlx::query(
+            "UPDATE accounts SET password_hash = NULL, password_stamp = NULL WHERE name = 'sam'",
+        )
+        .execute(&mut **change)
+        .await
+        .unwrap();
+        let late = change.save(What::PasswordChanged, ("", "")).await;
+        assert_eq!(late.err().unwrap().names, ["sam"]);
+
+        // A restored database can hold one, and then other changes still work.
+        sqlx::query(
+            "UPDATE accounts SET password_hash = NULL, password_stamp = NULL WHERE name = 'sam'",
+        )
+        .execute(&server.app.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            home.admin_does("PATCH ", "robin", json!({"rating_cap": 7}))
+                .await
+                .status,
+            200
+        );
+        let mut tv = home.tv().await;
+        assert_eq!(
+            home.open(&mut tv, "sam", json!({})).await,
+            refused("secret_needed")
+        );
+        assert_eq!(
+            home.open(&mut tv, "sam", password("")).await,
+            refused("wrong_password")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_password_counts_only_for_its_own_person_until_the_next_switch() {
+        let home = Home::new().await;
+        home.set_pin("alex", ADMIN_PASSWORD, PIN).await;
+        let mut tv = home.tv().await;
+        let keys = async |tv: &Tv| {
+            let answer = home
+                .server
+                .ask_tv(tv, "GET /v1/api-keys", Value::Null)
+                .await;
+            result(answer)
+        };
+        let confirm = async |tv: &Tv, typed: &str| {
+            let what = "POST /v1/me/confirm";
+            result(home.server.ask_tv(tv, what, password(typed)).await)
+        };
+        let needed = refused("password_needed");
+        assert_eq!(home.open(&mut tv, "alex", pin(PIN)).await, done());
+        assert_eq!(keys(&tv).await, needed, "a PIN is not enough");
+        for wrong in [HOUSEHOLD_PASSWORD, PASSWORD, PIN] {
+            assert_eq!(confirm(&tv, wrong).await, refused("wrong_password"));
+        }
+        assert_eq!(confirm(&tv, ADMIN_PASSWORD).await.0, 204);
+        assert_eq!(keys(&tv).await, done());
+        // The same person again, after someone else could have sat down.
+        assert_eq!(home.open(&mut tv, "alex", pin(PIN)).await, done());
+        assert_eq!(keys(&tv).await, needed);
+        let alexs = password(ADMIN_PASSWORD);
+        assert_eq!(home.open(&mut tv, "alex", alexs.clone()).await, done());
+        assert_eq!(keys(&tv).await, done());
+
+        // Sam becomes an admin later: alex's password said nothing about sam.
+        let new = json!({"current": PASSWORD, "new": NEW_PASSWORD});
+        let token = home.server.sign_in("sam", PASSWORD).await;
+        home.server.ask(&token, "POST /v1/me/password", new).await;
+        home.set_pin("sam", NEW_PASSWORD, PIN).await;
+        home.server
+            .change(&home.admin, &home.ids["sam"], json!({"role": "admin"}))
+            .await;
+        assert_eq!(home.open(&mut tv, "sam", pin(PIN)).await, done());
+        assert_eq!(keys(&tv).await, needed);
+        assert_eq!(confirm(&tv, ADMIN_PASSWORD).await.0, 403);
+    }
+
+    #[tokio::test]
+    async fn a_password_checked_before_a_switch_confirms_nobody_after_it() {
+        let home = Home::new().await;
+        let mut tv = home.tv().await;
+        assert_eq!(
+            home.open(&mut tv, "alex", password(ADMIN_PASSWORD)).await,
+            done()
+        );
+        let late = guard(&home.server, &tv).await.session;
+        let mut db = home.server.app.db.acquire().await.unwrap();
+        let now = home.server.app.clock.now();
+        assert!(late.again(&mut db, now).await.is_ok());
+        // An unused profile keeps its token, so here only the number tells.
+        sqlx::query("UPDATE sessions SET watching_id = NULL WHERE id = ?")
+            .bind(&late.id)
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        let refused = late.again(&mut db, now).await.err().unwrap();
+        assert!(matches!(refused.error, ErrorCode::ProfileChanged));
+    }
+
+    #[tokio::test]
+    async fn a_pin_is_hard_enough_and_only_for_someone_with_a_password() {
+        let home = Home::new().await;
+        let sam = home.server.sign_in("sam", PASSWORD).await;
+        let set = async |token: &str, typed: &str| {
+            let what = "POST /v1/me/pin";
+            home.server.ask(token, what, pin(typed)).await.status
+        };
+        for (typed, for_sam, for_alex) in [
+            ("2580", 204, 422),
+            ("25801", 204, 422),
+            (PIN, 204, 204),
+            ("27182845", 204, 204),
+            ("112233", 204, 204),
+            ("258", 422, 422),
+            ("271828459", 422, 422),
+            ("27182a", 422, 422),
+            ("\u{0662}\u{0667}\u{0661}\u{0668}", 422, 422),
+            ("777777", 422, 422),
+            ("234567", 422, 422),
+            ("876543", 422, 422),
+            ("890123", 422, 422),
+            ("272727", 422, 422),
+        ] {
+            assert_eq!(set(&sam, typed).await, for_sam, "{typed}");
+            assert_eq!(set(&home.admin, typed).await, for_alex, "{typed}");
+        }
+        // It signs nobody in.
+        let sent = json!({"name": "sam", "password": "27182845"});
+        let answer = home.server.ask_with("POST /v1/tokens", sent, &[]).await;
+        assert_eq!(answer.status, 401);
+        let mut tv = home.tv().await;
+        assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
+        let robins = home.server.ask_tv(&tv, "POST /v1/me/pin", pin(PIN)).await;
+        assert_eq!(result(robins), refused("password_needed"));
+        let db = &home.server.app.db;
+        let past_the_routes =
+            sqlx::query("UPDATE accounts SET pin_hash = 'x', pin_stamp = 'x' WHERE name = 'robin'");
+        assert!(past_the_routes.execute(db).await.is_err());
+        let stored: String = sqlx::query_scalar("SELECT pin_hash FROM accounts WHERE name = 'sam'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert!(stored.starts_with("$argon2id$"));
+    }
+
+    #[tokio::test]
+    async fn becoming_an_admin_takes_a_short_pin_away() {
+        let home = Home::new().await;
+        let token = home.server.sign_in("sam", PASSWORD).await;
+        let new = json!({"current": PASSWORD, "new": NEW_PASSWORD});
+        home.server.ask(&token, "POST /v1/me/password", new).await;
+        for (typed, stays) in [("25801", false), (PIN, true)] {
+            home.server
+                .change(&home.admin, &home.ids["sam"], json!({"role": "regular"}))
+                .await;
+            home.set_pin("sam", NEW_PASSWORD, typed).await;
+            let admin = json!({"role": "admin"});
+            let answer = home.admin_does("PATCH ", "sam", admin).await;
+            assert_eq!(answer.body["has_pin"], stays, "{}", answer.body);
+        }
+        // One that was judged by the other rule a moment before.
+        let passwords = &home.server.app.passwords;
+        let short = passwords.make_pin(&"2580".into(), Role::Regular).await;
+        let mut db = home.server.app.db.acquire().await.unwrap();
+        let late = save_pin(&mut db, &home.ids["sam"], &short.unwrap()).await;
+        assert!(matches!(late.err().unwrap().error, ErrorCode::Conflict));
+        drop(db);
+        home.server.recover("sam").await;
+        assert_eq!(home.wrong_pins("sam").await, 0);
+        let has_pin: bool =
+            sqlx::query_scalar("SELECT pin_hash IS NOT NULL FROM accounts WHERE name = 'sam'")
+                .fetch_one(&home.server.app.db)
+                .await
+                .unwrap();
+        assert!(!has_pin, "recover-admin clears it");
+    }
+
+    #[tokio::test]
+    async fn a_household_has_a_name_and_a_password_and_nothing_else() {
+        let home = Home::new().await;
+        let (server, admin) = (&home.server, &home.admin);
+        let add = async |name: &str, password: &str| {
+            let new = json!({"name": name, "password": password});
+            server.ask(admin, "POST /v1/households", new).await.status
+        };
+        assert_eq!(add("HOME", HOUSEHOLD_PASSWORD).await, 409);
+        assert_eq!(add("alex", HOUSEHOLD_PASSWORD).await, 409);
+        assert_eq!(add("cabin", "short").await, 422);
+        let what = format!("PATCH /v1/accounts/{}", home.household);
+        let change = async |new: Value| server.ask(admin, &what, new).await;
+        for new in [
+            json!({"role": "admin"}),
+            json!({"role": "regular"}),
+            json!({"rating_cap": 6}),
+            json!({"libraries": []}),
+            json!({"household_id": home.household}),
+        ] {
+            assert_eq!(change(new.clone()).await.status, 422, "{new}");
+        }
+        let renamed = change(json!({"name": "our home"})).await.body;
+        assert_eq!(
+            json!([
+                renamed["name"],
+                renamed["role"],
+                renamed["has_password"],
+                renamed["libraries"]
+            ]),
+            json!(["our home", null, true, []])
+        );
+        // Only a household has people.
+        for not_one in ["none", &home.ids["alex"]] {
+            let into = json!({"household_id": not_one});
+            assert_eq!(home.admin_does("PATCH ", "sam", into).await.status, 422);
+        }
+        // It counts as nobody's admin, and can't become one.
+        let password = ADMIN_PASSWORD.into();
+        let made = server.app.passwords.make(&password, "x", Role::Admin);
+        let password = made.await.unwrap();
+        let refused = accounts::recover_admin(&server.app.db, "Our Home", &password, 0).await;
+        assert_eq!(refused.err().unwrap().names, ["alex"]);
+        let tv = server.tv("our home").await;
+        assert_eq!(list(server, &tv).await.as_array().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn admins_see_who_signed_a_device_in_and_who_is_watching() {
+        let home = Home::new().await;
+        let mut tv = home.tv().await;
+        home.tv().await;
+        assert_eq!(home.open(&mut tv, "sam", password(PASSWORD)).await, done());
+        let phone = home.server.sign_in("sam", PASSWORD).await;
+        let list = async |answer: Answer| {
+            let mut lines: Vec<String> = answer
+                .body
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|device| {
+                    let json = [&device["account_name"], &device["watching_name"]];
+                    json!(json).to_string()
+                })
+                .collect();
+            lines.sort();
+            lines
+        };
+        let all = "GET /v1/devices";
+        let all = list(home.server.ask(&home.admin, all, Value::Null).await).await;
+        assert_eq!(
+            all,
+            [
+                r#"["alex","alex"]"#,
+                r#"["home","sam"]"#,
+                r#"["home",null]"#,
+                r#"["sam","sam"]"#
+            ]
+        );
+        let mine = "GET /v1/me/devices";
+        for answer in [
+            home.server.ask(&phone, mine, Value::Null).await,
+            home.server.ask_tv(&tv, mine, Value::Null).await,
+        ] {
+            assert_eq!(list(answer).await, [r#"["sam","sam"]"#]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_browser_gets_its_new_token_only_as_a_cookie() {
+        let home = Home::new().await;
+        let host = ("host", "192.168.1.2:8420");
+        let sent = json!({"name": "home", "password": HOUSEHOLD_PASSWORD});
+        let answer = home
+            .server
+            .ask_with("POST /v1/sign-in", sent, &[host])
+            .await;
+        let cookie_of = |answer: &Answer| {
+            let cookie = answer.headers["set-cookie"].to_str().unwrap();
+            cookie.split(';').next().unwrap().to_owned()
+        };
+        let (old, number) = (cookie_of(&answer), answer.body["switch_number"].to_string());
+        let headers = [host, ("cookie", &*old), ("rustfin-switch-number", &*number)];
+        let what = format!("POST /v1/profiles/{}/open", home.ids["robin"]);
+        let answer = home.server.ask_with(&what, json!({}), &headers).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.body["token"], Value::Null);
+        assert!(!answer.body.to_string().contains("rf_s_"));
+        let new = cookie_of(&answer);
+        assert_ne!(new, old);
+        let me = home
+            .server
+            .ask_with("GET /v1/me", Value::Null, &[host, ("cookie", &new)])
+            .await;
+        assert_eq!(me.body["account"]["name"], "robin");
+        assert_eq!(me.body["household"]["name"], "home");
+        // An app gets it in the answer, and no cookie.
+        let mut tv = home.tv().await;
+        let answer = home
+            .server
+            .switch(&mut tv, &home.ids["robin"], json!({}))
+            .await;
+        assert!(!answer.headers.contains_key("set-cookie"));
+    }
 }

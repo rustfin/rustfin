@@ -1058,6 +1058,50 @@ mod tests {
         assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 204);
         let (removed, _) = record(&server).await;
         assert_eq!((removed, keys().await), (added + 1, "[],[]".into()));
+
+        // The household and the PIN, each on its own.
+        let robins = async || -> (Option<String>, Option<String>) {
+            record(&server).await;
+            let line = "SELECT r.household_id, r.pin_stamp FROM access_record r JOIN accounts a
+                 ON a.id = r.account_id WHERE a.name = 'robin'";
+            sqlx::query_as(line)
+                .fetch_one(&server.app.db)
+                .await
+                .unwrap()
+        };
+        let household = server.add_household(&admin, "home").await;
+        let (_, lines) = record(&server).await;
+        let home = lines.iter().find(|line| line.0 == "home").unwrap();
+        assert_eq!(home.2, "household");
+        let db = &server.app.db;
+        let robin: String = sqlx::query_scalar("SELECT id FROM accounts WHERE name = 'robin'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        let inside = json!({"household_id": household});
+        server.change(&admin, &robin, inside).await;
+        assert_eq!(robins().await, (Some(household.clone()), None));
+        let remove = format!("DELETE /v1/accounts/{household}");
+        assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 200);
+        assert_eq!(robins().await, (None, None));
+
+        let password = PASSWORD.into();
+        let made = server.app.passwords.make(&password, "", Role::Regular);
+        let password = made.await.unwrap();
+        set_password(&mut db.acquire().await.unwrap(), &robin, &password, None)
+            .await
+            .unwrap();
+        let token = server.sign_in("robin", PASSWORD).await;
+        let mut stamps = Vec::new();
+        for _ in 0..2 {
+            let pin = json!({"pin": "2580"});
+            server.ask(&token, "POST /v1/me/pin", pin).await;
+            stamps.push(robins().await.1.unwrap());
+        }
+        assert_ne!(stamps[0], stamps[1], "a new one each time");
+        let no_pin = format!("DELETE /v1/accounts/{robin}/pin");
+        assert_eq!(server.ask(&admin, &no_pin, Value::Null).await.status, 200);
+        assert_eq!(robins().await, (None, None));
     }
 
     #[tokio::test]
