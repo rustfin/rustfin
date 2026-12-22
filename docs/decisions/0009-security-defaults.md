@@ -1,0 +1,136 @@
+# 0009: Security defaults
+
+- Status: decided
+- Date: 2026-12-21
+- Spec: #11
+
+## Context
+
+The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rules for stage 1. This file records why each number was chosen and the traps that would break it. The spec wins over this file. How the rules behave together is modelled in [docs/flows](../flows/README.md).
+
+"Judgement" means no source gives the number: we chose it. Source links are for the fact beside them, not proof that our number is right.
+
+## Decision
+
+### Numbers
+
+| What | Value | Reason | Basis |
+|---|---|---|---|
+| Ports | 8420 `http://`, 8421 HTTPS, both changeable | Fixed defaults for the image and guides | judgement |
+| Admin password | At least 15 characters, `zxcvbn` score 3 | No second factor exists | 15: [NIST 800-63B](https://pages.nist.gov/800-63-4/sp800-63b.html), [OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html). Score: judgement |
+| Other passwords | At least 8, score 2 | The account can only watch, and is typed on a TV | judgement, below NIST's 15 |
+| PIN | 4 to 8 digits, admins at least 6 | Quick on a TV; a PIN never signs anyone in | judgement |
+| PIN wrong tries | 5 free, waits up to 15 minutes, off after 100 in a row | A child can delay a grown-up, never lock them out | 100 is [NIST's](https://pages.nist.gov/800-63-4/sp800-63b.html) cap; rest judgement |
+| Password wrong tries | 5 free per account and network, waits 5 seconds up to 15 minutes. After 50 in an hour on one account, networks where it is not signed in share one try a minute | Slows guessing without letting a stranger lock out the owner ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)) | judgement |
+| Password hash | Argon2id, 19 MiB, at most 2 at once | [OWASP's minimum](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html); memory target in [0007](0007-target-numbers.md) | 2 at once: judgement |
+| Session | Ends after 90 days unused, or 1 year | Monthly typing on a TV pushes people to weak passwords | judgement, longer than NIST |
+| Password again | If not typed on this device in 15 minutes | A PIN or a borrowed device must not reach security settings | judgement |
+| Profile back to picker | 4 hours unused | A child should not find a grown-up's profile open | judgement |
+| Setup code | 16 characters (80 bits) | Too long to guess | judgement |
+| Restore confirm step | 15 minutes, then setup reopens | An abandoned restore must not hold setup | judgement |
+| Links | Invite 7 days, reset 24 hours | A week to accept; a reset is more sensitive | 24 h: NIST's limit for an emailed code. 7 days: judgement |
+| Video pass | Ends after 2 hours of silence or 24 hours | A film with a dinner break must survive | judgement |
+| Update check | Once a day | Often enough to hear of a security release | judgement |
+
+Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jellyfin's PBKDF2-SHA512 at 210,000 rounds. Not measured on ARM or a small NAS.
+
+### Rules and why
+
+| Rule | Why |
+|---|---|
+| Web app uses an HttpOnly, `SameSite=Strict` cookie; everything else `Authorization: Bearer`, never in a URL | Scripts cannot read the cookie; URLs get logged ([RFC 6750 2.3](https://www.rfc-editor.org/rfc/rfc6750#section-2.3)) |
+| A change sent with the cookie is accepted only from our own pages | Stops forged requests (`tower_http::csrf::CsrfLayer`) |
+| Trusted websites list is empty by default, exact addresses only | A listed site still needs a token |
+| Sessions, API keys and links stored only as hashes | A leaked database gives no usable token |
+| Secrets in links go after `#` | Browsers never send that part |
+| Opening a link uses nothing up | Previews and mail scanners open links ([Slack](https://api.slack.com/robots), [report](https://community.ibm.com/community/user/blogs/akshat-rastogi/2025/06/20/safe-links-and-one-time-tokens-in-v10010)) |
+| Links are built from the configured address, never the request's | A forged `Host` would redirect the secret ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)) |
+| Wrong tries counted per account and network, never per address alone | Behind a proxy or Docker everyone can share one address |
+| Not sure means not home: default gateway, unlisted forwarded header | See the Docker trap below. Read forwarded addresses only from trusted proxies ([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For)) |
+| Tailscale's range is home only when listed | Providers use the [same range](https://www.rfc-editor.org/rfc/rfc6598) for shared addresses |
+| Setup page answers only at an IP address, `localhost` or the public address | A DNS rebinding attack needs a name |
+| Backups hold no sessions, passes, links, TLS keys, DNS token or provider keys | Backups end up on shares and cloud drives; a DNS token gives away the domain |
+| A backup file is treated as hostile; FFmpeg path never comes from it or `/v1` | A path to a program runs any program |
+| Cloudflare for DNS only, never proxying video | Its rules restrict that |
+
+## Traps
+
+Tested means run in Chromium 160, Firefox 162, WebKit 27.2 (Playwright 1.66.0) or glibc 2.39, on one computer with no containers or real devices.
+
+### Memory (tested)
+
+- glibc keeps each thread's 19 MiB after Argon2: 21 MiB after one thread, 154 after eight.
+- Fixing the threshold at 1 MiB through `MALLOC_MMAP_THRESHOLD_` brought it back to 2 MiB.
+- In the program, call `mallopt(M_MMAP_THRESHOLD, ...)` once at start ([mallopt(3)](https://man7.org/linux/man-pages/man3/mallopt.3.html)). That call itself is not tried. Recheck with another allocator.
+- `zxcvbn` keeps 8 MiB after the first check.
+
+### Cookies and requests (tested)
+
+- On plain `http://` at a home address, browsers drop `Secure` and `__Host-` cookies: mark the cookie `Secure` only over HTTPS.
+- Cookies ignore ports: another app at the same address receives ours ([spec 8.5](https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-22.txt)). CSRF checks stop forged requests, not reading. Recommend a hostname for Rustfin alone.
+- On plain HTTP, browsers send no `Sec-Fetch-Site`; only `Origin` against `Host` protects.
+- A proxy that rewrites `Host` over plain HTTP gets 403 on our own page: add the public address with `add_trusted_origin` and name the fix in the error.
+- `capacitor://localhost` and `null` cannot be added as trusted origins. When `Authorization` is present, drop `Cookie`, `Origin` and `Sec-Fetch-Site` before the CSRF layer.
+- `Referrer-Policy: no-referrer` turns `Origin` into `null` for form posts, and for `mode: "same-origin"` requests in Firefox and WebKit. Use `Referrer-Policy: same-origin`.
+
+### Page security policy (tested)
+
+- SvelteKit's start page has an inline script; `csp: { mode: "hash" }` puts its hash in a `<meta>` tag.
+- A server header with `default-src 'self'` as well stops the app from starting: both policies must allow a thing and the header lacks the hash. Keep the header to `frame-ancestors 'none'; object-src 'none'` (`frame-ancestors` only works as a header).
+- A fixed `style="..."` in a Svelte file is silently ignored in Firefox. Use classes or `style:`.
+- Subtitles (JASSUB) need `'wasm-unsafe-eval'`; hls.js needs `worker-src blob:` and `media-src blob:`.
+
+### Docker and visitor addresses (from docs, not run)
+
+| Route in | Address the server sees |
+|---|---|
+| Docker on Linux, IPv4 | The real one |
+| Docker on Linux, IPv6 to an IPv4 network | The gateway ([Docker](https://docs.docker.com/engine/network/port-publishing/), [measured by others](https://prata0x.com/homelab/docker-ipv6-client-source-address)) |
+| The Docker machine's own `localhost` | The gateway |
+| [Rootless Docker](https://docs.docker.com/engine/security/rootless/troubleshoot/) | Not passed on by default |
+| Host networking | The real one |
+
+So "private address means home" would open the setup page to the IPv6 internet. A proxy that adds no header and rewrites `Host` to an address still looks home ([the model breaks here](../flows/links-setup/README.md)); the setup code still protects the claim.
+
+### Logs
+
+- `tower-http`'s trace layer logs full addresses by default: replace the span, log the route pattern.
+- Owners' proxies will log video pass addresses ([nginx](https://nginx.org/en/docs/http/ngx_http_log_module.html), [Caddy](https://caddyserver.com/docs/caddyfile/directives/log)). Keep passes under `/s/` so a guide can switch logging off there.
+
+### Backups (not tried unless said)
+
+- Use `zip` 9.0.5 or newer. Never `ZipArchive::extract` or `ZipStreamReader`: 2026 [advisories](https://rustsec.org/packages/zip.html), including writing outside the folder. Read each entry and write it to a path we choose.
+- Refuse unknown names, `..`, absolute paths, duplicates, links and entries longer than declared. Count real bytes.
+- Opening an untrusted database: `trusted_schema=OFF`, `cell_size_check=ON`, `mmap_size=0`, then `integrity_check` ([SQLite](https://sqlite.org/security.html)). Refuse any table, view or trigger our migrations would not make: a planted trigger could add an admin later.
+- `synchronous=NORMAL` can [lose a confirmed change on power loss](https://sqlite.org/wal.html), bringing a revoked key back: use `FULL` for access changes.
+- `VACUUM INTO` [drops deleted content](https://sqlite.org/lang_vacuum.html), so old secrets do not ride along. An interrupted copy can be broken. Copying this way during parallel writes was tested ([0008](0008-stage-1-tools.md)).
+- Write record files as temporary file, `fsync`, rename, `fsync` the folder ([fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html)).
+- `/config` on a network share is unsafe for [SQLite's write-ahead log](https://www.sqlite.org/wal.html).
+
+## Proposed by research, not in the spec
+
+Use unless a builder finds a reason not to. All judgement except where linked.
+
+| Item | Value |
+|---|---|
+| Tokens | 32 random bytes, a prefix per kind so logs can be filtered, SHA-256 stored ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) asks for 128 bits or more) |
+| Cookie names | `__Host-rustfin` over HTTPS, `rustfin_http` over HTTP |
+| Passwords | Normalize new ones to NFC; check a Jellyfin hash against the bytes as typed first. Longest 256 characters, sign-in body 4 KiB. Unknown name: hash against a dummy |
+| PINs | Refuse one repeated digit, straight runs and repeated pairs |
+| Setup code | Crockford base32 (no I, L, O, U), compared as SHA-256 |
+| Headers | `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cache-Control: no-store` on API answers |
+| Restore limits | 500,000 entries, manifest and settings 1 MiB each, other files 100 MiB, total no more than free space less 1 GiB |
+
+Open: HSTS. One research note says off by default, another says 30 days on the public name with built-in HTTPS. It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so it can break an owner's other plain-HTTP apps. Decide in the HTTPS piece.
+
+## Why
+
+- The server cannot read stored passwords, so strength is judged when a password is set or used.
+- Every rule that protects against a lockout has a way back: the right password clears PIN waits, and `rustfin recover-admin` always ends with a working admin.
+
+## Consequences
+
+- Plain `http://` at home sends passwords and the setup code unencrypted. The docs and the sign-in page say so.
+- Whoever can read the backup folder can guess PINs and weak passwords; whoever can change it can become admin at the next restore.
+- Unverified: Argon2 time on ARM; Docker, rootless, Desktop and Podman addresses (needs a CI test for IPv4, IPv6 and `localhost`); real Safari, TV and Cast devices against the page policy; the Cast script with the policy; JASSUB and hls.js inside a SvelteKit build; whether link-wrapping mail tools keep the part after `#`.
+- Source links come from the research notes; only the `zip` advisories were reopened while writing this.

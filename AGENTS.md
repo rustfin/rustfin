@@ -28,6 +28,7 @@ CI (`.github/workflows/ci.yml`) runs all of these except `cargo build` (clippy a
 - `crates/` — the Rust workspace members. `crates/rustfin-server` builds the `rustfin` binary.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
 - `docs/decisions/` — one numbered record per decision, listed in its README.
+- `docs/flows/`: TLA+ models and charts of the account, restore, link, profile and video pass rules. The spec wins where a model differs.
 - `docs/trials/` — write-ups of stage 0 trials: what was tried, the result, the fallback.
 - `trials/` — throwaway prototypes. Outside the Cargo workspace (`exclude` in `Cargo.toml`), so CI never builds them. Never promote trial code into `crates/`; rewrite it.
 

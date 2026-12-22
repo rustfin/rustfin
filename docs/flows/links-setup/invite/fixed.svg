@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1239 1041" width="1239" height="1041" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="619.5" y="25.6">An invite link, two tabs, a preview and an admin who cancels</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="288.4" y="8" width="321.86" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M288.4,44H610.26" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="449.33" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M241.4,120L241.4,157"/><path class="pele-marker" d="M241.4,164L238.04,156L244.76,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M206.28,208C206.28,217.25 114.26,217.25 114.26,226.5L114.26,285"/><path class="pele-marker" d="M114.26,292L110.9,284L117.62,284Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M276.53,208C276.53,214.44 488.95,220.06 488.95,226.5L488.95,294"/><path class="pele-marker" d="M488.95,301L485.59,293L492.31,293Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M114.26,354L114.26,760.5"/><path class="pele-marker" d="M114.26,767.5L110.9,759.5L117.62,759.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M432.93,345L432.93,358C432.93,390.5 291.89,390.5 291.89,423L291.89,593.5"/><path class="pele-marker" d="M291.89,600.5L288.53,592.5L295.25,592.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M488.95,345L488.95,401C488.95,403.81 746.72,409.44 746.72,412.25L746.72,416"/><path class="pele-marker" d="M746.72,423L743.36,415L750.08,415Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M748.07,467C748.07,491.8 725.09,507 687.6,507C650.11,507 627.13,517.64 627.13,535L627.13,613"/><path class="pele-marker" d="M627.13,620L623.77,612L630.49,612Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M764.07,423L764.07,376C764.07,370.09 544.96,363.91 544.96,358L544.96,352"/><path class="pele-marker" d="M544.96,345L548.32,353L541.6,353Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M764.07,467C764.07,501 885.01,501 885.01,535L885.01,604"/><path class="pele-marker" d="M885.01,611L881.65,603L888.37,603Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M732.07,467C732.07,484.36 667.95,495 563.33,495C458.71,495 394.59,510.2 394.59,535L394.59,593.5"/><path class="pele-marker" d="M394.59,600.5L391.23,592.5L397.95,592.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M627.13,664L627.13,829.5C627.13,865 747.92,865 747.92,900.5L747.92,906.5"/><path class="pele-marker" d="M747.92,913.5L744.56,905.5L751.28,905.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M877.01,673L877.01,829.5C877.01,865 857.84,865 857.84,900.5L857.84,906.5"/><path class="pele-marker" d="M857.84,913.5L854.48,905.5L861.2,905.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M973.88,673L973.88,742C973.88,748.94 1041.61,748.94 1041.61,755.88L1041.61,760.5"/><path class="pele-marker" d="M1041.61,767.5L1038.25,759.5L1044.97,759.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge13"><path d="M326.22,683.5L326.22,742C326.22,747.75 192.29,750.13 192.29,755.88L192.29,760.5"/><path class="pele-marker" d="M192.29,767.5L188.93,759.5L195.65,759.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge14"><path d="M780.07,467C780.07,506 1126.9,506 1126.9,545L1126.9,760.5"/><path class="pele-marker" d="M1126.9,767.5L1123.54,759.5L1130.26,759.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge15"><path d="M1093.21,829.5L1093.21,888C1093.21,891.51 873.84,898.36 873.84,901.88L873.84,906.5"/><path class="pele-marker" d="M873.84,913.5L870.48,905.5L877.2,905.5Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="21.56" y="228.5" width="185.41" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="114.26" y="242.4">the admin cancels or the link</tspan><tspan x="114.26" y="260.4">runs out</tspan></text></g><g class="pele-edge-label" data-id="edge2"><rect x="432.03" y="236" width="113.84" height="21" rx="3" fill="var(--_bg)"/><text x="488.95" y="251.4" text-anchor="middle">you open the link</text></g><g class="pele-edge-label" data-id="edge3"><rect x="57.34" y="434.5" width="113.84" height="21" rx="3" fill="var(--_bg)"/><text x="114.26" y="449.9" text-anchor="middle">you open the link</text></g><g class="pele-edge-label" data-id="edge4"><rect x="199.18" y="427" width="185.41" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="291.89" y="440.9">the admin cancels or the link</tspan><tspan x="291.89" y="458.9">runs out</tspan></text></g><g class="pele-edge-label" data-id="edge5"><rect x="453.05" y="378" width="71.8" height="21" rx="3" fill="var(--_bg)"/><text x="488.95" y="393.4" text-anchor="middle">press Join</text></g><g class="pele-edge-label" data-id="edge6"><rect x="525.07" y="537" width="204.11" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="627.13" y="550.9">account saved and link used up</tspan><tspan x="627.13" y="568.9">together</tspan></text></g><g class="pele-edge-label" data-id="edge7"><rect x="702.49" y="378" width="123.15" height="21" rx="3" fill="var(--_bg)"/><text x="764.07" y="393.4" text-anchor="middle">the server crashes</text></g><g class="pele-edge-label" data-id="edge8"><rect x="784.51" y="544.5" width="200.99" height="21" rx="3" fill="var(--_bg)"/><text x="885.01" y="559.9" text-anchor="middle">saved, but the answer gets lost</text></g><g class="pele-edge-label" data-id="edge9"><rect x="301.89" y="537" width="185.41" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="394.59" y="550.9">the admin cancels or the link</tspan><tspan x="394.59" y="568.9">runs out</tspan></text></g><g class="pele-edge-label" data-id="edge10"><rect x="570.21" y="788" width="113.84" height="21" rx="3" fill="var(--_bg)"/><text x="627.13" y="803.4" text-anchor="middle">you open the link</text></g><g class="pele-edge-label" data-id="edge11"><rect x="820.09" y="788" width="113.84" height="21" rx="3" fill="var(--_bg)"/><text x="877.01" y="803.4" text-anchor="middle">you open the link</text></g><g class="pele-edge-label" data-id="edge12"><rect x="887.01" y="704" width="173.75" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="973.88" y="717.9">you open the link or Join is</tspan><tspan x="973.88" y="735.9">refused</tspan></text></g><g class="pele-edge-label" data-id="edge13"><rect x="226.5" y="704" width="199.44" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="326.22" y="717.9">Join is refused or you open the</tspan><tspan x="326.22" y="735.9">link</tspan></text></g><g class="pele-edge-label" data-id="edge14"><rect x="1024.84" y="624" width="204.11" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1126.9" y="637.9">account saved and link used up</tspan><tspan x="1126.9" y="655.9">together</tspan></text></g><g class="pele-edge-label" data-id="edge15"><rect x="1006.34" y="850" width="173.75" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1093.21" y="863.9">you open the link or Join is</tspan><tspan x="1093.21" y="881.9">refused</tspan></text></g></g><g class="pele-nodes"><g class="pele-node pele-state blue" data-id="s0" transform="translate(241.4,186)"><rect x="-87.13" y="-22" width="174.26" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Link sent, still works</text></g><g class="pele-node pele-state tan" data-id="s1" transform="translate(114.26,323)"><rect x="-106.26" y="-31" width="212.53" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Link is dead: cancelled or</tspan><tspan x="0" y="16.1">ran out</tspan></text></g><g class="pele-node pele-state blue" data-id="s2" transform="translate(488.95,323)"><rect x="-108.02" y="-22" width="216.03" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Form open, link still works</text></g><g class="pele-node pele-state tan" data-id="s3" transform="translate(326.22,642)"><rect x="-110.26" y="-41.5" width="220.53" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">Link is dead: cancelled or</tspan><tspan x="0" y="5.6">ran out, form still open in a</tspan><tspan x="0" y="26.6">tab</tspan></text></g><g class="pele-node pele-state tan" data-id="s4" transform="translate(138.03,798.5)"><rect x="-106.26" y="-31" width="212.53" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Link is dead: cancelled or</tspan><tspan x="0" y="16.1">ran out, the page says so</tspan></text></g><g class="pele-node pele-state blue" data-id="s5" transform="translate(756.07,445)"><rect x="-61.35" y="-22" width="122.7" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Join pressed</text></g><g class="pele-node pele-state teal" data-id="s6" transform="translate(627.13,642)"><rect x="-108.05" y="-22" width="216.1" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Joined, the link is used up</text></g><g class="pele-node pele-state teal" data-id="s7" transform="translate(885.01,642)"><rect x="-109.83" y="-31" width="219.66" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Joined, but the answer got</tspan><tspan x="0" y="16.1">lost</tspan></text></g><g class="pele-node pele-state teal" data-id="s8" transform="translate(801.3,955)"><rect x="-105.38" y="-41.5" width="210.75" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">Joined, another try is told</tspan><tspan x="0" y="5.6">'already used. Was that</tspan><tspan x="0" y="26.6">you? Sign in'</tspan></text></g><g class="pele-node pele-state teal" data-id="s9" transform="translate(1093.21,798.5)"><rect x="-103.6" y="-31" width="207.2" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Joined, a second tab still</tspan><tspan x="0" y="16.1">shows the form</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(241.4,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state teal" data-id="lg0" transform="translate(341.75,82)"><rect x="-37.34" y="-22" width="74.69" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">joined</text></g><g class="pele-node pele-state blue" data-id="lg1" transform="translate(452.88,82)"><rect x="-33.79" y="-22" width="67.58" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">open</text></g><g class="pele-node pele-state tan" data-id="lg2" transform="translate(560.47,82)"><rect x="-33.79" y="-22" width="67.58" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">dead</text></g></g></g></svg>

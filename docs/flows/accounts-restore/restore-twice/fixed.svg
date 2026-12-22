@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1186 751" width="1186" height="751" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="593" y="25.6">One person through two backups and any number of restores</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="689.97" y="8" width="304.03" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M689.97,44H994" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="841.98" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M642.97,120L642.97,157"/><path class="pele-marker" d="M642.97,164L639.61,156L646.33,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M642.97,208L642.97,270"/><path class="pele-marker" d="M642.97,277L639.61,269L646.33,269Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M626.97,321L626.97,333.25C626.97,343.02 531.19,349 374.93,349C218.66,349 122.89,368.76 122.89,401L122.89,483"/><path class="pele-marker" d="M122.89,490L119.53,482L126.25,482Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M626.97,321L626.97,334C626.97,350.74 567.42,361 470.28,361C373.13,361 313.59,376.2 313.59,401L313.59,474"/><path class="pele-marker" d="M313.59,481L310.23,473L316.95,473Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M110.89,534L110.89,623C110.89,625.99 280.45,631.26 280.45,634.25L280.45,638"/><path class="pele-marker" d="M280.45,645L277.09,637L283.81,637Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M389.41,481L389.41,471.38C389.41,467.07 531.85,463.3 531.85,459L531.85,401C531.85,383.64 551.95,373 584.74,373C617.53,373 637.63,358.18 637.63,334L637.63,328"/><path class="pele-marker" d="M637.63,321L640.99,329L634.27,329Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M396.98,645L396.98,632C396.98,623 642.34,617.5 642.34,608.5L642.34,415.5C642.34,374.75 637.63,374.75 637.63,334L637.63,328"/><path class="pele-marker" d="M637.63,321L640.99,329L634.27,329Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M338.72,645L338.72,565C338.72,558.88 126.89,553.12 126.89,547L126.89,541"/><path class="pele-marker" d="M126.89,534L130.25,542L123.53,542Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M648.3,321L648.3,334C648.3,354.46 687.41,367 751.22,367C815.03,367 854.14,379.92 854.14,401L854.14,474"/><path class="pele-marker" d="M854.14,481L850.78,473L857.5,473Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M906.64,481L906.64,471.38C906.64,467.74 1075.13,462.64 1075.13,459L1075.13,401C1075.13,372.48 996.06,355 867.05,355C738.04,355 658.97,347.02 658.97,334L658.97,328"/><path class="pele-marker" d="M658.97,321L662.33,329L655.61,329Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="585.28" y="228.5" width="115.38" height="21" rx="3" fill="var(--_bg)"/><text x="642.97" y="243.9" text-anchor="middle">admin adds them</text></g><g class="pele-edge-label" data-id="edge2"><rect x="53.54" y="419.5" width="138.7" height="21" rx="3" fill="var(--_bg)"/><text x="122.89" y="434.9" text-anchor="middle">admin removes them</text></g><g class="pele-edge-label" data-id="edge3"><rect x="215.82" y="419.5" width="195.53" height="21" rx="3" fill="var(--_bg)"/><text x="313.59" y="434.9" text-anchor="middle">restore a backup without them</text></g><g class="pele-edge-label" data-id="edge4"><rect x="10" y="567" width="201.77" height="54" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="110.89" y="580.9">restore a backup that has them</tspan><tspan x="110.89" y="598.9">on or restore a backup that has</tspan><tspan x="110.89" y="616.9">them off</tspan></text></g><g class="pele-edge-label" data-id="edge5"><rect x="431.35" y="412" width="200.99" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="531.85" y="425.9">restore a backup that has them</tspan><tspan x="531.85" y="443.9">on</tspan></text></g><g class="pele-edge-label" data-id="edge6"><rect x="564.81" y="501.5" width="155.06" height="21" rx="3" fill="var(--_bg)"/><text x="642.34" y="516.9" text-anchor="middle">admin lets them back in</text></g><g class="pele-edge-label" data-id="edge7"><rect x="240.95" y="583.5" width="195.53" height="21" rx="3" fill="var(--_bg)"/><text x="338.72" y="598.9" text-anchor="middle">restore a backup without them</text></g><g class="pele-edge-label" data-id="edge8"><rect x="753.65" y="412" width="200.99" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="854.14" y="425.9">restore a backup that has them</tspan><tspan x="854.14" y="443.9">off</tspan></text></g><g class="pele-edge-label" data-id="edge9"><rect x="974.64" y="403" width="200.99" height="54" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1075.13" y="416.9">admin lets them back in or</tspan><tspan x="1075.13" y="434.9">restore a backup that has them</tspan><tspan x="1075.13" y="452.9">on</tspan></text></g></g><g class="pele-nodes"><g class="pele-node pele-state tan" data-id="s0" transform="translate(642.97,186)"><rect x="-65.81" y="-22" width="131.62" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Not added yet</text></g><g class="pele-node pele-state teal" data-id="s1" transform="translate(642.97,299)"><rect x="-28" y="-22" width="56" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">On</text></g><g class="pele-node pele-state tan" data-id="s2" transform="translate(122.89,512)"><rect x="-50.23" y="-22" width="100.46" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Removed</text></g><g class="pele-node pele-state tan" data-id="s3" transform="translate(329.36,512)"><rect x="-112.05" y="-31" width="224.1" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Not in the restored backup,</tspan><tspan x="0" y="16.1">record remembers them</tspan></text></g><g class="pele-node pele-state orange" data-id="s4" transform="translate(338.72,676)"><rect x="-110.26" y="-31" width="220.53" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Removed, listed as</tspan><tspan x="0" y="16.1">switched off after a restore</tspan></text></g><g class="pele-node pele-state orange" data-id="s5" transform="translate(862.14,512)"><rect x="-96.5" y="-31" width="192.99" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Off again, because the</tspan><tspan x="0" y="16.1">backup had them off</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(642.97,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state teal" data-id="lg0" transform="translate(733.97,82)"><rect x="-28" y="-22" width="56" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">on</text></g><g class="pele-node pele-state orange" data-id="lg1" transform="translate(829.97,82)"><rect x="-28" y="-22" width="56" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">off</text></g><g class="pele-node pele-state tan" data-id="lg2" transform="translate(937.98,82)"><rect x="-40.02" y="-22" width="80.03" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">absent</text></g></g></g></svg>

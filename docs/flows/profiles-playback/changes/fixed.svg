@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1443 944" width="1443" height="944" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="721.5" y="25.6">Dad changes Ella's profile while the TV is on it</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="665.25" y="8" width="591.58" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M665.25,44H1256.84" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="961.04" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M618.25,120L618.25,157"/><path class="pele-marker" d="M618.25,164L614.89,156L621.61,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M634.25,226L634.25,273C634.25,275.81 964.23,281.44 964.23,284.25L964.23,288"/><path class="pele-marker" d="M964.23,295L960.87,287L967.59,287Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M581.59,226L581.59,238.31C581.59,242.3 265.53,250.27 265.53,254.25L265.53,357C265.53,385 483.65,385 483.65,413L483.65,419"/><path class="pele-marker" d="M483.65,426L480.29,418L487.01,418Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M549.59,226L549.59,239C549.59,265.72 80.14,268.28 80.14,295L80.14,654"/><path class="pele-marker" d="M80.14,661L76.78,653L83.5,653Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M1034.69,295L1034.69,248C1034.69,245.19 654.92,239.56 654.92,236.75L654.92,233"/><path class="pele-marker" d="M654.92,226L658.28,234L651.56,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M964.23,357L964.23,365.09C964.23,367.7 620.51,372.9 620.51,375.5L620.51,400.5C620.51,407.44 572.97,407.44 572.97,414.38L572.97,419"/><path class="pele-marker" d="M572.97,426L569.61,418L576.33,418Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M1089.14,357L1089.14,370C1089.14,398 1192.02,398 1192.02,426L1192.02,763.75C1192.02,794.38 712.17,794.38 712.17,825L712.17,831"/><path class="pele-marker" d="M712.17,838L708.81,830L715.53,830Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M528.31,426L528.31,254.25C528.31,246.28 597.59,246.28 597.59,238.31L597.59,233"/><path class="pele-marker" d="M597.59,226L600.95,234L594.23,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M475.65,488L475.65,501C475.65,514.02 431.91,522 360.56,522C289.21,522 245.48,539.48 245.48,568L245.48,593C245.48,620.5 222.01,620.5 222.01,648L222.01,654"/><path class="pele-marker" d="M222.01,661L218.65,653L225.37,653Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M556.97,488L556.97,501C556.97,525.18 577.01,540 609.7,540C642.39,540 662.42,550.64 662.42,568L662.42,654"/><path class="pele-marker" d="M662.42,661L659.06,653L665.78,653Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M165.33,661L165.33,295C165.33,267 565.59,267 565.59,239L565.59,233"/><path class="pele-marker" d="M565.59,226L568.95,234L562.23,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M238.01,661L238.01,648.75C238.01,638.99 272.17,633 327.91,633C383.65,633 417.82,617.8 417.82,593L417.82,568C417.82,546.92 431.84,534 454.73,534C477.62,534 491.65,521.46 491.65,501L491.65,495"/><path class="pele-marker" d="M491.65,488L495.01,496L488.29,496Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M143.9,723L143.9,770C143.9,794.8 232.36,810 376.7,810C521.03,810 609.49,815.99 609.5,825.75L609.5,831"/><path class="pele-marker" d="M609.5,838L606.14,830L612.86,830Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge13"><path d="M775.74,661L775.74,648C775.74,620.5 849.31,620.5 849.31,593L849.31,568C849.31,543.2 796.81,528 711.14,528C625.48,528 572.97,517.74 572.97,501L572.97,495"/><path class="pele-marker" d="M572.97,488L576.33,496L569.61,496Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge14"><path d="M791.74,661L791.74,648C791.74,617.38 1026.69,617.38 1026.69,586.75L1026.69,364"/><path class="pele-marker" d="M1026.69,357L1030.04,365L1023.33,365Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge15"><path d="M724.4,723L724.4,770C724.4,787.36 716,798 702.29,798C688.58,798 680.17,808.26 680.17,825L680.17,831"/><path class="pele-marker" d="M680.17,838L676.81,830L683.53,830Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge16"><path d="M728.17,838L728.17,825C728.17,801.15 1357.35,787.6 1357.35,763.75L1357.35,254.25C1357.35,250.27 670.92,242.3 670.92,238.31L670.92,233"/><path class="pele-marker" d="M670.92,226L674.28,234L667.56,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge17"><path d="M696.17,838L696.17,825.75C696.17,815.99 744.01,810 822.06,810C900.1,810 947.94,792.43 947.94,763.75L947.94,574.25C947.94,538.14 879.74,516 768.46,516C657.18,516 588.97,510.02 588.97,500.25L588.97,495"/><path class="pele-marker" d="M588.97,488L592.33,496L585.61,496Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge18"><path d="M625.5,838L625.5,825C625.49,808.26 557.23,798 445.85,798C334.47,798 266.21,787.36 266.21,770L266.21,745C266.21,739.38 214.54,739.38 214.54,733.75L214.54,730"/><path class="pele-marker" d="M214.54,723L217.9,731L211.18,731Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="589.41" y="250" width="89.69" height="21" rx="3" fill="var(--_bg)"/><text x="634.25" y="265.4" text-anchor="middle">Ella is picked</text></g><g class="pele-edge-label" data-id="edge2"><rect x="183.33" y="315.5" width="164.39" height="21" rx="3" fill="var(--_bg)"/><text x="265.53" y="330.9" text-anchor="middle">Dad makes her an admin</text></g><g class="pele-edge-label" data-id="edge3"><rect x="10" y="315.5" width="140.29" height="21" rx="3" fill="var(--_bg)"/><text x="80.14" y="330.9" text-anchor="middle">Dad sets a rating cap</text></g><g class="pele-edge-label" data-id="edge4"><rect x="953.48" y="250" width="162.41" height="21" rx="3" fill="var(--_bg)"/><text x="1034.69" y="265.4" text-anchor="middle">back to Who's watching?</text></g><g class="pele-edge-label" data-id="edge5"><rect x="538.31" y="377.5" width="164.39" height="21" rx="3" fill="var(--_bg)"/><text x="620.51" y="392.9" text-anchor="middle">Dad makes her an admin</text></g><g class="pele-edge-label" data-id="edge6"><rect x="1121.88" y="446.5" width="140.29" height="21" rx="3" fill="var(--_bg)"/><text x="1192.02" y="461.9" text-anchor="middle">Dad sets a rating cap</text></g><g class="pele-edge-label" data-id="edge7"><rect x="453.12" y="315.5" width="150.38" height="21" rx="3" fill="var(--_bg)"/><text x="528.31" y="330.9" text-anchor="middle">Dad makes her regular</text></g><g class="pele-edge-label" data-id="edge8"><rect x="175.33" y="570" width="140.29" height="21" rx="3" fill="var(--_bg)"/><text x="245.48" y="585.4" text-anchor="middle">Dad sets a rating cap</text></g><g class="pele-edge-label" data-id="edge9"><rect x="576.73" y="570" width="171.38" height="21" rx="3" fill="var(--_bg)"/><text x="662.42" y="585.4" text-anchor="middle">Ella, with PIN or password</text></g><g class="pele-edge-label" data-id="edge10"><rect x="90.14" y="446.5" width="150.38" height="21" rx="3" fill="var(--_bg)"/><text x="165.33" y="461.9" text-anchor="middle">Dad makes her regular</text></g><g class="pele-edge-label" data-id="edge11"><rect x="335.62" y="570" width="164.39" height="21" rx="3" fill="var(--_bg)"/><text x="417.82" y="585.4" text-anchor="middle">Dad makes her an admin</text></g><g class="pele-edge-label" data-id="edge12"><rect x="99.05" y="747" width="89.69" height="21" rx="3" fill="var(--_bg)"/><text x="143.9" y="762.4" text-anchor="middle">Ella is picked</text></g><g class="pele-edge-label" data-id="edge13"><rect x="768.11" y="570" width="162.41" height="21" rx="3" fill="var(--_bg)"/><text x="849.31" y="585.4" text-anchor="middle">back to Who's watching?</text></g><g class="pele-edge-label" data-id="edge14"><rect x="951.49" y="446.5" width="150.38" height="21" rx="3" fill="var(--_bg)"/><text x="1026.69" y="461.9" text-anchor="middle">Dad makes her regular</text></g><g class="pele-edge-label" data-id="edge15"><rect x="654.25" y="747" width="140.29" height="21" rx="3" fill="var(--_bg)"/><text x="724.4" y="762.4" text-anchor="middle">Dad sets a rating cap</text></g><g class="pele-edge-label" data-id="edge16"><rect x="1282.16" y="446.5" width="150.38" height="21" rx="3" fill="var(--_bg)"/><text x="1357.35" y="461.9" text-anchor="middle">Dad makes her regular</text></g><g class="pele-edge-label" data-id="edge17"><rect x="865.74" y="681.5" width="164.39" height="21" rx="3" fill="var(--_bg)"/><text x="947.94" y="696.9" text-anchor="middle">Dad makes her an admin</text></g><g class="pele-edge-label" data-id="edge18"><rect x="208.74" y="747" width="114.93" height="21" rx="3" fill="var(--_bg)"/><text x="266.21" y="762.4" text-anchor="middle">a grown-up's PIN</text></g></g><g class="pele-nodes"><g class="pele-node pele-state blue" data-id="s0" transform="translate(618.25,195)"><rect x="-96.66" y="-31" width="193.33" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Who's watching? (Ella:</tspan><tspan x="0" y="16.1">regular profile)</tspan></text></g><g class="pele-node pele-state teal" data-id="s1" transform="translate(1026.69,326)"><rect x="-114.46" y="-31" width="228.91" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">On Ella's regular profile, not</tspan><tspan x="0" y="16.1">locked</tspan></text></g><g class="pele-node pele-state blue" data-id="s2" transform="translate(528.31,457)"><rect x="-96.66" y="-31" width="193.33" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Who's watching? (Ella:</tspan><tspan x="0" y="16.1">admin profile)</tspan></text></g><g class="pele-node pele-state blue" data-id="s3" transform="translate(151.9,692)"><rect x="-114.64" y="-31" width="229.28" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Who's watching? (Ella: kids'</tspan><tspan x="0" y="16.1">profile)</tspan></text></g><g class="pele-node pele-state purple" data-id="s4" transform="translate(724.4,692)"><rect x="-111.34" y="-31" width="222.69" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">On Ella's admin profile, not</tspan><tspan x="0" y="16.1">locked, PIN typed</tspan></text></g><g class="pele-node pele-state yellow" data-id="s5" transform="translate(657.46,869)"><rect x="-91.97" y="-31" width="183.94" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">On Ella's kids' profile,</tspan><tspan x="0" y="16.1">locked</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(618.25,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state blue" data-id="lg0" transform="translate(718.59,82)"><rect x="-37.34" y="-22" width="74.67" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">picker</text></g><g class="pele-node pele-state yellow" data-id="lg1" transform="translate(851.68,82)"><rect x="-55.76" y="-22" width="111.52" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">kids' profile</text></g><g class="pele-node pele-state teal" data-id="lg2" transform="translate(1012.35,82)"><rect x="-64.9" y="-22" width="129.81" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">regular profile</text></g><g class="pele-node pele-state purple" data-id="lg3" transform="translate(1179.04,82)"><rect x="-61.79" y="-22" width="123.58" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">admin profile</text></g></g></g></svg>

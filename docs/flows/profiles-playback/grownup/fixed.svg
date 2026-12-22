@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1398 655" width="1398" height="655" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="699" y="25.6">The family TV: who can open which profile</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="779.56" y="8" width="601.78" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M779.56,44H1381.34" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="1080.45" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M732.56,120L732.56,157"/><path class="pele-marker" d="M732.56,164L729.2,156L735.92,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M716.56,208L716.56,221C716.56,237.74 688.92,248 643.83,248C598.74,248 571.11,258.64 571.11,276L571.11,316"/><path class="pele-marker" d="M571.11,323L567.75,315L574.47,315Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M605.99,323L605.99,313.38C605.99,308.54 732.56,305.84 732.56,301L732.56,215"/><path class="pele-marker" d="M732.56,208L735.92,216L729.2,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M535.54,367L535.54,379.25C535.54,389.01 459.29,395 334.88,395C210.46,395 134.21,414.76 134.21,447L134.21,487C134.21,520.5 149.19,520.5 149.19,554L149.19,560"/><path class="pele-marker" d="M149.19,567L145.83,559L152.55,559Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M567.54,367L567.54,407C567.54,427 539.52,427 539.52,447L539.52,487C539.52,520.5 725.7,520.5 725.7,554L725.7,560"/><path class="pele-marker" d="M725.7,567L722.34,559L729.06,559Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M605.99,367L605.99,380C605.99,396.74 668,407 769.18,407C870.36,407 932.37,422.2 932.37,447L932.37,487C932.37,504.36 953.1,515 986.92,515C1020.74,515 1041.47,529.82 1041.47,554L1041.47,560"/><path class="pele-marker" d="M1041.47,567L1038.11,559L1044.83,559Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M133.19,567L133.19,554C133.19,515.5 64.19,515.5 64.19,477L64.19,282.25C64.19,253.58 185.1,236 382.38,236C579.65,236 700.56,230.02 700.56,220.25L700.56,215"/><path class="pele-marker" d="M700.56,208L703.92,216L697.2,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M212.6,567L212.6,554C212.6,520.5 314.89,520.5 314.89,487L314.89,447C314.89,422.2 359.85,407 433.22,407C506.58,407 551.54,396.74 551.54,380L551.54,374"/><path class="pele-marker" d="M551.54,367L554.9,375L548.18,375Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M764.24,567L764.24,554C764.24,537.26 847.98,527 984.62,527C1121.26,527 1205.01,508 1205.01,477L1205.01,282.25C1205.01,261.02 1118.28,248 976.78,248C835.29,248 748.56,237.74 748.56,221L748.56,215"/><path class="pele-marker" d="M748.56,208L751.92,216L745.2,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M748.24,567L748.24,554C748.24,520.5 764.15,520.5 764.15,487L764.15,447C764.15,429.64 731.06,419 677.07,419C623.08,419 589.99,404.18 589.99,380L589.99,374"/><path class="pele-marker" d="M589.99,367L593.35,375L586.63,375Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M1158.74,567L1158.74,554.75C1158.74,544.99 1191.92,539 1246.06,539C1300.2,539 1333.39,515.44 1333.39,477L1333.39,282.25C1333.39,253.58 1225.31,236 1048.97,236C872.64,236 764.56,230.02 764.56,220.25L764.56,215"/><path class="pele-marker" d="M764.56,208L767.92,216L761.2,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M1097.47,567L1097.47,447C1097.47,414.76 1007.13,395 859.73,395C712.33,395 621.99,389.02 621.99,379.25L621.99,374"/><path class="pele-marker" d="M621.99,367L625.35,375L618.63,375Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="483.84" y="278" width="174.53" height="21" rx="3" fill="var(--_bg)"/><text x="571.11" y="293.4" text-anchor="middle">household password typed</text></g><g class="pele-edge-label" data-id="edge2"><rect x="678.37" y="278" width="108.38" height="21" rx="3" fill="var(--_bg)"/><text x="732.56" y="293.4" text-anchor="middle">device signs out</text></g><g class="pele-edge-label" data-id="edge3"><rect x="74.19" y="456.5" width="120.04" height="21" rx="3" fill="var(--_bg)"/><text x="134.21" y="471.9" text-anchor="middle">Dad types his PIN</text></g><g class="pele-edge-label" data-id="edge4"><rect x="435.54" y="456.5" width="207.95" height="21" rx="3" fill="var(--_bg)"/><text x="539.52" y="471.9" text-anchor="middle">Mum types her PIN or password</text></g><g class="pele-edge-label" data-id="edge5"><rect x="884.8" y="456.5" width="95.14" height="21" rx="3" fill="var(--_bg)"/><text x="932.37" y="471.9" text-anchor="middle">Sam is picked</text></g><g class="pele-edge-label" data-id="edge6"><rect x="10" y="334.5" width="108.38" height="21" rx="3" fill="var(--_bg)"/><text x="64.19" y="349.9" text-anchor="middle">device signs out</text></g><g class="pele-edge-label" data-id="edge7"><rect x="214.23" y="449" width="201.31" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="314.89" y="462.9">back to Who's watching? or left</tspan><tspan x="314.89" y="480.9">alone for hours</tspan></text></g><g class="pele-edge-label" data-id="edge8"><rect x="1150.82" y="334.5" width="108.38" height="21" rx="3" fill="var(--_bg)"/><text x="1205.01" y="349.9" text-anchor="middle">device signs out</text></g><g class="pele-edge-label" data-id="edge9"><rect x="663.49" y="449" width="201.31" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="764.15" y="462.9">back to Who's watching? or left</tspan><tspan x="764.15" y="480.9">alone for hours</tspan></text></g><g class="pele-edge-label" data-id="edge10"><rect x="1279.2" y="334.5" width="108.38" height="21" rx="3" fill="var(--_bg)"/><text x="1333.39" y="349.9" text-anchor="middle">device signs out</text></g><g class="pele-edge-label" data-id="edge11"><rect x="999.94" y="456.5" width="195.07" height="21" rx="3" fill="var(--_bg)"/><text x="1097.47" y="471.9" text-anchor="middle">a grown-up's PIN or password</text></g></g><g class="pele-nodes"><g class="pele-node pele-state tan" data-id="s0" transform="translate(732.56,186)"><rect x="-54.25" y="-22" width="108.5" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Signed out</text></g><g class="pele-node pele-state blue" data-id="s1" transform="translate(581.77,345)"><rect x="-76.22" y="-22" width="152.43" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Who's watching?</text></g><g class="pele-node pele-state teal" data-id="s2" transform="translate(180.38,589)"><rect x="-84.22" y="-22" width="168.43" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Dad's admin profile</text></g><g class="pele-node pele-state teal" data-id="s3" transform="translate(737.02,589)"><rect x="-63.31" y="-22" width="126.62" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Mum's profile</text></g><g class="pele-node pele-state yellow" data-id="s4" transform="translate(1100.11,589)"><rect x="-110.63" y="-22" width="221.26" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Sam's kids' profile (locked)</text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(732.56,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state tan" data-id="lg0" transform="translate(848.47,82)"><rect x="-52.91" y="-22" width="105.82" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">signed out</text></g><g class="pele-node pele-state blue" data-id="lg1" transform="translate(978.72,82)"><rect x="-37.34" y="-22" width="74.67" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">picker</text></g><g class="pele-node pele-state yellow" data-id="lg2" transform="translate(1111.82,82)"><rect x="-55.76" y="-22" width="111.52" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">kids' profile</text></g><g class="pele-node pele-state teal" data-id="lg3" transform="translate(1286.46,82)"><rect x="-78.88" y="-22" width="157.76" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">grown-up's profile</text></g></g></g></svg>

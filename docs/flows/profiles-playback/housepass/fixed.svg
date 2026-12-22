@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1047 1129" width="1047" height="1129" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="523.5" y="25.6">The household password is changed after a babysitter knew it</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="377.74" y="8" width="660.59" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M377.74,44H1038.33" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="708.03" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M330.74,120L330.74,157"/><path class="pele-marker" d="M330.74,164L327.38,156L334.1,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M322.74,208L322.74,270C322.74,275.21 419.98,276.04 419.98,281.25L419.98,285"/><path class="pele-marker" d="M419.98,292L416.62,284L423.34,284Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M268.48,208L268.48,221C268.48,230.5 150.07,230.5 150.07,240L150.07,416"/><path class="pele-marker" d="M150.07,423L146.71,415L153.43,415Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M400.99,208L400.99,221C400.99,225.75 746.23,235.25 746.23,240L746.23,725.5C746.23,732.26 446.8,741.24 446.8,748L446.8,754"/><path class="pele-marker" d="M446.8,761L443.44,753L450.16,753Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M486.24,292L486.24,230C486.24,225 384.99,223.75 384.99,218.75L384.99,215"/><path class="pele-marker" d="M384.99,208L388.35,216L381.63,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M433.03,354L433.03,397.5C433.03,400.97 206.1,407.91 206.1,411.38L206.1,416"/><path class="pele-marker" d="M206.1,423L202.74,415L209.46,415Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M531.45,354L531.45,725.5C531.45,736.75 430.8,736.75 430.8,748L430.8,754"/><path class="pele-marker" d="M430.8,761L427.44,753L434.16,753Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M107.39,485L107.39,725.5C107.39,734.52 331.87,738.98 331.87,748L331.87,754"/><path class="pele-marker" d="M331.87,761L328.51,753L335.23,753Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M198.1,485L198.1,498C198.1,514.74 211.33,525 232.91,525C254.5,525 267.73,535.64 267.73,553L267.73,608"/><path class="pele-marker" d="M267.73,615L264.37,607L271.09,607Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M386.76,823L386.76,885"/><path class="pele-marker" d="M386.76,892L383.4,884L390.12,884Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M428.02,615L428.02,553C428.02,528.2 387.37,513 321.06,513C254.74,513 214.1,507.02 214.1,497.25L214.1,492"/><path class="pele-marker" d="M214.1,485L217.46,493L210.74,493Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M347.87,677L347.87,754"/><path class="pele-marker" d="M347.87,761L344.51,753L351.23,753Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M386.76,954L386.76,1016"/><path class="pele-marker" d="M386.76,1023L383.4,1015L390.12,1015Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="246.76" y="232" width="151.96" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="322.74" y="245.9">babysitter types the old</tspan><tspan x="322.74" y="263.9">password</tspan></text></g><g class="pele-edge-label" data-id="edge2"><rect x="61.64" y="312.5" width="176.85" height="21" rx="3" fill="var(--_bg)"/><text x="150.07" y="327.9" text-anchor="middle">an older backup is restored</text></g><g class="pele-edge-label" data-id="edge3"><rect x="648.84" y="436" width="194.77" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="746.23" y="449.9">admin changes the household</tspan><tspan x="746.23" y="467.9">password</tspan></text></g><g class="pele-edge-label" data-id="edge4"><rect x="421.94" y="239.5" width="128.61" height="21" rx="3" fill="var(--_bg)"/><text x="486.24" y="254.9" text-anchor="middle">babysitter signs out</text></g><g class="pele-edge-label" data-id="edge5"><rect x="344.6" y="374.5" width="176.85" height="21" rx="3" fill="var(--_bg)"/><text x="433.03" y="389.9" text-anchor="middle">an older backup is restored</text></g><g class="pele-edge-label" data-id="edge6"><rect x="434.07" y="436" width="194.77" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="531.45" y="449.9">admin changes the household</tspan><tspan x="531.45" y="467.9">password</tspan></text></g><g class="pele-edge-label" data-id="edge7"><rect x="10" y="628" width="194.77" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="107.39" y="641.9">admin changes the household</tspan><tspan x="107.39" y="659.9">password</tspan></text></g><g class="pele-edge-label" data-id="edge8"><rect x="191.75" y="555" width="151.96" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="267.73" y="568.9">babysitter types the old</tspan><tspan x="267.73" y="586.9">password</tspan></text></g><g class="pele-edge-label" data-id="edge9"><rect x="298.33" y="843.5" width="176.85" height="21" rx="3" fill="var(--_bg)"/><text x="386.76" y="858.9" text-anchor="middle">an older backup is restored</text></g><g class="pele-edge-label" data-id="edge10"><rect x="363.71" y="562.5" width="128.61" height="21" rx="3" fill="var(--_bg)"/><text x="428.02" y="577.9" text-anchor="middle">babysitter signs out</text></g><g class="pele-edge-label" data-id="edge11"><rect x="250.49" y="697.5" width="194.77" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="347.87" y="711.4">admin changes the household</tspan><tspan x="347.87" y="729.4">password</tspan></text></g><g class="pele-edge-label" data-id="edge12"><rect x="314.67" y="974.5" width="144.18" height="21" rx="3" fill="var(--_bg)"/><text x="386.76" y="989.9" text-anchor="middle">admin sets a new one</text></g></g><g class="pele-nodes"><g class="pele-node pele-state tan" data-id="s0" transform="translate(330.74,186)"><rect x="-114.26" y="-22" width="228.51" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Before, old password works</text></g><g class="pele-node pele-state tan" data-id="s1" transform="translate(478.24,323)"><rect x="-110.26" y="-31" width="220.51" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Before, old password</tspan><tspan x="0" y="16.1">works, babysitter signed in</tspan></text></g><g class="pele-node pele-state tan" data-id="s2" transform="translate(158.07,454)"><rect x="-100.03" y="-31" width="200.06" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Restored, old password</tspan><tspan x="0" y="16.1">works</tspan></text></g><g class="pele-node pele-state teal" data-id="s3" transform="translate(386.76,792)"><rect x="-104.04" y="-31" width="208.08" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Changed, new password</tspan><tspan x="0" y="16.1">works</tspan></text></g><g class="pele-node pele-state tan" data-id="s4" transform="translate(347.87,646)"><rect x="-110.26" y="-31" width="220.51" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Restored, old password</tspan><tspan x="0" y="16.1">works, babysitter signed in</tspan></text></g><g class="pele-node pele-state yellow" data-id="s5" transform="translate(386.76,923)"><rect x="-98.26" y="-31" width="196.53" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Restored, needs a new</tspan><tspan x="0" y="16.1">password</tspan></text></g><g class="pele-node pele-state teal" data-id="s6" transform="translate(386.76,1054)"><rect x="-104.03" y="-31" width="208.06" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Restored, new password</tspan><tspan x="0" y="16.1">works</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(330.74,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state tan" data-id="lg0" transform="translate(479.98,82)"><rect x="-86.24" y="-22" width="172.48" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">old password works</text></g><g class="pele-node pele-state teal" data-id="lg1" transform="translate(696.46,82)"><rect x="-90.24" y="-22" width="180.48" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">new password works</text></g><g class="pele-node pele-state yellow" data-id="lg2" transform="translate(924.51,82)"><rect x="-97.82" y="-22" width="195.63" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">needs a new password</text></g></g></g></svg>

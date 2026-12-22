@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 883 1036" width="883" height="1036" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="441.5" y="25.6">Reset links and a password changed another way</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="523.87" y="8" width="189.34" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M523.87,44H713.22" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="618.55" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M476.87,120L476.87,157"/><path class="pele-marker" d="M476.87,164L473.51,156L480.23,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M405.29,208L405.29,220.31C405.29,224.3 104.66,232.27 104.66,236.25L104.66,470C104.66,514.5 301.01,514.5 301.01,559L301.01,565"/><path class="pele-marker" d="M301.01,572L297.65,564L304.37,564Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M421.29,208L421.29,217.63C421.29,221.42 260.03,226.2 260.03,230L260.03,270"/><path class="pele-marker" d="M260.03,277L256.67,269L263.39,269Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M301.01,655L301.01,664.63C301.01,669.41 172.94,672.22 172.94,677L172.94,750"/><path class="pele-marker" d="M172.94,757L169.58,749L176.3,749Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M319.54,339L319.54,565"/><path class="pele-marker" d="M319.54,572L316.18,564L322.9,564Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M407.07,277L407.07,267.38C407.07,261.19 476.87,261.19 476.87,255L476.87,215"/><path class="pele-marker" d="M476.87,208L480.23,216L473.51,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M425.75,339L425.75,382.5C425.75,387.58 577.41,391.3 577.41,396.38L577.41,401"/><path class="pele-marker" d="M577.41,408L574.05,400L580.77,400Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M383.46,655L383.46,668C383.46,679.75 480.28,679.75 480.28,691.5L480.28,840C480.28,868 454.92,868 454.92,896L454.92,902"/><path class="pele-marker" d="M454.92,909L451.56,901L458.28,901Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M293.67,757L293.67,747.38C293.67,741.19 367.46,741.19 367.46,735L367.46,662"/><path class="pele-marker" d="M367.46,655L370.82,663L364.1,663Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M234.98,840L234.98,883.5C234.98,890.33 347.73,890.55 347.73,897.38L347.73,902"/><path class="pele-marker" d="M347.73,909L344.37,901L351.09,901Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M532.46,208L532.46,220.31C532.46,228.28 593.41,228.28 593.41,236.25L593.41,401"/><path class="pele-marker" d="M593.41,408L590.05,400L596.77,400Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M629.62,470L629.62,546.5C629.62,549.97 389.06,556.91 389.06,560.38L389.06,565"/><path class="pele-marker" d="M389.06,572L385.7,564L392.42,564Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M674.99,408L674.99,395C674.99,367 791.04,367 791.04,339L791.04,236.25C791.04,232.06 548.46,224.5 548.46,220.31L548.46,215"/><path class="pele-marker" d="M548.46,208L551.82,216L545.1,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge13"><path d="M470.92,909L470.92,896C470.92,868 699.31,868 699.31,840L699.31,691.5C699.31,684.13 399.46,675.37 399.46,668L399.46,662"/><path class="pele-marker" d="M399.46,655L402.82,663L396.1,663Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="10" y="297.5" width="189.31" height="21" rx="3" fill="var(--_bg)"/><text x="104.66" y="312.9" text-anchor="middle">she changes it in her settings</text></g><g class="pele-edge-label" data-id="edge2"><rect x="188.33" y="232" width="143.39" height="21" rx="3" fill="var(--_bg)"/><text x="260.03" y="247.4" text-anchor="middle">an admin sends a link</text></g><g class="pele-edge-label" data-id="edge3"><rect x="101.24" y="695.5" width="143.39" height="21" rx="3" fill="var(--_bg)"/><text x="172.94" y="710.9" text-anchor="middle">an admin sends a link</text></g><g class="pele-edge-label" data-id="edge4"><rect x="216.72" y="412" width="205.65" height="54" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="319.54" y="425.9">she changes it in her settings or</tspan><tspan x="319.54" y="443.9">she sets a password from the</tspan><tspan x="319.54" y="461.9">first link</tspan></text></g><g class="pele-edge-label" data-id="edge5"><rect x="395.45" y="232" width="162.84" height="21" rx="3" fill="var(--_bg)"/><text x="476.87" y="247.4" text-anchor="middle">it runs out or is cancelled</text></g><g class="pele-edge-label" data-id="edge6"><rect x="329.54" y="359.5" width="192.42" height="21" rx="3" fill="var(--_bg)"/><text x="425.75" y="374.9" text-anchor="middle">an admin sends a second link</text></g><g class="pele-edge-label" data-id="edge7"><rect x="384.07" y="788" width="192.42" height="21" rx="3" fill="var(--_bg)"/><text x="480.28" y="803.4" text-anchor="middle">an admin sends a second link</text></g><g class="pele-edge-label" data-id="edge8"><rect x="264.64" y="679" width="205.64" height="54" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="367.46" y="692.9">it runs out or is cancelled or she</tspan><tspan x="367.46" y="710.9">sets a password from the first</tspan><tspan x="367.46" y="728.9">link</tspan></text></g><g class="pele-edge-label" data-id="edge9"><rect x="138.77" y="860.5" width="192.42" height="21" rx="3" fill="var(--_bg)"/><text x="234.98" y="875.9" text-anchor="middle">an admin sends a second link</text></g><g class="pele-edge-label" data-id="edge10"><rect x="497.2" y="297.5" width="192.42" height="21" rx="3" fill="var(--_bg)"/><text x="593.41" y="312.9" text-anchor="middle">an admin sends a second link</text></g><g class="pele-edge-label" data-id="edge11"><rect x="526.8" y="490.5" width="205.65" height="54" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="629.62" y="504.4">she changes it in her settings or</tspan><tspan x="629.62" y="522.4">she sets a password from the</tspan><tspan x="629.62" y="540.4">second link</tspan></text></g><g class="pele-edge-label" data-id="edge12"><rect x="709.62" y="297.5" width="162.84" height="21" rx="3" fill="var(--_bg)"/><text x="791.04" y="312.9" text-anchor="middle">it runs out or is cancelled</text></g><g class="pele-edge-label" data-id="edge13"><rect x="596.49" y="771.5" width="205.64" height="54" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="699.31" y="785.4">it runs out or is cancelled or she</tspan><tspan x="699.31" y="803.4">sets a password from the</tspan><tspan x="699.31" y="821.4">second link</tspan></text></g></g><g class="pele-nodes"><g class="pele-node pele-state blue" data-id="s0" transform="translate(476.87,186)"><rect x="-115.58" y="-22" width="231.17" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Old password, no link works</text></g><g class="pele-node pele-state teal" data-id="s1" transform="translate(345.04,613.5)"><rect x="-96.02" y="-41.5" width="192.05" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">New password, no link</tspan><tspan x="0" y="5.6">works, old devices are</tspan><tspan x="0" y="26.6">signed out</tspan></text></g><g class="pele-node pele-state blue" data-id="s2" transform="translate(346.59,308)"><rect x="-112.48" y="-31" width="224.96" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Old password, only the first</tspan><tspan x="0" y="16.1">link works</tspan></text></g><g class="pele-node pele-state teal" data-id="s3" transform="translate(234.98,798.5)"><rect x="-110.69" y="-41.5" width="221.38" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">New password, only the</tspan><tspan x="0" y="5.6">first link works, old devices</tspan><tspan x="0" y="26.6">are signed out</tspan></text></g><g class="pele-node pele-state blue" data-id="s4" transform="translate(629.62,439)"><rect x="-97.37" y="-31" width="194.74" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Old password, only the</tspan><tspan x="0" y="16.1">second link works</tspan></text></g><g class="pele-node pele-state teal" data-id="s5" transform="translate(396.65,950.5)"><rect x="-100.92" y="-41.5" width="201.84" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">New password, only the</tspan><tspan x="0" y="5.6">second link works, old</tspan><tspan x="0" y="26.6">devices are signed out</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(476.87,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state teal" data-id="lg0" transform="translate(570.55,82)"><rect x="-30.67" y="-22" width="61.34" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">new</text></g><g class="pele-node pele-state blue" data-id="lg1" transform="translate(669.22,82)"><rect x="-28" y="-22" width="56" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">old</text></g></g></g></svg>

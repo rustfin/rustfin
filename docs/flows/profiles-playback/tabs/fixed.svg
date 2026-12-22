@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1204 1055" width="1204" height="1055" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="602" y="25.6">Two tabs on one computer, one of them switches profile</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="825.18" y="8" width="281.86" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M825.18,44H1107.04" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="966.11" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M778.18,120L778.18,157"/><path class="pele-marker" d="M778.18,164L774.82,156L781.54,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M703.02,226L703.02,238.25C703.02,248.01 591.98,254 410.8,254C229.62,254 118.58,269.2 118.58,294L118.58,334"/><path class="pele-marker" d="M118.58,341L115.22,333L121.94,333Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M829.34,226L829.34,239C829.34,290 990.64,290 990.64,341L990.64,917.25C990.64,926.26 834.58,926.99 834.58,936L834.58,942"/><path class="pele-marker" d="M834.58,949L831.22,941L837.94,941Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M149.59,424L149.59,433.63C149.59,439.81 100.37,439.81 100.37,446L100.37,471C100.37,474.35 251.5,478.9 251.5,482.25L251.5,486"/><path class="pele-marker" d="M251.5,493L248.14,485L254.86,485Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M306.49,341L306.49,294C306.49,276.64 384.87,266 512.76,266C640.64,266 719.02,255.74 719.02,239L719.02,233"/><path class="pele-marker" d="M719.02,226L722.38,234L715.66,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M850.58,949L850.58,936C850.58,930.29 1096.85,922.96 1096.85,917.25L1096.85,341C1096.85,290 845.34,290 845.34,239L845.34,233"/><path class="pele-marker" d="M845.34,226L848.7,234L841.98,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M717.73,949L717.73,936C717.73,931.31 303.08,921.94 303.08,917.25L303.08,583"/><path class="pele-marker" d="M303.08,576L306.44,584L299.72,584Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M311.08,493L311.08,446C311.08,440.38 259.91,440.38 259.91,434.75L259.91,431"/><path class="pele-marker" d="M259.91,424L263.27,432L256.55,432Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M370.67,576L370.67,584.09C370.67,586.7 736.04,591.9 736.04,594.5L736.04,638"/><path class="pele-marker" d="M736.04,645L732.68,637L739.4,637Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M370.67,493L370.67,480.69C370.67,472.72 429,472.72 429,464.75L429,341C429,290 735.02,290 735.02,239L735.02,233"/><path class="pele-marker" d="M735.02,226L738.38,234L731.66,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M797.89,645L797.89,233"/><path class="pele-marker" d="M797.89,226L801.25,234L794.53,234Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M730.73,728L730.73,737.63C730.73,743.81 689.52,743.81 689.52,750L689.52,790"/><path class="pele-marker" d="M689.52,797L686.16,789L692.88,789Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M673.52,797L673.52,784.69C673.52,776.72 589.15,776.72 589.15,768.75L589.15,452.25C589.15,448.27 275.91,440.3 275.91,436.31L275.91,431"/><path class="pele-marker" d="M275.91,424L279.27,432L272.55,432Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge13"><path d="M793.31,797L793.31,787.38C793.31,781.19 890.27,781.19 890.27,775L890.27,750C890.27,744.38 849.05,744.38 849.05,738.75L849.05,735"/><path class="pele-marker" d="M849.05,728L852.41,736L845.69,736Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge14"><path d="M733.73,880L733.73,942"/><path class="pele-marker" d="M733.73,949L730.37,941L737.09,941Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="53.5" y="296" width="130.16" height="21" rx="3" fill="var(--_bg)"/><text x="118.58" y="311.4" text-anchor="middle">press in the first tab</text></g><g class="pele-edge-label" data-id="edge2"><rect x="900.27" y="524" width="180.75" height="21" rx="3" fill="var(--_bg)"/><text x="990.64" y="539.4" text-anchor="middle">second tab switches person</text></g><g class="pele-edge-label" data-id="edge3"><rect x="10" y="448" width="180.75" height="21" rx="3" fill="var(--_bg)"/><text x="100.37" y="463.4" text-anchor="middle">second tab switches person</text></g><g class="pele-edge-label" data-id="edge4"><rect x="203.66" y="296" width="205.67" height="21" rx="3" fill="var(--_bg)"/><text x="306.49" y="311.4" text-anchor="middle">done, saved for the right person</text></g><g class="pele-edge-label" data-id="edge5"><rect x="1000.64" y="668.5" width="192.42" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1096.85" y="682.4">first tab reloads or second tab</tspan><tspan x="1096.85" y="700.4">switches person</tspan></text></g><g class="pele-edge-label" data-id="edge6"><rect x="238" y="828" width="130.16" height="21" rx="3" fill="var(--_bg)"/><text x="303.08" y="843.4" text-anchor="middle">press in the first tab</text></g><g class="pele-edge-label" data-id="edge7"><rect x="220.71" y="448" width="180.75" height="21" rx="3" fill="var(--_bg)"/><text x="311.08" y="463.4" text-anchor="middle">second tab switches person</text></g><g class="pele-edge-label" data-id="edge8"><rect x="684.19" y="596.5" width="103.7" height="21" rx="3" fill="var(--_bg)"/><text x="736.04" y="611.9" text-anchor="middle">first tab reloads</text></g><g class="pele-edge-label" data-id="edge9"><rect x="349.91" y="372" width="158.18" height="21" rx="3" fill="var(--_bg)"/><text x="429" y="387.4" text-anchor="middle">refused, first tab reloads</text></g><g class="pele-edge-label" data-id="edge10"><rect x="718.8" y="524" width="158.18" height="21" rx="3" fill="var(--_bg)"/><text x="797.89" y="539.4" text-anchor="middle">refused, first tab reloads</text></g><g class="pele-edge-label" data-id="edge11"><rect x="599.15" y="752" width="180.75" height="21" rx="3" fill="var(--_bg)"/><text x="689.52" y="767.4" text-anchor="middle">second tab switches person</text></g><g class="pele-edge-label" data-id="edge12"><rect x="537.3" y="676" width="103.7" height="21" rx="3" fill="var(--_bg)"/><text x="589.15" y="691.4" text-anchor="middle">first tab reloads</text></g><g class="pele-edge-label" data-id="edge13"><rect x="799.89" y="752" width="180.75" height="21" rx="3" fill="var(--_bg)"/><text x="890.27" y="767.4" text-anchor="middle">second tab switches person</text></g><g class="pele-edge-label" data-id="edge14"><rect x="630.9" y="900.5" width="205.67" height="21" rx="3" fill="var(--_bg)"/><text x="733.73" y="915.9" text-anchor="middle">done, saved for the right person</text></g></g><g class="pele-nodes"><g class="pele-node pele-state teal" data-id="s0" transform="translate(778.18,195)"><rect x="-111.16" y="-31" width="222.32" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Both tabs show the current</tspan><tspan x="0" y="16.1">person</tspan></text></g><g class="pele-node pele-state teal" data-id="s1" transform="translate(208.75,382.5)"><rect x="-111.16" y="-41.5" width="222.32" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">Both tabs show the current</tspan><tspan x="0" y="5.6">person, press for the</tspan><tspan x="0" y="26.6">current person on its way</tspan></text></g><g class="pele-node pele-state yellow" data-id="s2" transform="translate(782.99,980)"><rect x="-111.58" y="-31" width="223.17" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">First tab still shows the last</tspan><tspan x="0" y="16.1">person</tspan></text></g><g class="pele-node pele-state yellow" data-id="s3" transform="translate(311.08,534.5)"><rect x="-111.58" y="-41.5" width="223.17" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">First tab still shows the last</tspan><tspan x="0" y="5.6">person, press for the last</tspan><tspan x="0" y="26.6">person on its way</tspan></text></g><g class="pele-node pele-state teal" data-id="s4" transform="translate(789.89,686.5)"><rect x="-111.16" y="-41.5" width="222.32" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">Both tabs show the current</tspan><tspan x="0" y="5.6">person, press for the last</tspan><tspan x="0" y="26.6">person on its way</tspan></text></g><g class="pele-node pele-state yellow" data-id="s5" transform="translate(733.73,838.5)"><rect x="-111.58" y="-41.5" width="223.17" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">First tab still shows the last</tspan><tspan x="0" y="5.6">person, press for the</tspan><tspan x="0" y="26.6">current person on its way</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(778.18,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state teal" data-id="lg0" transform="translate(894.98,82)"><rect x="-53.8" y="-22" width="107.6" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">tabs agree</text></g><g class="pele-node pele-state yellow" data-id="lg1" transform="translate(1039.91,82)"><rect x="-51.13" y="-22" width="102.26" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">tabs differ</text></g></g></g></svg>
