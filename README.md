@@ -53,15 +53,14 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 
 Folders are full paths. The defaults follow `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
 
-The app connection is described in [api/openapi.json](api/openapi.json). A running server has the same file at `/v1/openapi.json`, and `rustfin openapi` prints it.
+The app connection is described in [api/openapi.json](api/openapi.json). A running server has the same file at `/v1/openapi.json`, and `rustfin openapi` prints it. To use it from TypeScript, there is a [toolkit](toolkit/README.md).
 
 ## License
 
 The server and the web app, including the Chromecast receiver, are licensed under the GNU Affero General Public License v3.0 only ([LICENSE](LICENSE)).
 
-The app connection description is MIT licensed ([api/LICENSE](api/LICENSE)). These parts will be too, each with its own LICENSE file in its folder when it is added:
+The app connection description ([api/LICENSE](api/LICENSE)) and the toolkit for building apps ([toolkit/LICENSE](toolkit/LICENSE)) are MIT licensed. These parts will be too, each with its own LICENSE file in its folder when it is added:
 
-- the toolkit for building apps
 - the starter app template
 - the sample plugin and the sample theme
 

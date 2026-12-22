@@ -21,12 +21,18 @@ cargo clippy --all-targets -- -D warnings
 cargo deny check        # licenses, bans, sources, advisories (cargo install --locked cargo-deny)
 cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
 cargo run -- openapi > api/openapi.json   # write the description again after a change to /v1 (a test compares them)
-# Look for answers the description doesn't mention, on a running server. It reads event streams
-# differently than we describe them, so a test in live.rs checks those.
-uvx schemathesis@4.36.4 run api/openapi.json --url http://localhost:8420 --checks all --exclude-path /v1/live
+scripts/check-api.sh    # look for answers the description doesn't mention, on a server of its own (needs uv)
 ```
 
-CI (`.github/workflows/ci.yml`) runs all the cargo checks except `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
+The toolkit needs [Bun](https://bun.sh), in the version `package.json` names. Run `bun install` once, then in `toolkit/`:
+
+```bash
+bun run generate        # write src/generated/ again after a change to api/openapi.json
+bun run check           # types
+bun test                # against the real server: run `cargo build` first
+```
+
+CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `audit` and `deny`.
 
 `.github/workflows/build.yml` builds the Linux program and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
 
@@ -55,6 +61,8 @@ docker build -t rustfin docker
   | `tests/` | Start the real program on a temporary folder |
 
 - `api/`: the description of `/v1`, printed by `rustfin openapi`. MIT. Never edit it by hand.
+- `toolkit/`: the TypeScript package for building apps, the only member of the Bun workspace. MIT, no runtime dependencies, not on npm yet. Never edit `src/generated/`: orval writes it from `api/openapi.json`. By hand: `src/index.ts` (the client), `src/live.ts` (live updates) and `example.ts`, which `README.md` repeats.
+- `scripts/`: checks that both CI and people run.
 - `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
 - `docs/decisions/` — one numbered record per decision, listed in its README.
@@ -70,7 +78,7 @@ docker build -t rustfin docker
 4. Ask who is calling with `Visitor`. Never read a forwarding header yourself. Treat `NotSure` as not home.
 5. An enum whose variants have fields needs `rename_all` on each variant: `utoipa` ignores `rename_all_fields`.
 6. A new method or request header also goes in the list for other websites in `http.rs`.
-7. Write the description again (see "Commands").
+7. Write the description again, then the toolkit (see "Commands").
 
 ## Secrets and logs
 
