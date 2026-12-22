@@ -633,3 +633,432 @@ pub fn no_backup() -> Failure {
 
 /// The settings a backup holds, by their names.
 pub type MovingSettings = serde_json::Map<String, Value>;
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::testing::TestServer;
+
+    /// Whoever adds a table has to decide, and forgetting it here leaves it out of backups.
+    #[tokio::test]
+    async fn every_table_is_in_a_backup_or_never_in_one() {
+        let server = TestServer::new().await;
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .fetch_all(&server.app.db)
+        .await
+        .unwrap();
+        let mut listed = TABLES.map(|(name, _)| name);
+        listed.sort_unstable();
+        assert_eq!(tables, listed, "say in TABLES whether a backup holds it");
+    }
+
+    /// Unpacks a backup into a folder of its own.
+    fn unpacked(server: &TestServer, name: &str) -> (tempfile::TempDir, Result<Manifest>) {
+        let folder = tempfile::tempdir().unwrap();
+        let manifest = unpack(&server.backups().join(name), folder.path());
+        (folder, manifest)
+    }
+
+    #[tokio::test]
+    async fn sign_ins_and_links_leave_no_trace_in_a_backup() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        server.add_household(&admin, "home").await;
+        server.tv("home").await;
+        let films = server.add_library(&admin, "Films").await;
+        let invite = json!({"libraries": [films]});
+        let answer = server.ask(&admin, "POST /v1/invites", invite).await;
+        assert_eq!(answer.status, 201);
+        db::upkeep(server.app.db.clone()).await.unwrap();
+        let hashes: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT token_hash FROM sessions UNION ALL SELECT token_hash FROM links",
+        )
+        .fetch_all(&server.app.db)
+        .await
+        .unwrap();
+        assert_eq!(hashes.len(), 3);
+        let live = fs::read(server.config().join(DATABASE)).unwrap();
+        let has = |data: &[u8], hash: &[u8]| data.windows(hash.len()).any(|part| part == hash);
+        assert!(
+            hashes.iter().all(|hash| has(&live, hash)),
+            "the search works"
+        );
+
+        let name = server.back_up().await;
+        let (folder, manifest) = unpacked(&server, &name);
+        assert_eq!(
+            manifest.unwrap().server,
+            server_id(&server.app.db).await.unwrap()
+        );
+        let copy = folder.path().join(DATABASE);
+        let data = fs::read(&copy).unwrap();
+        assert!(!hashes.iter().any(|hash| has(&data, hash)));
+        let copy = db::open_copy(&copy).await.unwrap();
+        for (table, is_in) in TABLES {
+            let count = format!("SELECT count(*) FROM {table}");
+            let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count));
+            let count = count.fetch_one(&copy).await.unwrap();
+            assert!(is_in || count == 0, "{table}");
+        }
+        assert!(!server.config().join(WORK).exists());
+    }
+
+    /// Writes an archive with these files, in this order.
+    fn archive(path: &Path, files: &[(&str, &[u8])]) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, data) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// Asks for a restore as an admin, and returns the status and the message. It has to leave nothing.
+    async fn try_restore(server: &TestServer, name: &str) -> (u16, String) {
+        let admin = server.admin().await;
+        let answer = server
+            .ask(&admin, "POST /v1/restore", json!({"backup": name}))
+            .await;
+        if answer.status == 200 {
+            let cancelled = server
+                .ask(&admin, "DELETE /v1/restore", serde_json::Value::Null)
+                .await;
+            assert_eq!(cancelled.status, 204);
+        }
+        assert!(!server.config().join("restore").exists(), "{name}");
+        let message = answer.body["message"].as_str().unwrap_or_default();
+        (answer.status, message.to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_hostile_archive_does_no_harm() {
+        let server = TestServer::new().await;
+        let good = server.back_up().await;
+        let (folder, _) = unpacked(&server, &good);
+        let part = |name: &str| fs::read(folder.path().join(name)).unwrap();
+        let (manifest, settings, database) = (part(MANIFEST), part(SETTINGS), part(DATABASE));
+        let whole = [
+            (MANIFEST, &*manifest),
+            (SETTINGS, &*settings),
+            (DATABASE, &*database),
+        ];
+        let at = |name: &str| server.backups().join(name);
+        archive(&at("same.zip"), &whole);
+        assert_eq!(try_restore(&server, "same.zip").await.0, 200);
+
+        let before: Vec<_> = fs::read_dir(server.config())
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        let endless = vec![b' '; 2 * 1024 * 1024];
+        let with = |index: usize, file: (&'static str, &[u8])| {
+            let mut files = whole.map(|(name, data)| (name, data.to_vec())).to_vec();
+            files[index] = (file.0, file.1.to_vec());
+            files
+        };
+        let mut more = with(0, whole[0]);
+        more.push(("../../evil", b"evil".to_vec()));
+        let many: Vec<_> = (0..5000).map(|_| (MANIFEST, manifest.clone())).collect();
+        let machine = br#"{"ffmpeg_path": "/bin/sh"}"#;
+        for (what, files) in [
+            ("climbs out", with(2, ("../rustfin.db", &database))),
+            ("full path", with(2, ("/tmp/rustfin.db", &database))),
+            ("one more", more),
+            ("many", many),
+            ("large manifest", with(0, (MANIFEST, &endless))),
+            ("large settings", with(1, (SETTINGS, &endless))),
+            ("no JSON", with(1, (SETTINGS, b"{"))),
+            ("a setting of the machine", with(1, (SETTINGS, machine))),
+            ("no database", with(2, (DATABASE, b"hello"))),
+            ("empty", Vec::new()),
+        ] {
+            let files: Vec<_> = files.iter().map(|(name, data)| (*name, &**data)).collect();
+            archive(&at("bad.zip"), &files);
+            let (status, message) = try_restore(&server, "bad.zip").await;
+            assert_eq!(status, 409, "{what}");
+            assert!(message.contains("can't be restored"), "{what}: {message}");
+        }
+        // Cut off anywhere, or with one wrong byte in the data.
+        let bytes = fs::read(at(&good)).unwrap();
+        for length in [0, 3, 100, bytes.len() / 2, bytes.len() * 9 / 10] {
+            fs::write(at("bad.zip"), &bytes[..length]).unwrap();
+            assert_eq!(try_restore(&server, "bad.zip").await.0, 409, "{length}");
+        }
+        let mut wrong = bytes.clone();
+        wrong[bytes.len() / 2] ^= 0xff;
+        fs::write(at("bad.zip"), wrong).unwrap();
+        assert_eq!(try_restore(&server, "bad.zip").await.0, 409);
+
+        let after: Vec<_> = fs::read_dir(server.config())
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        assert_eq!(before.len(), after.len(), "{after:?}");
+        // The list shows it, and doesn't fall over it.
+        let admin = server.admin().await;
+        let list = server
+            .ask(&admin, "GET /v1/backups", serde_json::Value::Null)
+            .await
+            .body;
+        let list = list.as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        let bad = list
+            .iter()
+            .find(|backup| backup["name"] == "bad.zip")
+            .unwrap();
+        assert_eq!(
+            bad["is_of_this_server"], true,
+            "its first file is still good"
+        );
+    }
+
+    /// Puts a changed database in a backup that is right in all other ways.
+    async fn with_database(server: &TestServer, good: &str, changes: &[&str]) -> (u16, String) {
+        let (folder, _) = unpacked(server, good);
+        let path = folder.path().join(DATABASE);
+        let db = db::open_copy(&path).await.unwrap();
+        for change in changes {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(change.to_string()))
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        db.close().await;
+        let data = FILES.map(|(name, _)| (name, fs::read(folder.path().join(name)).unwrap()));
+        let files: Vec<_> = data.iter().map(|(name, data)| (*name, &**data)).collect();
+        archive(&server.backups().join("changed.zip"), &files);
+        try_restore(server, "changed.zip").await
+    }
+
+    #[tokio::test]
+    async fn a_database_that_is_not_built_like_ours_is_refused() {
+        let server = TestServer::new().await;
+        let good = server.back_up().await;
+        assert_eq!(
+            with_database(&server, &good, &["ANALYZE; DROP TABLE sqlite_stat1"])
+                .await
+                .0,
+            200
+        );
+        for changes in [
+            "CREATE TRIGGER t AFTER INSERT ON sessions BEGIN UPDATE accounts SET role = 'admin'; END",
+            "CREATE VIEW v AS SELECT * FROM accounts",
+            "CREATE TABLE more (x)",
+            "CREATE INDEX i ON accounts (name)",
+            "DROP TRIGGER off_signs_out",
+            "DROP TRIGGER access_dated; CREATE TRIGGER access_dated AFTER UPDATE OF access_change ON server BEGIN SELECT 1; END",
+            "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = replace(sql, '18', '99') WHERE name = 'accounts'",
+            "DELETE FROM _sqlx_migrations WHERE version = 1",
+            "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1",
+            "PRAGMA ignore_check_constraints = ON; UPDATE accounts SET rating_cap = 99",
+            "PRAGMA foreign_keys = OFF; INSERT INTO api_keys VALUES ('x', 'nobody', 'x', x'00', 0, NULL)",
+            "UPDATE server SET id = '../../evil'",
+            "UPDATE server SET access_change = access_change + 1",
+            "DELETE FROM server",
+        ] {
+            let (status, message) = with_database(&server, &good, &[changes]).await;
+            assert_eq!(status, 409, "{changes}");
+            assert!(message.contains("can't be restored"), "{message}");
+        }
+        let (status, message) = with_database(
+            &server,
+            &good,
+            &["DELETE FROM accounts; UPDATE server SET access_change = 3"],
+        )
+        .await;
+        assert_eq!(status, 409, "{message}");
+    }
+
+    async fn with_manifest(
+        server: &TestServer,
+        good: &str,
+        change: impl Fn(&mut Manifest),
+    ) -> (u16, String) {
+        let (folder, manifest) = unpacked(server, good);
+        let mut manifest = manifest.unwrap();
+        change(&mut manifest);
+        let part = |name: &str| fs::read(folder.path().join(name)).unwrap();
+        let (settings, database) = (part(SETTINGS), part(DATABASE));
+        let text = serde_json::to_vec(&manifest).unwrap();
+        let files = [
+            (MANIFEST, &*text),
+            (SETTINGS, &*settings),
+            (DATABASE, &*database),
+        ];
+        archive(&server.backups().join("changed.zip"), &files);
+        try_restore(server, "changed.zip").await
+    }
+
+    #[tokio::test]
+    async fn a_manifest_that_lies_is_refused_and_a_newer_version_is_named() {
+        let server = TestServer::new().await;
+        let good = server.back_up().await;
+        assert_eq!(with_manifest(&server, &good, |_| {}).await.0, 200);
+        let newer = [
+            with_manifest(&server, &good, |m| m.migrations.push(9999)).await,
+            with_manifest(&server, &good, |m| m.format += 1).await,
+        ];
+        for (status, message) in newer {
+            assert_eq!(status, 409);
+            assert!(message.contains("newer Rustfin"), "{message}");
+        }
+        let lies = [
+            with_manifest(&server, &good, |m| m.server = "../evil".to_owned()).await,
+            with_manifest(&server, &good, |m| m.server = db::random_id()).await,
+            with_manifest(&server, &good, |m| m.change = i64::MAX).await,
+            with_manifest(&server, &good, |m| m.change += 1).await,
+            with_manifest(&server, &good, |m| m.migrations.truncate(3)).await,
+        ];
+        for (status, message) in lies {
+            assert_eq!(status, 409, "{message}");
+            assert!(message.contains("can't be restored"), "{message}");
+        }
+    }
+
+    /// The first version that could have made one: before this piece and the households.
+    #[tokio::test]
+    async fn a_backup_from_an_older_version_is_brought_up_to_date() {
+        let mut server = TestServer::new().await;
+        let admin = server.admin().await;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(DATABASE);
+        let versions = vec![1, 2, 3, 4, 5];
+        let old = db::empty_with(&versions).await.unwrap();
+        let id = server_id(&server.app.db).await.unwrap();
+        let hash: (String, String) =
+            sqlx::query_as("SELECT password_hash, password_stamp FROM accounts")
+                .fetch_one(&server.app.db)
+                .await
+                .unwrap();
+        let alex = server
+            .ask(&admin, "GET /v1/me", serde_json::Value::Null)
+            .await
+            .body["account"]["id"]
+            .clone();
+        sqlx::query("INSERT INTO server (only_row, id) VALUES (1, ?)")
+            .bind(&id)
+            .execute(&old)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO accounts VALUES (?, 'alex', 'alex', 'admin', NULL, ?, ?, 'admin')",
+        )
+        .bind(alex.as_str())
+        .bind(hash.0)
+        .bind(hash.1)
+        .execute(&old)
+        .await
+        .unwrap();
+        // A sign-in too: whoever made the file, none comes back.
+        sqlx::query("INSERT INTO sessions VALUES ('s', ?, x'00', 'x', 'x', 0, 0, 0)")
+            .bind(alex.as_str())
+            .execute(&old)
+            .await
+            .unwrap();
+        sqlx::query("VACUUM INTO ?")
+            .bind(path.to_str())
+            .execute(&old)
+            .await
+            .unwrap();
+        let manifest = Manifest {
+            format: FORMAT,
+            server: id,
+            version: "0.0.0".to_owned(),
+            migrations: versions,
+            change: 1,
+            changed_at: 0,
+            made_at: 0,
+        };
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        let database = fs::read(&path).unwrap();
+        archive(
+            &server.backups().join("old.zip"),
+            &[
+                (MANIFEST, &manifest),
+                (SETTINGS, b"{}"),
+                (DATABASE, &database),
+            ],
+        );
+        let plan = server
+            .ask(&admin, "POST /v1/restore", json!({"backup": "old.zip"}))
+            .await;
+        assert_eq!(plan.status, 200, "{}", plan.body);
+        let answer = json!({"id": plan.body["id"]});
+        assert_eq!(
+            server
+                .ask(&admin, "POST /v1/restore/start", answer)
+                .await
+                .status,
+            200
+        );
+        server.start_again().await;
+        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+            .fetch_one(&server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(sessions, 0);
+        let admin = server.admin().await;
+        server.add_household(&admin, "home").await;
+    }
+
+    #[tokio::test]
+    async fn backups_are_listed_and_removed_by_their_names_only() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let ask = async |what: String| server.ask(&admin, &what, serde_json::Value::Null).await;
+        let first = ask("POST /v1/backups".into()).await;
+        assert_eq!(
+            (first.status, &first.body["is_of_this_server"]),
+            (201, &json!(true))
+        );
+        let second = ask("POST /v1/backups".into()).await;
+        assert_ne!(
+            first.body["name"], second.body["name"],
+            "also within the same second"
+        );
+        fs::write(server.backups().join("notes.txt"), "mine").unwrap();
+        fs::write(server.config().join("outside.zip"), "mine").unwrap();
+        fs::write(server.backups().join(".hidden.zip"), "mine").unwrap();
+        assert_eq!(
+            ask("GET /v1/backups".into())
+                .await
+                .body
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        for (name, status) in [
+            ("notes.txt", 404),
+            (".hidden.zip", 404),
+            ("..%2Foutside.zip", 404),
+            ("nothing.zip", 404),
+            ("replaced", 409),
+        ] {
+            assert_eq!(
+                ask(format!("DELETE /v1/backups/{name}")).await.status,
+                status,
+                "{name}"
+            );
+        }
+        assert!(server.config().join("outside.zip").exists());
+        let name = first.body["name"].as_str().unwrap();
+        assert_eq!(ask(format!("DELETE /v1/backups/{name}")).await.status, 204);
+        let left = ask("GET /v1/backups".into()).await.body;
+        assert_eq!(left, json!([second.body]));
+
+        // Only one at a time.
+        let lock = lock_file(server.config(), LOCK).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(ask("POST /v1/backups".into()).await.status, 409);
+        drop(lock);
+        let new = TestServer::not_set_up(&Default::default()).await;
+        let made = make(&new.app.db, &new.app.restores.settings, 0).await;
+        assert!(made.unwrap_err().to_string().contains("isn't set up"));
+    }
+}

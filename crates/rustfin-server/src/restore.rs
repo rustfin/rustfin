@@ -1067,3 +1067,845 @@ async fn start(
 async fn cancel(_by: ConfirmedAdmin, State(app): State<App>) -> Result<StatusCode, Failure> {
     cancel_for(&app).await
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{
+        settings::Http,
+        testing::{ADMIN_PASSWORD, Answer, PASSWORD, TestServer},
+    };
+
+    const NEW_PASSWORD: &str = "nine red kites over the hill";
+
+    /// A server with every kind of access: alex is an admin with a PIN, and sam has all else.
+    struct Full {
+        server: TestServer,
+        admin: String,
+        ids: HashMap<&'static str, String>,
+        sams_key: String,
+        alexs_key: String,
+    }
+
+    impl Full {
+        async fn new() -> Self {
+            let server = TestServer::new().await;
+            let admin = server.admin().await;
+            let sam = server.add(&admin, "sam", "regular").await;
+            let home = server.add_household(&admin, "home").await;
+            let films = server.add_library(&admin, "Films").await;
+            let shows = server.add_library(&admin, "Shows").await;
+            let access =
+                json!({"household_id": home, "libraries": [films, shows], "rating_cap": 16});
+            server.change(&admin, &sam, access).await;
+            let token = server.sign_in("sam", PASSWORD).await;
+            for (token, pin) in [(&token, "2580"), (&admin, "271828")] {
+                let answer = server
+                    .ask(token, "POST /v1/me/pin", json!({"pin": pin}))
+                    .await;
+                assert_eq!(answer.status, 204);
+            }
+            let (sams_key, key) = server.add_key(&token).await;
+            let (alexs_key, _) = server.add_key(&admin).await;
+            let alex = server.ask(&admin, "GET /v1/me", Value::Null).await.body;
+            let alex = alex["account"]["id"].as_str().unwrap().to_owned();
+            let ids = [
+                ("alex", alex),
+                ("sam", sam),
+                ("home", home),
+                ("films", films),
+                ("key", key),
+            ];
+            Self {
+                server,
+                admin,
+                ids: ids.into(),
+                sams_key,
+                alexs_key,
+            }
+        }
+
+        async fn ask(&self, what: &str, body: Value) -> Answer {
+            let answer = self.server.ask(&self.admin, what, body).await;
+            assert!(answer.status < 300, "{what}: {}", answer.body);
+            answer
+        }
+
+        async fn change_sam(&self, new: Value) {
+            self.server.change(&self.admin, &self.ids["sam"], new).await;
+        }
+
+        /// Restores with the admin's routes and starts again. Returns the plan and the last answer.
+        async fn restore(&mut self, name: &str, nothing_revoked: Value) -> (Value, Value) {
+            let plan = self
+                .ask("POST /v1/restore", json!({"backup": name}))
+                .await
+                .body;
+            let answer = json!({"id": plan["id"], "nothing_revoked": nothing_revoked});
+            let started = self.ask("POST /v1/restore/start", answer).await.body;
+            self.server.start_again().await;
+            (plan, started)
+        }
+    }
+
+    async fn status(server: &TestServer, token: &str) -> u16 {
+        server.ask(token, "GET /v1/me", Value::Null).await.status
+    }
+
+    async fn line(db: &mut SqliteConnection, id: &str) -> Line {
+        let line = sqlx::query_as("SELECT * FROM access_now WHERE account_id = ?");
+        line.bind(id).fetch_one(db).await.unwrap()
+    }
+
+    /// By name: why each account is off, and whether it was removed after the backup.
+    async fn off(server: &TestServer) -> Value {
+        let accounts: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name, (SELECT json_group_array(reason ORDER BY reason) FROM account_off
+                 WHERE account_id = id) FROM accounts ORDER BY name",
+        )
+        .fetch_all(&server.app.db)
+        .await
+        .unwrap();
+        let read = |(name, off): (String, String)| (name, serde_json::from_str(&off).unwrap());
+        Value::Object(accounts.into_iter().map(read).collect())
+    }
+
+    /// Changes one column of someone's line in the record at a time. A column that a restore doesn't
+    /// apply changes nothing, and a new one isn't in the list below.
+    #[tokio::test]
+    async fn every_column_of_the_record_counts() {
+        let full = Full::new().await;
+        let db = &full.server.app.db;
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('access_record')")
+                .fetch_all(db)
+                .await
+                .unwrap();
+        assert_eq!(columns.len(), 10);
+        for column in columns {
+            let mut change = db.begin().await.unwrap();
+            let id = &full.ids[if column == "role" { "alex" } else { "sam" }];
+            let before = line(&mut change, id).await;
+            let mut record = Record::of(&mut change).await.unwrap();
+            let backup_change = record.change;
+            record.change += 1;
+            let wanted = record
+                .accounts
+                .iter_mut()
+                .find(|l| l.account_id == *id)
+                .unwrap();
+            let mut expected = before.clone();
+            match &*column {
+                "account_id" => {
+                    wanted.account_id = db::random_id();
+                    expected.off = vec![Reason::RestoreReview];
+                    expected.api_keys.clear();
+                    expected.pin_stamp = Some("lost".to_owned());
+                    expected.was_removed = true;
+                }
+                "off" => {
+                    wanted.off = vec![Reason::SwitchedOff];
+                    expected.off = vec![Reason::SwitchedOff];
+                }
+                "role" => {
+                    wanted.role = "regular".to_owned();
+                    wanted.libraries = vec![full.ids["films"].clone(), db::random_id()];
+                    expected.role = "regular".to_owned();
+                    expected.libraries = vec![full.ids["films"].clone()];
+                }
+                "libraries" => {
+                    wanted.libraries = vec![full.ids["films"].clone()];
+                    expected.libraries = wanted.libraries.clone();
+                }
+                "rating_cap" => {
+                    wanted.rating_cap = Some(12);
+                    expected.rating_cap = Some(12);
+                }
+                "password_stamp" => {
+                    wanted.password_stamp = Some("another".to_owned());
+                    expected.off = vec![Reason::NeedsPassword];
+                }
+                "api_keys" => {
+                    wanted.api_keys.clear();
+                    expected.api_keys.clear();
+                }
+                "household_id" => {
+                    wanted.household_id = None;
+                    expected.household_id = None;
+                }
+                "pin_stamp" => {
+                    wanted.pin_stamp = Some("another".to_owned());
+                    expected.pin_stamp = Some("lost".to_owned());
+                }
+                "was_removed" => {
+                    wanted.was_removed = true;
+                    expected.was_removed = true;
+                }
+                other => panic!("a restore doesn't apply {other}"),
+            }
+            apply(&mut change, &record, Case::Own, backup_change)
+                .await
+                .unwrap();
+            assert_eq!(line(&mut change, id).await, expected, "{column}");
+            // And applying it is no change to the record.
+            let after = Record::of(&mut change).await.unwrap();
+            assert_eq!(after.change, record.change);
+            assert_eq!(after.changed_at, record.changed_at);
+            record
+                .accounts
+                .sort_by(|a, b| a.account_id.cmp(&b.account_id));
+            assert_eq!(after.accounts, record.accounts, "{column}");
+        }
+    }
+
+    /// The other way around: what someone got after the backup doesn't come with it.
+    #[tokio::test]
+    async fn the_record_never_gives_more_than_the_backup() {
+        let full = Full::new().await;
+        let films = full.ids["films"].clone();
+        full.change_sam(json!({"libraries": [films], "rating_cap": 6, "household_id": null}))
+            .await;
+        let off = format!("POST /v1/accounts/{}/switch-off", full.ids["sam"]);
+        full.ask(&off, Value::Null).await;
+        let mut change = full.server.app.db.begin().await.unwrap();
+        let before = line(&mut change, &full.ids["sam"]).await;
+        for role in ["regular", "admin"] {
+            let mut record = Record::of(&mut change).await.unwrap();
+            let sam = record
+                .accounts
+                .iter_mut()
+                .find(|l| l.account_id == full.ids["sam"])
+                .unwrap();
+            sam.role = role.to_owned();
+            sam.off.clear();
+            sam.rating_cap = (role == "regular").then_some(18);
+            sam.household_id = Some(full.ids["home"].clone());
+            sam.api_keys.push(db::random_id());
+            let all = sqlx::query_scalar("SELECT id FROM libraries ORDER BY id");
+            sam.libraries = all.fetch_all(&mut *change).await.unwrap();
+            let number = record.change;
+            apply(&mut change, &record, Case::Own, number)
+                .await
+                .unwrap();
+            assert_eq!(line(&mut change, &full.ids["sam"]).await, before, "{role}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_was_taken_away_after_the_backup_stays_away_also_after_two_restores() {
+        let mut full = Full::new().await;
+        full.server
+            .app
+            .record
+            .save(&full.server.app.db)
+            .await
+            .unwrap();
+        let first = full.server.back_up().await;
+        let link = full.ask("POST /v1/invites", json!({})).await.body;
+        let secret = link["path"]
+            .as_str()
+            .unwrap()
+            .split_once('#')
+            .unwrap()
+            .1
+            .to_owned();
+        let robin = full.server.add(&full.admin, "robin", "regular").await;
+        let second = full.server.back_up().await;
+
+        let films = json!([full.ids["films"]]);
+        full.change_sam(json!({"libraries": films, "rating_cap": 12}))
+            .await;
+        let sam = full.server.sign_in("sam", PASSWORD).await;
+        let answer = full
+            .server
+            .ask(&sam, "POST /v1/me/pin", json!({"pin": "1470"}))
+            .await;
+        assert_eq!(answer.status, 204);
+        let remove = format!("DELETE /v1/me/api-keys/{}", full.ids["key"]);
+        assert_eq!(
+            full.server.ask(&sam, &remove, Value::Null).await.status,
+            204
+        );
+        let changes = Record::of(&mut full.server.app.db.acquire().await.unwrap())
+            .await
+            .unwrap();
+
+        // The wrong one, without robin. Then the right one, with robin, who was never removed.
+        for (backup, gone, everyone) in [
+            (
+                &first,
+                json!(["robin"]),
+                json!({"alex": [], "home": [], "sam": []}),
+            ),
+            (
+                &second,
+                json!([]),
+                json!({"alex": [], "home": [], "robin": [], "sam": []}),
+            ),
+            (
+                &first,
+                json!(["robin"]),
+                json!({"alex": [], "home": [], "sam": []}),
+            ),
+        ] {
+            let (plan, started) = full.restore(backup, Value::Null).await;
+            assert_eq!(
+                (&plan["asks"], &plan["record_from"]),
+                (&json!(false), &json!("this_machine"))
+            );
+            assert_eq!(plan["gone_names"], gone);
+            assert_eq!(plan["gone"], gone.as_array().unwrap().len());
+            assert_eq!(plan["recovery_command"], Value::Null);
+            assert_eq!(started, json!({"recovery_command": null}));
+            let server = &full.server;
+            assert_eq!(off(server).await, everyone);
+            let record = Record::of(&mut server.app.db.acquire().await.unwrap())
+                .await
+                .unwrap();
+            assert!(record == changes, "a restore changed the record");
+            assert!(server.app.record.own().unwrap() == changes);
+
+            assert_eq!(
+                (
+                    status(server, &full.admin).await,
+                    status(server, &sam).await
+                ),
+                (401, 401)
+            );
+            assert_eq!(status(server, &full.sams_key).await, 401);
+            assert_eq!(status(server, &full.alexs_key).await, 200);
+            let sent = json!({"secret": secret});
+            assert_eq!(
+                server
+                    .ask_with("POST /v1/check-link", sent, &[])
+                    .await
+                    .status,
+                404
+            );
+            let token = server.sign_in("sam", PASSWORD).await;
+            let me = server.ask(&token, "GET /v1/me", Value::Null).await.body;
+            assert_eq!(me["account"]["libraries"], films);
+            assert_eq!(me["account"]["rating_cap"], 12);
+            assert_eq!(
+                (&me["account"]["has_pin"], &me["account"]["needs_new_pin"]),
+                (&json!(false), &json!(true))
+            );
+
+            // Neither the old PIN nor nothing at all opens the profile: only the password does.
+            let mut tv = server.tv("home").await;
+            for (sent, code) in [
+                (json!({}), "secret_needed"),
+                (json!({"pin": "2580"}), "pin_off"),
+                (json!({"pin": "1470"}), "pin_off"),
+            ] {
+                let answer = server.switch(&mut tv, &full.ids["sam"], sent).await;
+                assert_eq!(answer.body["error"], code);
+            }
+            let sent = json!({"password": PASSWORD});
+            assert_eq!(
+                server.switch(&mut tv, &full.ids["sam"], sent).await.status,
+                200
+            );
+            full.admin = server.admin().await;
+        }
+        assert_eq!(robin.len(), 32);
+        // A new PIN ends that.
+        let sam = full.server.sign_in("sam", PASSWORD).await;
+        full.server
+            .ask(&sam, "POST /v1/me/pin", json!({"pin": "3691"}))
+            .await;
+        let list = full
+            .ask("GET /v1/restored-accounts", Value::Null)
+            .await
+            .body;
+        assert_eq!(list, json!([]));
+    }
+
+    #[tokio::test]
+    async fn passwords_admins_and_people_removed_since() {
+        let mut full = Full::new().await;
+        full.server.add(&full.admin, "robin", "admin").await;
+        let kim = full.server.add(&full.admin, "kim", "admin").await;
+        let backup = full.server.back_up().await;
+        let sam = full.server.sign_in("sam", PASSWORD).await;
+        let new = json!({"current": PASSWORD, "new": NEW_PASSWORD});
+        full.server.ask(&sam, "POST /v1/me/password", new).await;
+        let list = full.ask("GET /v1/accounts", Value::Null).await.body;
+        let robin = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "robin")
+            .unwrap()["id"]
+            .clone();
+        let robin = robin.as_str().unwrap().to_owned();
+        full.server
+            .change(&full.admin, &robin, json!({"role": "regular"}))
+            .await;
+        full.ask(&format!("DELETE /v1/accounts/{kim}"), Value::Null)
+            .await;
+
+        full.restore(&backup, Value::Null).await;
+        full.admin = full.server.admin().await;
+        let expected = json!({"alex": [], "home": [], "kim": ["restore_review"], "robin": [],
+            "sam": ["needs_password"]});
+        assert_eq!(off(&full.server).await, expected);
+        let token = full.server.sign_in("robin", ADMIN_PASSWORD).await;
+        let me = full
+            .server
+            .ask(&token, "GET /v1/me", Value::Null)
+            .await
+            .body;
+        assert_eq!(
+            (&me["account"]["role"], &me["account"]["libraries"]),
+            (&json!("regular"), &json!([]))
+        );
+
+        let list = full
+            .ask("GET /v1/restored-accounts", Value::Null)
+            .await
+            .body;
+        let short = |list: &Value| -> Vec<(String, bool)> {
+            let one = |a: &Value| {
+                (
+                    a["name"].as_str().unwrap().to_owned(),
+                    a["removed_after_backup"] == true,
+                )
+            };
+            list.as_array().unwrap().iter().map(one).collect()
+        };
+        assert_eq!(
+            short(&list),
+            [("kim".to_owned(), true), ("sam".to_owned(), false)]
+        );
+        let left = full
+            .ask("POST /v1/restored-accounts/allow", Value::Null)
+            .await
+            .body;
+        assert_eq!(
+            short(&left)[0],
+            ("kim".to_owned(), true),
+            "allowed with all others"
+        );
+
+        // It is still known after a change to that account, and another restore.
+        full.server
+            .change(&full.admin, &kim, json!({"name": "kimmy"}))
+            .await;
+        full.ask(&format!("POST /v1/accounts/{kim}/switch-off"), Value::Null)
+            .await;
+        full.restore(&backup, Value::Null).await;
+        full.admin = full.server.admin().await;
+        let left = full
+            .ask("POST /v1/restored-accounts/allow", Value::Null)
+            .await
+            .body;
+        assert_eq!(short(&left)[0], ("kim".to_owned(), true));
+        full.ask(&format!("POST /v1/accounts/{kim}/switch-on"), Value::Null)
+            .await;
+        let allowed = full
+            .ask(&format!("POST /v1/accounts/{kim}/allow"), Value::Null)
+            .await;
+        assert_eq!(allowed.body["off"], json!([]));
+        assert_eq!(
+            full.server.sign_in("kim", ADMIN_PASSWORD).await.is_empty(),
+            false
+        );
+    }
+
+    /// A new machine with the backups folder of the old one, and its setup code.
+    async fn new_machine(old: &TestServer) -> TestServer {
+        let server = TestServer::not_set_up(&Http::default()).await;
+        for file in fs::read_dir(old.backups()).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), server.backups().join(file.file_name())).unwrap();
+        }
+        fs::write(server.config().join("setup-code"), CODE).unwrap();
+        server
+    }
+
+    const CODE: &str = "0123-4567-89AB-CDEF";
+
+    async fn with_code(server: &TestServer, what: &str, mut body: Value) -> Answer {
+        body["code"] = json!(CODE);
+        server.ask_with(what, body, &[("host", "localhost")]).await
+    }
+
+    async fn restore_new(server: &mut TestServer, name: &str, answer: Value) -> (Value, Value) {
+        let plan = with_code(server, "POST /v1/setup/restore", json!({"backup": name})).await;
+        assert_eq!(plan.status, 200, "{}", plan.body);
+        let sent = json!({"id": plan.body["id"], "nothing_revoked": answer});
+        let started = with_code(server, "POST /v1/setup/restore/start", sent).await;
+        assert_eq!(started.status, 200, "{}", started.body);
+        server.start_again().await;
+        (plan.body, started.body)
+    }
+
+    #[tokio::test]
+    async fn on_a_new_machine_the_copy_counts_after_a_question() {
+        let full = Full::new().await;
+        let old = &full.server;
+        let robin = old.add(&full.admin, "robin", "regular").await;
+        let backup = old.back_up().await;
+        full.ask(&format!("DELETE /v1/accounts/{robin}"), Value::Null)
+            .await;
+        old.add(&full.admin, "kim", "regular").await;
+        old.app.record.copy(&old.app.db).await.unwrap();
+        let record = Record::of(&mut old.app.db.acquire().await.unwrap())
+            .await
+            .unwrap();
+
+        // Confirmed.
+        let mut server = new_machine(old).await;
+        let (plan, started) = restore_new(&mut server, &backup, json!(true)).await;
+        let said = json!({"asks": true, "from": "copy", "at": record.changed_at, "gone": 1, "names": [], "run": null});
+        let found = json!({"asks": plan["asks"], "from": plan["record_from"], "at": plan["record_at"],
+            "gone": plan["gone"], "names": plan["gone_names"], "run": plan["recovery_command"]});
+        assert_eq!(found, said);
+        assert_eq!(started["recovery_command"], Value::Null);
+        let expected = json!({"alex": [], "home": [], "robin": ["restore_review"], "sam": []});
+        assert_eq!(off(&server).await, expected);
+        for key in [&full.sams_key, &full.alexs_key] {
+            assert_eq!(status(&server, key).await, 401);
+        }
+        let now = Record::of(&mut server.app.db.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            (&now.server, now.change),
+            (&record.server, record.change + 1)
+        );
+        assert!(now.accounts.iter().all(|line| line.api_keys.is_empty()));
+        assert_eq!(
+            now.accounts.len(),
+            4,
+            "kim, who isn't in the backup, keeps the line"
+        );
+        let setup = server
+            .ask_with("GET /v1/setup", Value::Null, &[])
+            .await
+            .body;
+        assert_eq!(setup["open"], false);
+        assert!(
+            !server.config().join(REPLACED).exists(),
+            "an empty server isn't worth keeping"
+        );
+        server.app.record.copy(&server.app.db).await.unwrap();
+        assert!(server.app.record.copy_of(&record.server).unwrap() == now);
+        server.admin().await;
+
+        // Not confirmed.
+        let mut server = new_machine(old).await;
+        let (_, started) = restore_new(&mut server, &backup, json!(false)).await;
+        assert_eq!(started["recovery_command"], RECOVERY);
+        all_off(&mut server).await;
+        // This machine's own record is the newest now, and a restore goes on where it is.
+        let admin = server.admin().await;
+        let list = server
+            .ask(&admin, "GET /v1/restored-accounts", Value::Null)
+            .await
+            .body;
+        let removed = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["removed_after_backup"] == true);
+        assert_eq!(removed.map(|a| &a["name"]).collect::<Vec<_>>(), ["robin"]);
+        let left = server
+            .ask(&admin, "POST /v1/restored-accounts/allow", Value::Null)
+            .await
+            .body;
+        assert_eq!(
+            left.as_array().unwrap().len(),
+            2,
+            "robin, and sam without a PIN: {left}"
+        );
+        server.sign_in("sam", PASSWORD).await;
+
+        // Without any record.
+        let mut server = new_machine(old).await;
+        fs::remove_file(
+            server
+                .backups()
+                .join(format!("access-record-{}.json", record.server)),
+        )
+        .unwrap();
+        // One of another server doesn't count, whatever its name says.
+        let mut other = record.clone();
+        other.server = db::random_id();
+        let name = format!("access-record-{}.json", record.server);
+        fs::write(
+            server.backups().join(name),
+            serde_json::to_string(&other).unwrap(),
+        )
+        .unwrap();
+        let (plan, started) = restore_new(&mut server, &backup, Value::Null).await;
+        assert_eq!(
+            (&plan["asks"], &plan["record_from"], &plan["record_at"]),
+            (&json!(false), &json!("nowhere"), &Value::Null)
+        );
+        assert_eq!(
+            (&plan["recovery_command"], &started["recovery_command"]),
+            (&json!(RECOVERY), &json!(RECOVERY))
+        );
+        all_off(&mut server).await;
+    }
+
+    /// Restore case 3: nobody is in until an admin says so, and the way back in works.
+    async fn all_off(server: &mut TestServer) {
+        let waits = json!(["restore_review"]);
+        let expected = json!({"alex": ["needs_password", "restore_review"], "home": waits,
+            "robin": waits, "sam": waits});
+        assert_eq!(off(server).await, expected);
+        let mut db = server.app.db.acquire().await.unwrap();
+        let pins: i64 = sqlx::query_scalar("SELECT count(pin_hash) FROM accounts")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+        let lost: i64 = sqlx::query_scalar("SELECT sum(pin_lost) FROM accounts")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+        let keys: i64 = sqlx::query_scalar("SELECT count(*) FROM api_keys")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+        assert_eq!((pins, lost, keys), (0, 2, 0));
+        let record = Record::of(&mut db).await.unwrap();
+        assert!(
+            record
+                .accounts
+                .iter()
+                .all(|line| line.off.contains(&Reason::RestoreReview))
+        );
+        drop(db);
+        // It stays so at the next start.
+        server.start_again().await;
+        assert_eq!(off(server).await, expected);
+        server.recover("alex").await;
+    }
+
+    #[tokio::test]
+    async fn a_backup_newer_than_every_record_is_a_question_too() {
+        let mut full = Full::new().await;
+        full.server
+            .app
+            .record
+            .save(&full.server.app.db)
+            .await
+            .unwrap();
+        let old = fs::read_to_string(full.server.config().join("access-record.json")).unwrap();
+        full.server.back_up().await;
+        let before = Record::of(&mut full.server.app.db.acquire().await.unwrap())
+            .await
+            .unwrap();
+        full.server.add(&full.admin, "robin", "regular").await;
+        let newer = full.server.back_up().await;
+        let at = Record::of(&mut full.server.app.db.acquire().await.unwrap())
+            .await
+            .unwrap();
+        // As if this were a machine that was off in the meantime.
+        let mut db = full.server.app.db.begin().await.unwrap();
+        apply(&mut db, &before, Case::Own, before.change)
+            .await
+            .unwrap();
+        db.commit().await.unwrap();
+        fs::write(full.server.config().join("access-record.json"), old).unwrap();
+        full.server.start_again().await;
+        full.admin = full.server.admin().await;
+
+        let (plan, _) = full.restore(&newer, json!(true)).await;
+        assert_eq!(
+            (&plan["asks"], &plan["record_from"]),
+            (&json!(true), &json!("backup"))
+        );
+        assert_eq!(plan["record_at"], at.changed_at);
+        assert_eq!(
+            off(&full.server).await,
+            json!({"alex": [], "home": [], "robin": [], "sam": []})
+        );
+        assert_eq!(status(&full.server, &full.alexs_key).await, 401);
+        let now = Record::of(&mut full.server.app.db.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(now.change, at.change + 1);
+    }
+
+    /// Someone else writes a newer copy between the answer and the restore: nobody saw its date.
+    #[tokio::test]
+    async fn a_record_that_came_after_the_answer_was_not_confirmed() {
+        let full = Full::new().await;
+        let old = &full.server;
+        let backup = old.back_up().await;
+        old.app.record.copy(&old.app.db).await.unwrap();
+        let mut server = new_machine(old).await;
+        let plan = with_code(&server, "POST /v1/setup/restore", json!({"backup": backup}))
+            .await
+            .body;
+        let sent = json!({"id": plan["id"], "nothing_revoked": true});
+        with_code(&server, "POST /v1/setup/restore/start", sent).await;
+        old.add(&full.admin, "robin", "regular").await;
+        old.app.record.copy(&old.app.db).await.unwrap();
+        for file in fs::read_dir(old.backups()).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), server.backups().join(file.file_name())).unwrap();
+        }
+        server.start_again().await;
+        assert_eq!(off(&server).await["sam"], json!(["restore_review"]));
+    }
+
+    #[tokio::test]
+    async fn a_restore_holds_setup_until_it_is_answered_or_too_old() {
+        let full = Full::new().await;
+        let backup = full.server.back_up().await;
+        let server = new_machine(&full.server).await;
+        let set_up = async || {
+            let sent = json!({"name": "robin", "password": ADMIN_PASSWORD});
+            with_code(&server, "POST /v1/setup", sent).await
+        };
+        let restoring = async || {
+            let answer = server.ask_with("GET /v1/setup", Value::Null, &[]).await;
+            answer.body["restoring"].clone()
+        };
+        let list = with_code(&server, "POST /v1/setup/backups", json!({}))
+            .await
+            .body;
+        assert_eq!(
+            (&list[0]["name"], &list[0]["is_of_this_server"]),
+            (&json!(backup), &json!(false))
+        );
+        let prepare = async || {
+            let sent = json!({"backup": backup});
+            with_code(&server, "POST /v1/setup/restore", sent).await
+        };
+        // Every one of them needs the code.
+        for what in ["backups", "restore", "restore/start", "restore/cancel"] {
+            let mut sent = json!({"code": "0000-0000-0000-0000"});
+            if what == "restore" {
+                sent["backup"] = json!(backup);
+            }
+            if what == "restore/start" {
+                sent["id"] = json!("x");
+            }
+            let what = format!("POST /v1/setup/{what}");
+            let refused = server
+                .ask_with(&what, sent.clone(), &[("host", "localhost")])
+                .await;
+            assert_eq!(refused.body["error"], "wrong_code", "{what}");
+            let outside = server
+                .ask_from([203, 0, 113, 5], &what, sent, &[("host", "localhost")])
+                .await;
+            assert_eq!(outside.body["error"], "forbidden", "{what}");
+        }
+        assert_eq!(restoring().await, false);
+        let plan = prepare().await;
+        assert_eq!((plan.status, restoring().await), (200, json!(true)));
+        assert_eq!(set_up().await.status, 409);
+        assert_eq!(prepare().await.status, 409, "two at once");
+        let cancelled = with_code(&server, "POST /v1/setup/restore/cancel", json!({})).await;
+        assert_eq!((cancelled.status, restoring().await), (204, json!(false)));
+        assert!(!server.config().join(WORK).exists());
+
+        // A backup that can't be used holds nothing.
+        fs::write(server.backups().join("bad.zip"), "bad").unwrap();
+        let bad = with_code(
+            &server,
+            "POST /v1/setup/restore",
+            json!({"backup": "bad.zip"}),
+        )
+        .await;
+        assert_eq!((bad.status, restoring().await), (409, json!(false)));
+
+        let plan = prepare().await.body;
+        server.app.clock.move_on(Duration::from_secs(14 * 60 + 50));
+        assert_eq!(set_up().await.status, 409);
+        server.app.clock.move_on(Duration::from_secs(10));
+        let sent = json!({"id": plan["id"], "nothing_revoked": true});
+        let late = with_code(&server, "POST /v1/setup/restore/start", sent).await;
+        assert_eq!(late.status, 409);
+        assert!(!server.config().join(WORK).exists());
+        prepare().await;
+        server.app.clock.move_on(Duration::from_secs(15 * 60));
+        assert_eq!(set_up().await.status, 200, "the same code");
+    }
+
+    /// The command that makes an admin doesn't ask whether a restore is waiting.
+    #[tokio::test]
+    async fn a_new_admin_is_never_wiped_by_a_restore_that_was_prepared_before() {
+        let full = Full::new().await;
+        let backup = full.server.back_up().await;
+        let server = new_machine(&full.server).await;
+        let name = json!({"backup": backup});
+        let plan = with_code(&server, "POST /v1/setup/restore", name)
+            .await
+            .body;
+        server.recover("robin").await;
+        let pending = server.app.restores.pending.lock().await.take().unwrap();
+        assert_eq!(json!(pending.plan.id), plan["id"]);
+        let decided = server
+            .app
+            .restores
+            .decide(pending, Some(&server.app.db), true, None, None);
+        assert!(
+            decided
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("set the server up")
+        );
+        assert!(!is_decided(server.config()) && !server.config().join(WORK).exists());
+    }
+
+    #[tokio::test]
+    async fn a_grown_up_without_a_password_beside_a_child_stays_off() {
+        let full = Full::new().await;
+        let mut change = full.server.app.db.begin().await.unwrap();
+        // Only a database that someone made can say this.
+        sqlx::query("INSERT INTO accounts (id, name, name_key, role, household_id) VALUES ('x', 'x', 'x', 'regular', ?)")
+            .bind(&full.ids["home"])
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        let record = Record::of(&mut change).await.unwrap();
+        apply(&mut change, &record, Case::Own, record.change)
+            .await
+            .unwrap();
+        assert_eq!(line(&mut change, "x").await.off, [Reason::NeedsPassword]);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_database_can_be_replaced() {
+        let mut full = Full::new().await;
+        full.server
+            .app
+            .record
+            .save(&full.server.app.db)
+            .await
+            .unwrap();
+        let backup = full.server.back_up().await;
+        full.server.app.db.close().await;
+        fs::write(
+            full.server.config().join(DATABASE),
+            "not a database, and long enough to be looked at",
+        )
+        .unwrap();
+        let restores = &full.server.app.restores;
+        let error = db::open_existing(full.server.config()).await.unwrap_err();
+        assert!(db::is_damaged(&error));
+        let pending = restores.prepare(None, &backup, clock::now()).await.unwrap();
+        assert_eq!(pending.plan.record_from, RecordFrom::ThisMachine);
+        restores
+            .decide(pending, None, true, None, None)
+            .await
+            .unwrap();
+        full.server.start_again().await;
+        assert_eq!(
+            off(&full.server).await,
+            json!({"alex": [], "home": [], "sam": []})
+        );
+        let kept = fs::read_to_string(full.server.config().join("replaced/rustfin.db")).unwrap();
+        assert!(kept.starts_with("not a database"));
+    }
+}

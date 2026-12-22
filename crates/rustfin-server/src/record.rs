@@ -389,3 +389,267 @@ pub fn check_change(change: i64) -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt, sync::Arc};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::testing::{ADMIN_PASSWORD, PASSWORD, TestServer};
+
+    async fn change(server: &TestServer) -> i64 {
+        let change = sqlx::query_scalar("SELECT access_change FROM server");
+        change.fetch_one(&server.app.db).await.unwrap()
+    }
+
+    fn on_disk(server: &TestServer) -> Record {
+        server.app.record.own().unwrap()
+    }
+
+    async fn in_database(server: &TestServer) -> Record {
+        let mut db = server.app.db.acquire().await.unwrap();
+        Record::of(&mut db).await.unwrap()
+    }
+
+    async fn warnings(server: &TestServer, admin: &str) -> Vec<Value> {
+        let answer = server.ask(admin, "GET /v1/warnings", Value::Null).await;
+        assert_eq!(answer.status, 200);
+        let mut warnings = answer.body.as_array().unwrap().clone();
+        // In a test the backups are always on the same disk.
+        let on_same_disk = json!({"kind": "backups_on_same_disk"});
+        assert!(warnings.contains(&on_same_disk));
+        warnings.retain(|warning| *warning != on_same_disk);
+        warnings
+    }
+
+    /// Setting up, joining and new passwords by link are writes of their own, without `Change`.
+    #[tokio::test]
+    async fn every_answer_comes_after_the_file() {
+        let server = TestServer::not_set_up(&Default::default()).await;
+        let code = "0123-4567-89AB-CDEF";
+        fs::write(server.config().join("setup-code"), code).unwrap();
+        let ask = async |token: &str, what: &str, body: Value| {
+            let headers = [("host", "localhost"), ("authorization", token)];
+            let headers = if token.is_empty() {
+                &headers[..1]
+            } else {
+                &headers
+            };
+            let before = change(&server).await;
+            let answer = server.ask_with(what, body, headers).await;
+            assert!(answer.status < 300, "{what}: {}", answer.body);
+            let record = in_database(&server).await;
+            assert_eq!(
+                record.change > before,
+                !what.contains("link") && !what.contains("invite") && !what.contains("tokens"),
+                "{what}"
+            );
+            if record.change > 0 {
+                assert!(on_disk(&server) == record, "{what}");
+            }
+            answer.body
+        };
+        let first = json!({"code": code, "name": "alex", "password": ADMIN_PASSWORD});
+        ask("", "POST /v1/setup", first).await;
+        let sent = json!({"name": "alex", "password": ADMIN_PASSWORD});
+        let token = ask("", "POST /v1/tokens", sent).await["token"].clone();
+        let admin = format!("Bearer {}", token.as_str().unwrap());
+        let secret = |link: &Value| {
+            link["path"]
+                .as_str()
+                .unwrap()
+                .split_once('#')
+                .unwrap()
+                .1
+                .to_owned()
+        };
+        let invite = ask(&admin, "POST /v1/invites", json!({})).await;
+        let join = json!({"secret": secret(&invite), "name": "sam", "password": PASSWORD});
+        let sam = ask("", "POST /v1/join", join).await["account"]["id"].clone();
+        let link = format!("POST /v1/accounts/{}/reset-link", sam.as_str().unwrap());
+        let link = ask(&admin, &link, Value::Null).await;
+        let reset = json!({"secret": secret(&link), "password": "nine red kites over the hill"});
+        ask("", "POST /v1/reset-password", reset).await;
+        ask(
+            &admin,
+            "POST /v1/accounts",
+            json!({"name": "robin", "role": "regular"}),
+        )
+        .await;
+        let mode = fs::metadata(server.config().join(FILE)).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn nobody_hears_done_when_the_file_cannot_be_written() {
+        // As a user who may write anything, no folder refuses.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        server.app.record.save(&server.app.db).await.unwrap();
+        let lock = |mode| {
+            fs::set_permissions(server.config(), Permissions::from_mode(mode)).unwrap();
+        };
+        lock(0o500);
+        let new = json!({"name": "sam", "role": "regular"});
+        let answer = server.ask(&admin, "POST /v1/accounts", new).await;
+        lock(0o700);
+        assert_eq!(answer.status, 500);
+        assert!(answer.body["message"].as_str().unwrap().contains("counts"));
+        assert!(on_disk(&server).change < change(&server).await);
+        server.app.record.save(&server.app.db).await.unwrap();
+        assert!(on_disk(&server) == in_database(&server).await);
+    }
+
+    /// `recover-admin` writes beside the running server.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_writers_never_leave_the_older_record() {
+        let server = TestServer::new().await;
+        let other = Arc::new(Keeper::new(&server.app.restores.settings.folders));
+        for _ in 0..10 {
+            let writes = [server.app.record.clone(), other.clone()].map(|keeper| {
+                let db = server.app.db.clone();
+                tokio::spawn(async move {
+                    for _ in 0..5 {
+                        sqlx::query("UPDATE accounts SET password_stamp = hex(randomblob(4))")
+                            .execute(&db)
+                            .await
+                            .unwrap();
+                        keeper.save(&db).await.unwrap();
+                    }
+                })
+            });
+            for write in writes {
+                write.await.unwrap();
+            }
+            assert!(on_disk(&server) == in_database(&server).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_cannot_be_written_is_a_warning_until_it_can() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let (db, keeper) = (&server.app.db, &server.app.record);
+        keeper.copy(db).await.unwrap();
+        assert_eq!(warnings(&server, &admin).await, [""; 0]);
+
+        // Not a folder any more, as when a share is gone.
+        fs::rename(server.backups(), server.config().join("away")).unwrap();
+        fs::write(server.backups(), "").unwrap();
+        server.add(&admin, "sam", "regular").await;
+        let first = in_database(&server).await.changed_at;
+        assert!(keeper.copy(db).await.is_err());
+        server.add(&admin, "robin", "regular").await;
+        assert!(keeper.copy(db).await.is_err());
+        let found = warnings(&server, &admin).await;
+        assert_eq!(found[0]["kind"], "copy_is_behind");
+        // Since the first change, not the last. Adding sam is a few changes in a row.
+        let since = found[0]["since"].as_i64().unwrap();
+        assert!(since <= first, "{since} {first}");
+
+        fs::remove_file(server.backups()).unwrap();
+        fs::rename(server.config().join("away"), server.backups()).unwrap();
+        keeper.copy(db).await.unwrap();
+        assert_eq!(warnings(&server, &admin).await, [""; 0]);
+        let record = in_database(&server).await;
+        assert!(keeper.copy_of(&record.server).unwrap() == record);
+        let mode = fs::metadata(keeper.copy_path(&record.server))
+            .unwrap()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn a_copy_with_more_changes_is_never_overwritten() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let mut newer = in_database(&server).await;
+        let path = server.app.record.copy_path(&newer.server);
+        newer.change += 1;
+        newer.changed_at = 5;
+        // Also when it is of a version that writes more in it.
+        let mut text = serde_json::to_value(&newer).unwrap();
+        text["later"] = json!(1);
+        for text in [newer.text(), text.to_string()] {
+            fs::write(&path, &text).unwrap();
+            server.app.record.copy(&server.app.db).await.unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            let warnings = warnings(&server, &admin).await;
+            let ours = in_database(&server).await.changed_at;
+            let expected = json!({"kind": "copy_is_newer", "copy_at": 5, "server_at": ours});
+            assert_eq!(warnings, [expected]);
+        }
+        server.add(&admin, "sam", "regular").await;
+        server.app.record.copy(&server.app.db).await.unwrap();
+        assert_eq!(warnings(&server, &admin).await, [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_start_repairs_whichever_side_is_behind() {
+        let mut server = TestServer::new().await;
+        let admin = server.admin().await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        let file = server.config().join(FILE);
+        let record = in_database(&server).await;
+        for broken in ["", "{", "{}"] {
+            fs::write(&file, broken).unwrap();
+            server.start_again().await;
+            assert!(on_disk(&server) == record, "{broken}");
+        }
+        let mut older = record.clone();
+        older.change -= 1;
+        older.accounts.clear();
+        fs::write(&file, older.text()).unwrap();
+        server.start_again().await;
+        assert!(on_disk(&server) == record);
+        assert!(in_database(&server).await == record);
+
+        // The database lost that sam was switched off and that robin came.
+        let mut newer = record.clone();
+        newer.change += 3;
+        let mut robin = newer.accounts[0].clone();
+        robin.account_id = db::random_id();
+        newer.accounts.push(robin);
+        let line = newer
+            .accounts
+            .iter_mut()
+            .find(|line| line.account_id == sam);
+        line.unwrap().off = vec![Reason::SwitchedOff];
+        fs::write(&file, newer.text()).unwrap();
+        server.start_again().await;
+        newer
+            .accounts
+            .sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        assert!(in_database(&server).await == newer && on_disk(&server) == newer);
+        assert_eq!(
+            server.ask(&admin, "GET /v1/me", Value::Null).await.status,
+            401
+        );
+        let admin = server.admin().await;
+        let accounts = server.ask(&admin, "GET /v1/accounts", Value::Null).await;
+        assert_eq!(accounts.body[1]["off"], json!(["switched_off"]));
+    }
+
+    #[tokio::test]
+    async fn a_new_database_leaves_the_record_of_the_lost_one_until_it_is_set_up() {
+        let mut server = TestServer::not_set_up(&Default::default()).await;
+        let lost = Record {
+            format: FORMAT,
+            server: db::random_id(),
+            change: 7,
+            changed_at: 7,
+            accounts: Vec::new(),
+        };
+        fs::write(server.config().join(FILE), lost.text()).unwrap();
+        server.start_again().await;
+        assert!(on_disk(&server) == lost);
+        server.recover("alex").await;
+        server.app.record.save(&server.app.db).await.unwrap();
+        assert!(on_disk(&server) == in_database(&server).await);
+    }
+}
