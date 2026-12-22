@@ -15,6 +15,7 @@ use axum::{
         HeaderMap, HeaderName,
         header::{FORWARDED, HOST},
         request::Parts,
+        uri::Authority,
     },
 };
 use ipnet::{IpNet, Ipv6Net};
@@ -147,6 +148,21 @@ impl Visitors {
         }
         let asked_for = headers.get(HOST).and_then(|host| host.to_str().ok());
         asked_for.is_some() && asked_for == self.public_host.as_deref()
+    }
+
+    /// Whether the page was opened at an IP address, `localhost` or the public address. Any other
+    /// name can belong to a website that made it lead here.
+    pub fn is_our_address(&self, headers: &HeaderMap) -> bool {
+        let Some(host) = headers.get(HOST).and_then(|host| host.to_str().ok()) else {
+            return false;
+        };
+        if self.public_host.as_deref() == Some(host) {
+            return true;
+        }
+        host.parse::<Authority>().is_ok_and(|authority| {
+            let name = authority.host().trim_matches(['[', ']']);
+            name.parse::<IpAddr>().is_ok() || name.eq_ignore_ascii_case("localhost")
+        })
     }
 
     fn trusts(&self, address: IpAddr) -> bool {

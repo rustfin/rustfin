@@ -11,6 +11,7 @@ use crate::{
     logging::Secret,
     passwords::Passwords,
     settings::Settings,
+    setup,
 };
 
 /// Works on the database itself, so it also works while the server runs: that reads who may do what
@@ -26,6 +27,7 @@ pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
     let recovered = accounts::recover_admin(&db, &name, &password, clock::now()).await;
     let (name, is_new) = recovered.map_err(said)?;
     db.close().await;
+    setup::forget_code(&settings.folders.config);
     if is_new {
         println!("There was no account called {name}, so there is one now. It is an admin.");
     } else {

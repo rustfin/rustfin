@@ -7,6 +7,7 @@ use sqlx::SqliteConnection;
 #[derive(Clone, Copy, Debug, PartialEq, sqlx::Type)]
 #[sqlx(rename_all = "snake_case")]
 pub enum What {
+    SetUp,
     SignIn,
     SignInRefused,
     SignOut,

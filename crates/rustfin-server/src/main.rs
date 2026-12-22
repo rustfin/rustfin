@@ -13,6 +13,7 @@ mod passwords;
 mod recover;
 mod sessions;
 mod settings;
+mod setup;
 mod sign_in;
 #[cfg(test)]
 mod testing;
@@ -57,6 +58,8 @@ enum Command {
     Serve,
     /// Ask the running server if it is healthy: exit code 0 if so, 1 if not
     Health,
+    /// Show the code for setting up a new server, and let visitors the server can't place use it for 15 minutes
+    SetupCode,
     /// Let an admin back in: asks for a new password, and makes the account if there is none
     RecoverAdmin {
         /// Whose account
@@ -72,6 +75,7 @@ fn main() -> ExitCode {
     let result = match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => settings().and_then(serve),
         Command::Health => settings().and_then(|settings| http::check_health(&settings.http)),
+        Command::SetupCode => settings().and_then(setup::show_code),
         Command::RecoverAdmin { name } => {
             settings().and_then(|settings| recover::recover_admin(settings, name))
         }
@@ -108,13 +112,15 @@ async fn serve(settings: Settings) -> Result<()> {
         db::upkeep(upkeep_db.clone())
     });
 
+    let address = listener.local_addr()?;
     tracing::info!(
         "Rustfin {} is listening on http://{}, config folder {}",
         env!("CARGO_PKG_VERSION"),
-        listener.local_addr()?,
+        address,
         settings.folders.config.display()
     );
-    let app = api::App::new(&settings.http, db.clone());
+    let app = api::App::new(&settings.http, &settings.folders.config, db.clone());
+    setup::announce(&app, address.port(), &settings).await?;
     let live = app.live.clone();
     let watch = tokio::spawn(live.clone().watch(db.clone()));
     let router = http::router(db.clone(), app, settings.http.allowed_websites);

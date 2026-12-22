@@ -48,7 +48,12 @@ impl Server {
     /// Starts the server and waits for the line that says it is ready.
     fn start(dir: &Path) -> Self {
         let port = free_port();
-        let mut process = rustfin(dir, port).stderr(Stdio::piped()).spawn().unwrap();
+        Self::run(&mut rustfin(dir, port), dir, port)
+    }
+
+    fn run(command: &mut Command, dir: &Path, port: u16) -> Self {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut process = command.spawn().unwrap();
         let log = process.stderr.take().map(BufReader::new);
         let mut server = Self { process, log, port };
         let line = server.wait_for_line("is listening on");
@@ -93,7 +98,7 @@ impl Server {
         let length = body.len();
         write!(
             stream,
-            "{head}Host: x\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
+            "{head}Host: 127.0.0.1\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
         )
         .unwrap();
         let mut answer = String::new();
@@ -136,6 +141,17 @@ impl Server {
                 .unwrap()
                 .success()
         );
+    }
+
+    /// Stops the server and returns what it wrote to the console, and to the log since its start.
+    fn output(mut self) -> (String, String) {
+        self.signal("-TERM");
+        let (mut console, mut log) = (String::new(), String::new());
+        let stdout = self.process.stdout.as_mut().unwrap();
+        stdout.read_to_string(&mut console).unwrap();
+        self.log.as_mut().unwrap().read_to_string(&mut log).unwrap();
+        assert_eq!(self.process.wait().unwrap().code(), Some(0));
+        (console, log)
     }
 
     fn stop(mut self, signal: &str) {
@@ -426,6 +442,91 @@ fn recover_admin_lets_the_owner_back_in_while_the_server_runs() {
     // And the wait is over.
     assert!(server.sign_in("alex", new).contains(" 200 "));
     server.stop("-TERM");
+}
+
+/// Runs `rustfin setup-code`, and returns whether it worked and what it said.
+fn setup_code(dir: &Path) -> (bool, String) {
+    let output = rustfin(dir, 1).arg("setup-code").output().unwrap();
+    let said = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(said).unwrap())
+}
+
+#[test]
+fn the_setup_code_is_shown_until_there_is_an_admin() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("config");
+    let (worked, said) = setup_code(dir.path());
+    assert!(!worked && said.contains("no server found in"), "{said}");
+    assert!(!config.exists());
+
+    let (console, _) = Server::start(dir.path()).output();
+    let file = config.join("setup-code");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let code = fs::read_to_string(&file).unwrap();
+    let code = code.trim();
+    assert_eq!(code.len(), 19);
+    assert!(
+        console.contains(code) && console.contains("http://127.0.0.1:"),
+        "{console}"
+    );
+
+    // The same one at the next start. Every line stays JSON, and the log doesn't have it.
+    let port = free_port();
+    let mut json = rustfin(dir.path(), port);
+    json.env("RUSTFIN_LOG__FORMAT", "json");
+    json.env("RUSTFIN_LOG__LEVEL", "trace");
+    let server = Server::run(&mut json, dir.path(), port);
+    let sent = format!(r#"{{"code":"{code}","name":"alex","password":"too short"}}"#);
+    let head = "POST /v1/setup HTTP/1.1\r\nContent-Type: application/json\r\n";
+    assert!(server.send(head, &sent).contains(" 422 "));
+    let (console, log) = server.output();
+    assert!(console.contains(code), "{console}");
+    assert!(
+        log.contains("/v1/setup") && !log.contains(code) && !log.contains(&code.replace('-', "")),
+        "{log}"
+    );
+    for line in console.lines().chain(log.lines()) {
+        let line: serde_json::Value = serde_json::from_str(line).expect(line);
+        for field in ["timestamp", "level", "target"] {
+            assert!(line[field].is_string(), "no {field} in {line}");
+        }
+    }
+
+    let server = Server::start(dir.path());
+    let (worked, said) = setup_code(dir.path());
+    assert!(worked && said.contains(code), "{said}");
+    let sent = sent.replace("too short", PASSWORD);
+    let answer = server.send(head, &sent);
+    assert!(
+        answer.contains(" 200 ") && answer.contains("rustfin_http=rf_s_"),
+        "{answer}"
+    );
+    assert!(!file.exists());
+    let (worked, said) = setup_code(dir.path());
+    assert!(worked && said.contains("already set up"), "{said}");
+    server.stop("-TERM");
+
+    // As if it was killed between saving the admin and deleting the file.
+    fs::write(&file, code).unwrap();
+    let server = Server::start(dir.path());
+    assert!(server.send(head, &sent).contains(" 409 "));
+    let (console, _) = server.output();
+    assert_eq!(console, "");
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_command_that_makes_the_first_admin_deletes_the_setup_code() {
+    let dir = TempDir::new().unwrap();
+    Server::start(dir.path()).stop("-TERM");
+    let file = dir.path().join("config/setup-code");
+    assert!(file.exists());
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    assert!(!file.exists());
+    assert_eq!(Server::start(dir.path()).output().0, "");
 }
 
 #[tokio::test]

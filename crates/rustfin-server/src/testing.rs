@@ -40,16 +40,20 @@ impl TestServer {
     }
 
     pub async fn with(settings: &Http) -> Self {
+        let server = Self::not_set_up(settings).await;
+        server.recover("alex").await;
+        server
+    }
+
+    pub async fn not_set_up(settings: &Http) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let db = crate::db::open(folder.path()).await.unwrap();
-        let app = App::new(settings, db.clone());
-        let server = Self {
+        let app = App::new(settings, folder.path(), db.clone());
+        Self {
             router: crate::http::router(db, app.clone(), Vec::new()),
             app,
             _folder: folder,
-        };
-        server.recover("alex").await;
-        server
+        }
     }
 
     /// What `rustfin recover-admin` does after it has asked.

@@ -20,14 +20,14 @@ use crate::{
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Input, InputErrors},
     db,
     logging::Secret,
-    passwords::Right,
+    passwords::{NewPassword, Right},
     sessions::{self, SignedIn},
     tries::{self, Whose},
     visitor::Visitor,
 };
 
 /// Plenty for a name and two passwords of the longest kind.
-const BODY_LIMIT: usize = 4 * 1024;
+pub const BODY_LIMIT: usize = 4 * 1024;
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
@@ -51,7 +51,7 @@ struct Credentials {
 
 /// The person who is signed in, on this device.
 #[derive(Serialize, ToSchema)]
-struct Me {
+pub struct Me {
     account: Account,
     /// This device's ID in the list of devices.
     device_id: String,
@@ -243,6 +243,30 @@ async fn save_sign_in(
         device_id: session,
     };
     Ok((token, me))
+}
+
+/// Signs in someone whose account was made a moment ago, on the browser that made it.
+pub async fn sign_in_new(
+    app: &App,
+    visitor: &Visitor,
+    headers: &HeaderMap,
+    (id, name): (String, String),
+    password: NewPassword,
+) -> Result<(CookieJar, Json<Me>), Failure> {
+    let checked = Checked {
+        login: Login {
+            id,
+            name,
+            password_hash: None,
+            password_stamp: Some(password.stamp),
+        },
+        right: Right {
+            meets: password.meets,
+            better_hash: None,
+        },
+    };
+    let (token, me) = save_sign_in(app, visitor, &device_name(headers), checked).await?;
+    Ok((sessions::cookie(&token, visitor.https), Json(me)))
 }
 
 /// Only for someone who typed the right password.

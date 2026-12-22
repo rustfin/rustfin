@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    path::Path as FilePath,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -35,6 +36,7 @@ use crate::{
     passwords::Passwords,
     sessions,
     settings::Http,
+    setup::{self, Setup},
     sign_in,
     tries::Tries,
     visitor::{Place, Visitor, Visitors},
@@ -48,18 +50,20 @@ pub struct App {
     pub live: Live,
     pub passwords: Passwords,
     pub public_address: Option<Arc<str>>,
+    pub setup: Arc<Setup>,
     pub tries: Arc<Tries>,
     pub visitors: Arc<Visitors>,
 }
 
 impl App {
-    pub fn new(settings: &Http, db: SqlitePool) -> Self {
+    pub fn new(settings: &Http, config_folder: &FilePath, db: SqlitePool) -> Self {
         Self {
             db,
             clock: Clock::default(),
             live: Live::new(),
             passwords: Passwords::new(),
             public_address: settings.public_address.as_deref().map(Into::into),
+            setup: Arc::new(Setup::new(config_folder)),
             tries: Arc::default(),
             visitors: Arc::new(Visitors::new(settings)),
         }
@@ -103,6 +107,7 @@ fn routes() -> OpenApiRouter<App> {
         .routes(routes!(server))
         .routes(routes!(description))
         .routes(routes!(live::open))
+        .merge(setup::routes())
         .merge(sign_in::routes())
         .merge(sessions::routes())
         .merge(accounts::routes())
@@ -141,6 +146,8 @@ pub enum ErrorCode {
     PasswordNeeded,
     /// Someone who is signed in typed their own password wrong.
     WrongPassword,
+    /// Not the setup code.
+    WrongCode,
     NotFound,
     MethodNotAllowed,
     Conflict,
@@ -177,9 +184,11 @@ impl ErrorCode {
         match self {
             Self::BadRequest => StatusCode::BAD_REQUEST,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::Forbidden | Self::AccountOff | Self::PasswordNeeded | Self::WrongPassword => {
-                StatusCode::FORBIDDEN
-            }
+            Self::Forbidden
+            | Self::AccountOff
+            | Self::PasswordNeeded
+            | Self::WrongPassword
+            | Self::WrongCode => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict => StatusCode::CONFLICT,

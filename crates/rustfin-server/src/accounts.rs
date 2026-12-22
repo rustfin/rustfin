@@ -190,7 +190,7 @@ pub async fn set_password(
     Ok(())
 }
 
-async fn insert(
+pub async fn insert(
     db: &mut SqliteConnection,
     name: &str,
     role: Role,
