@@ -10,6 +10,20 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      bun-minor-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # TypeScript 7 crashes SvelteKit's build under Bun: docs/decisions/0008-stage-1-tools.md.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
