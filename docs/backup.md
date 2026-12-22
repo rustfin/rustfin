@@ -9,7 +9,7 @@ With Docker, put `docker exec <container>` in front of each command below, and `
 **Treat the backups folder like your passwords.**
 
 - Whoever can **read** it can guess PINs and weak passwords at full speed: the backup holds them as hashes, and a PIN of 4 digits has only 10,000 possibilities. It also holds names, and the addresses people signed in from.
-- Whoever can **change** it can make themselves admin at the next restore.
+- Whoever can **change** it can make themselves admin at the next restore. Without a restore they can't get at the server: it never follows a link there or writes over another file.
 
 The server makes every backup readable by its own user only. A network share or a cloud drive can have other rules, so check who gets in there.
 
@@ -45,7 +45,7 @@ A backup is old the moment it is made. If you remove someone and then restore an
 
 - The server answers "done" to a change of someone's access only after the list in the config folder is written.
 - If the copy can't be written, the change still counts. The server tries again every minute, and a warning says since when the copy is behind.
-- A copy that knows of more changes than the server is never overwritten. The warning then shows both dates. It means that this server's data is old, for example because it is the machine you replaced. Restoring the newest backup fixes it.
+- A copy that knows of more changes than the server is never overwritten. The warning then shows both dates. It means that this server's data is old, for example because it is the machine you replaced. Restoring the newest backup fixes it. If you are sure that the copy is wrong, take it away: the server writes a new one within a minute.
 
 ## Restore
 
@@ -55,7 +55,7 @@ rustfin restore <name>
 
 It first checks the backup and says what it would do: the date, who will be gone, and whether an admin will be able to sign in. Nothing changes until you answer, and after 15 minutes without an answer it stops. The backup has to be in the backups folder.
 
-After your yes, a running server stops answering, starts again with the restored data and is back within seconds. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
+After your yes, a running server stops answering, starts again with the restored data and is back within seconds. If another `rustfin` command is using the data, such as a backup, it waits for that first. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
 
 Admins can also restore through `/v1/restore`, and a new server can through `/v1/setup/restore`, with the setup code. The page for that comes later.
 
@@ -65,7 +65,8 @@ Everyone is signed out, and all invites and reset links have ended. Each person 
 
 | Since the backup | After the restore |
 |---|---|
-| Someone was removed | Back in the list, but off until an admin allows them |
+| Someone was removed | Back in the list, but off until an admin allows them by name |
+| A library was removed | Back, but only admins see it until one gives it to people again |
 | Someone joined | Gone |
 | Someone has another password | Off until they set a new one with a reset link |
 | A PIN is new or was changed or removed | No PIN works. The profile asks for the password until there is a new PIN |
@@ -80,7 +81,7 @@ Which list counts depends on what the server finds:
 
 ### When no admin can sign in
 
-The command says so before and after the restore. Once the server is back, run:
+The command says so before and after the restore. Once the server is back, run the command below. If you are too early, it refuses or waits, and changes nothing that is about to be replaced.
 
 ```bash
 rustfin recover-admin <name>
