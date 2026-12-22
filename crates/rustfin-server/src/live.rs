@@ -12,15 +12,26 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use serde::Serialize;
-use tokio::sync::broadcast::{Receiver, Sender, error::RecvError};
+use sqlx::SqlitePool;
+use tokio::sync::{
+    broadcast::{Receiver, Sender, error::RecvError},
+    watch,
+};
 use utoipa::ToSchema;
 
-use crate::api::{App, CommonErrors};
+use crate::{
+    api::{App, CommonErrors, Failure, GuardErrors},
+    sessions::{self, SignedIn},
+};
 
 /// How many events a slow app can be behind before it is told to reload.
 const BACKLOG: usize = 256;
 /// nginx, for one, cuts a connection that is silent for a minute.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
+/// How often to look for changes to the database. It reads one number in shared memory.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// So many looks without a change, and every stream looks again anyway: a sign-in can run out.
+const LOOK_ANYWAY: u32 = 60;
 
 /// One live update.
 // Each variant has its own `rename_all`, because utoipa ignores `rename_all_fields`.
@@ -37,22 +48,58 @@ pub enum LiveEvent {
     Reload,
 }
 
-/// The one channel every stream listens to. It is gone once the server stops.
+/// What every stream listens to.
 #[derive(Clone)]
-pub struct Live(Arc<Mutex<Option<Sender<LiveEvent>>>>);
+pub struct Live {
+    /// Gone once the server stops.
+    events: Arc<Mutex<Option<Sender<LiveEvent>>>>,
+    /// Tells each stream to look again at whose it is.
+    look_again: watch::Sender<()>,
+}
 
 impl Live {
     pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(Some(Sender::new(BACKLOG)))))
+        Self {
+            events: Arc::new(Mutex::new(Some(Sender::new(BACKLOG)))),
+            look_again: watch::Sender::new(()),
+        }
+    }
+
+    /// Makes every stream look again after any change to the database, no matter who made it: a
+    /// route, a job, or a command that runs beside the server.
+    pub async fn watch(self, db: SqlitePool) {
+        loop {
+            if let Err(error) = self.watch_one_connection(&db).await {
+                tracing::error!(%error, "can't watch the database for changes: trying again");
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+
+    async fn watch_one_connection(&self, db: &SqlitePool) -> sqlx::Result<()> {
+        // Always the same one: the number tells of changes made through other connections.
+        let mut connection = db.acquire().await?;
+        let mut seen = None;
+        for look in 1_u32.. {
+            let version = sqlx::query_scalar::<_, i64>("PRAGMA data_version")
+                .fetch_one(&mut *connection)
+                .await?;
+            if seen != Some(version) || look % LOOK_ANYWAY == 0 {
+                seen = Some(version);
+                self.look_again.send_replace(());
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+        Ok(())
     }
 
     /// Ends every stream, now and later: an open one would hold up the stop.
     pub fn stop(&self) {
-        self.0.lock().expect("no panic while locked").take();
+        self.events.lock().expect("no panic while locked").take();
     }
 
     fn subscribe(&self) -> Option<Receiver<LiveEvent>> {
-        let channel = self.0.lock().expect("no panic while locked");
+        let channel = self.events.lock().expect("no panic while locked");
         channel.as_ref().map(Sender::subscribe)
     }
 }
@@ -60,39 +107,84 @@ impl Live {
 /// Live updates, as Server-Sent Events.
 ///
 /// After a lost connection, connect again and load again what is on the screen: missed events are
-/// not sent again.
-// Open to anyone until accounts put sign-in in front of it: send nothing private before that.
+/// not sent again. It ends when you are signed out, and when what you may do changes: connect again
+/// to find out.
 #[utoipa::path(
     get,
     path = "/live",
     operation_id = "openLive",
     responses(
         (status = 200, description = "One event after another", body = LiveEvent, content_type = "text/event-stream"),
+        GuardErrors,
         CommonErrors,
     )
 )]
-pub async fn open(State(app): State<App>) -> impl IntoResponse {
-    let events = events(app.live.subscribe()).map(|event| sse::Event::default().json_data(event));
-    (
+pub async fn open(by: SignedIn, State(app): State<App>) -> Result<impl IntoResponse, Failure> {
+    let listener = Listener {
+        channel: app.live.subscribe(),
+        look_again: app.live.look_again.subscribe(),
+        by,
+        app,
+    };
+    // Something can have changed between the guard and the line above.
+    if !listener.is_still_allowed().await {
+        return Err(sessions::not_signed_in());
+    }
+    let events = events(listener).map(|event| sse::Event::default().json_data(event));
+    Ok((
         [
             (CACHE_CONTROL, "no-store"),
             // Tells nginx to pass each event on at once.
             (HeaderName::from_static("x-accel-buffering"), "no"),
         ],
         Sse::new(events).keep_alive(sse::KeepAlive::new().interval(KEEP_ALIVE)),
-    )
+    ))
 }
 
-fn events(channel: Option<Receiver<LiveEvent>>) -> impl Stream<Item = LiveEvent> {
-    let version = env!("CARGO_PKG_VERSION");
-    let later = stream::unfold(channel, async |channel| {
-        let mut channel = channel?;
-        let event = match channel.recv().await {
-            Ok(event) => event,
-            Err(RecvError::Lagged(_)) => LiveEvent::Reload,
-            Err(RecvError::Closed) => return None,
+struct Listener {
+    channel: Option<Receiver<LiveEvent>>,
+    look_again: watch::Receiver<()>,
+    by: SignedIn,
+    app: App,
+}
+
+impl Listener {
+    /// The next event this person may see. None ends the stream.
+    async fn next(&mut self) -> Option<LiveEvent> {
+        loop {
+            let event = tokio::select! {
+                event = self.channel.as_mut()?.recv() => match event {
+                    Ok(event) => Some(event),
+                    Err(RecvError::Lagged(_)) => Some(LiveEvent::Reload),
+                    Err(RecvError::Closed) => return None,
+                },
+                Ok(()) = self.look_again.changed() => None,
+            };
+            // Also before each event: nothing goes to someone who was signed out a moment ago.
+            if !self.is_still_allowed().await {
+                return None;
+            }
+            if event.is_some() {
+                return event;
+            }
+        }
+    }
+
+    /// Whether this person is signed in and may do the same as when they connected.
+    async fn is_still_allowed(&self) -> bool {
+        let look = async {
+            let mut db = self.app.db.acquire().await?;
+            self.by.again(&mut db, self.app.clock.now()).await
         };
-        Some((event, Some(channel)))
+        // Without an answer from the database, nobody is allowed.
+        look.await.is_ok_and(|now| now.account == self.by.account)
+    }
+}
+
+fn events(listener: Listener) -> impl Stream<Item = LiveEvent> {
+    let version = env!("CARGO_PKG_VERSION");
+    let later = stream::unfold(listener, async |mut listener| {
+        Some((listener.next().await?, listener))
     });
     stream::iter([LiveEvent::Hello { version }]).chain(later)
 }
@@ -100,20 +192,32 @@ fn events(channel: Option<Receiver<LiveEvent>>) -> impl Stream<Item = LiveEvent>
 #[cfg(test)]
 mod tests {
     use axum::body::{Body, BodyDataStream};
+    use serde_json::{Value, json};
     use tokio::time::Instant;
     use tower::ServiceExt;
 
     use super::*;
     use crate::{
-        http::tests::{app, from_home},
-        settings::Http,
+        clock::{DAY, MINUTE},
+        http::tests::from_home,
+        testing::{PASSWORD, TestServer},
     };
 
-    async fn connect(shared: &App) -> BodyDataStream {
-        let response = app(shared).oneshot(from_home("/v1/live")).await.unwrap();
+    /// Connects, and reads the first event.
+    async fn connect(server: &TestServer, token: &str) -> BodyDataStream {
+        let mut request = from_home("/v1/live");
+        let token = format!("Bearer {token}").parse().unwrap();
+        request.headers_mut().insert("authorization", token);
+        let response = server.router.clone().oneshot(request).await.unwrap();
         assert_eq!(response.headers()["content-type"], "text/event-stream");
         assert_eq!(response.headers()["x-accel-buffering"], "no");
-        Body::into_data_stream(response.into_body())
+        let mut stream = Body::into_data_stream(response.into_body());
+        let hello = next(&mut stream).await.unwrap();
+        assert!(
+            hello.starts_with(r#"data: {"type":"hello","version":""#),
+            "{hello}"
+        );
+        stream
     }
 
     async fn next(stream: &mut BodyDataStream) -> Option<String> {
@@ -121,20 +225,16 @@ mod tests {
         Some(String::from_utf8(bytes.to_vec()).unwrap())
     }
 
-    fn send(shared: &App, event: LiveEvent) {
-        let channel = shared.live.0.lock().unwrap();
+    fn send(server: &TestServer, event: LiveEvent) {
+        let channel = server.app.live.events.lock().unwrap();
         channel.as_ref().unwrap().send(event).ok().unwrap();
     }
 
     #[tokio::test]
     async fn a_quiet_stream_stays_open_past_the_time_limit_and_ends_at_the_stop() {
-        let shared = App::new(&Http::default());
-        let mut stream = connect(&shared).await;
-        let hello = next(&mut stream).await.unwrap();
-        assert!(
-            hello.starts_with(r#"data: {"type":"hello","version":""#),
-            "{hello}"
-        );
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let mut stream = connect(&server, &admin).await;
 
         // The clock jumps ahead whenever nothing else is left to do.
         tokio::time::pause();
@@ -143,27 +243,76 @@ mod tests {
             assert!(next(&mut stream).await.unwrap().starts_with(':'));
             assert_eq!(start.elapsed().as_secs(), beat * 15);
         }
-        shared.live.stop();
+        server.app.live.stop();
         assert_eq!(next(&mut stream).await, None);
         // One that connects while the server stops.
-        let mut late = connect(&shared).await;
-        assert!(next(&mut late).await.is_some());
+        tokio::time::resume();
+        let mut late = connect(&server, &admin).await;
         assert_eq!(next(&mut late).await, None);
     }
 
     #[tokio::test]
     async fn a_client_that_fell_behind_is_told_to_reload() {
-        let shared = App::new(&Http::default());
-        let (mut slow, mut fast) = (connect(&shared).await, connect(&shared).await);
-        next(&mut slow).await;
-        next(&mut fast).await;
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let mut slow = connect(&server, &admin).await;
+        let mut fast = connect(&server, &admin).await;
         for _ in 0..=BACKLOG {
-            send(&shared, LiveEvent::Hello { version: "x" });
+            send(&server, LiveEvent::Hello { version: "x" });
             assert!(next(&mut fast).await.unwrap().contains("hello"));
         }
         let first = next(&mut slow).await.unwrap();
         assert_eq!(first, "data: {\"type\":\"reload\"}\n\n");
         assert!(next(&mut slow).await.unwrap().contains("hello"));
+    }
+
+    #[tokio::test]
+    async fn a_stream_ends_when_what_its_person_may_do_changes() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let films = server.add_library(&admin, "Films").await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        server.add(&admin, "robin", "regular").await;
+        let account = format!("/v1/accounts/{sam}");
+        for (what, body) in [
+            (format!("PATCH {account}"), json!({"rating_cap": 12})),
+            (format!("PATCH {account}"), json!({"libraries": [films]})),
+            (format!("DELETE /v1/libraries/{films}"), Value::Null),
+            ("POST /v1/sign-out".into(), Value::Null),
+            (format!("POST {account}/switch-off"), Value::Null),
+        ] {
+            let token = server.sign_in("sam", PASSWORD).await;
+            let other = server.sign_in("robin", PASSWORD).await;
+            let mut sams = connect(&server, &token).await;
+            let mut told = connect(&server, &token).await;
+            let mut robins = connect(&server, &other).await;
+            let by = if what.contains("sign-out") {
+                &token
+            } else {
+                &admin
+            };
+            let answer = server.ask(by, &what, body).await;
+            assert!(answer.status < 300, "{what}: {}", answer.body);
+            // Already before the server has looked, nothing new goes out.
+            send(&server, LiveEvent::Reload);
+            assert_eq!(next(&mut told).await, None, "{what}");
+            assert!(next(&mut robins).await.unwrap().contains("reload"));
+            server.app.live.look_again.send_replace(());
+            assert_eq!(next(&mut sams).await, None, "{what}");
+            send(&server, LiveEvent::Reload);
+            assert!(next(&mut robins).await.unwrap().contains("reload"));
+        }
+
+        // Without any change: the sign-in is too old.
+        let token = server.sign_in("robin", PASSWORD).await;
+        let mut stream = connect(&server, &token).await;
+        let almost = Duration::from_millis((90 * DAY - MINUTE) as u64);
+        server.app.clock.move_on(almost);
+        send(&server, LiveEvent::Reload);
+        assert!(next(&mut stream).await.unwrap().contains("reload"));
+        server.app.clock.move_on(Duration::from_secs(60));
+        server.app.live.look_again.send_replace(());
+        assert_eq!(next(&mut stream).await, None);
     }
 
     #[test]

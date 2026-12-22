@@ -8,11 +8,16 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use data_encoding::HEXLOWER;
 use sqlx::{
-    SqlitePool,
+    Sqlite, SqlitePool, Transaction,
     migrate::{MigrateError, Migrator},
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
+
+use crate::{clock, sessions};
+
+const FILE: &str = "rustfin.db";
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
@@ -25,50 +30,94 @@ pub async fn open(folder: &Path) -> Result<SqlitePool> {
         );
     }
 
-    let path = folder.join("rustfin.db");
-    let context = || format!("can't open the database {}", path.display());
+    let path = folder.join(FILE);
     // Created here because SQLite would let everyone read it. Its side files copy these rights.
     OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(&path)
-        .with_context(context)?;
-    let options = SqliteConnectOptions::new()
-        .filename(&path)
-        .journal_mode(SqliteJournalMode::Wal)
-        // Not NORMAL: a change that was confirmed, such as removing someone, must survive a power cut.
-        .synchronous(SqliteSynchronous::Full)
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(5));
-    let db = SqlitePool::connect_with(options)
-        .await
-        .with_context(context)?;
+        .with_context(|| cant_open(&path))?;
+    let db = connect(&path).await?;
 
     match MIGRATIONS.run(&db).await {
         Err(MigrateError::VersionMissing(version)) => bail!(
             "the database {} was made by a newer Rustfin (database version {version}, this program knows up to {}). Start that newer version instead.",
             path.display(),
-            MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0),
+            newest_version(),
         ),
         result => {
             result.with_context(|| format!("can't update the database {}", path.display()))?
         }
     }
 
-    let mut id = [0; 16];
-    getrandom::fill(&mut id).context("the system gave no random numbers")?;
     // Does nothing after the first start: the server keeps its ID.
     sqlx::query("INSERT INTO server (only_row, id) VALUES (1, ?) ON CONFLICT DO NOTHING")
-        .bind(format!("{:032x}", u128::from_be_bytes(id)))
+        .bind(random_id())
         .execute(&db)
         .await
         .context("can't save the server's ID")?;
     Ok(db)
 }
 
+/// Opens the database of a server that is there already, for a command. It creates and changes
+/// nothing, also when that server is an older version that is still running.
+pub async fn open_existing(folder: &Path) -> Result<SqlitePool> {
+    let path = folder.join(FILE);
+    let nothing_here = || format!("no server found in {}", folder.display());
+    ensure!(path.exists(), nothing_here());
+    let db = connect(&path).await?;
+    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&db)
+        .await
+        .with_context(nothing_here)?;
+    ensure!(
+        version == newest_version(),
+        "the server in {} is not the same version as this command. Start this version of the server once, then try again.",
+        folder.display()
+    );
+    Ok(db)
+}
+
+async fn connect(path: &Path) -> Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .journal_mode(SqliteJournalMode::Wal)
+        // Not NORMAL: a change that was confirmed, such as removing someone, must survive a power cut.
+        .synchronous(SqliteSynchronous::Full)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(5));
+    let db = SqlitePool::connect_with(options).await;
+    db.with_context(|| cant_open(path))
+}
+
+fn cant_open(path: &Path) -> String {
+    format!("can't open the database {}", path.display())
+}
+
+fn newest_version() -> i64 {
+    MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0)
+}
+
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).expect("the system has random numbers");
+    bytes
+}
+
+/// For anything that needs an ID nobody else has or ever had.
+pub fn random_id() -> String {
+    HEXLOWER.encode(&random::<16>())
+}
+
+/// Starts a change. It waits for its turn here, so what it reads stays true until it is saved.
+pub async fn change(db: &SqlitePool) -> sqlx::Result<Transaction<'static, Sqlite>> {
+    db.begin_with("BEGIN IMMEDIATE").await
+}
+
 /// Keeps queries fast and the write-ahead log small.
 pub async fn upkeep(db: SqlitePool) -> Result<()> {
+    sessions::remove_ended(&db, clock::now()).await?;
     // 0x10000 checks every table. Without it, only those this one connection has used are looked at.
     sqlx::query("PRAGMA optimize = 0x10002")
         .execute(&db)

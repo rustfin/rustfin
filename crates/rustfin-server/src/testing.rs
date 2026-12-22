@@ -1,0 +1,137 @@
+//! For tests: a server with a real database, a first admin and a clock that can be moved.
+
+use std::net::SocketAddr;
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::ConnectInfo,
+    http::{HeaderMap, Method, Request},
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::{
+    accounts::{self, Role},
+    api::App,
+    settings::Http,
+};
+
+pub const ADMIN_PASSWORD: &str = "seven green lamps by the harbour";
+/// Good enough for everyone but an admin.
+pub const PASSWORD: &str = "soupy tractor";
+
+pub struct TestServer {
+    pub app: App,
+    pub router: Router,
+    _folder: tempfile::TempDir,
+}
+
+pub struct Answer {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Value,
+}
+
+impl TestServer {
+    /// With `alex`, an admin.
+    pub async fn new() -> Self {
+        Self::with(&Http::default()).await
+    }
+
+    pub async fn with(settings: &Http) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let db = crate::db::open(folder.path()).await.unwrap();
+        let app = App::new(settings, db.clone());
+        let server = Self {
+            router: crate::http::router(db, app.clone(), Vec::new()),
+            app,
+            _folder: folder,
+        };
+        server.recover("alex").await;
+        server
+    }
+
+    /// What `rustfin recover-admin` does after it has asked.
+    pub async fn recover(&self, name: &str) {
+        let password = ADMIN_PASSWORD.into();
+        let made = self.app.passwords.make(&password, name, Role::Admin);
+        let password = made.await.unwrap();
+        accounts::recover_admin(&self.app.db, name, &password, self.app.clock.now())
+            .await
+            .unwrap();
+    }
+
+    /// From one device at home. The word before the path is the method, such as `GET /v1/me`.
+    pub async fn ask(&self, token: &str, what: &str, body: Value) -> Answer {
+        self.ask_with(what, body, &[("authorization", &format!("Bearer {token}"))])
+            .await
+    }
+
+    pub async fn ask_with(&self, what: &str, body: Value, headers: &[(&str, &str)]) -> Answer {
+        self.ask_from([192, 168, 77, 5], what, body, headers).await
+    }
+
+    pub async fn ask_from(
+        &self,
+        address: [u8; 4],
+        what: &str,
+        body: Value,
+        headers: &[(&str, &str)],
+    ) -> Answer {
+        let (method, path) = what.split_once(' ').unwrap();
+        let mut request = Request::builder()
+            .method(method.parse::<Method>().unwrap())
+            .uri(path)
+            .extension(ConnectInfo(SocketAddr::from((address, 40000))));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let body = if body.is_null() {
+            Body::empty()
+        } else {
+            request = request.header("content-type", "application/json");
+            Body::from(body.to_string())
+        };
+        let response = self.router.clone().oneshot(request.body(body).unwrap());
+        let (parts, body) = response.await.unwrap().into_parts();
+        let bytes = to_bytes(body, 1024 * 1024).await.unwrap();
+        Answer {
+            status: parts.status.as_u16(),
+            headers: parts.headers,
+            body: serde_json::from_slice(&bytes).unwrap_or_default(),
+        }
+    }
+
+    pub async fn sign_in(&self, name: &str, password: &str) -> String {
+        let sent = json!({"name": name, "password": password});
+        let answer = self.ask_with("POST /v1/tokens", sent, &[]).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.body["token"].as_str().unwrap().to_owned()
+    }
+
+    /// Signs alex in.
+    pub async fn admin(&self) -> String {
+        self.sign_in("alex", ADMIN_PASSWORD).await
+    }
+
+    /// Adds an account and returns its ID. An admin gets the admin password.
+    pub async fn add(&self, admin: &str, name: &str, role: &str) -> String {
+        let password = if role == "admin" {
+            ADMIN_PASSWORD
+        } else {
+            PASSWORD
+        };
+        let new = json!({"name": name, "role": role, "password": password});
+        let answer = self.ask(admin, "POST /v1/accounts", new).await;
+        assert_eq!(answer.status, 201, "{}", answer.body);
+        answer.body["id"].as_str().unwrap().to_owned()
+    }
+
+    pub async fn add_library(&self, admin: &str, name: &str) -> String {
+        let new = json!({"name": name});
+        let answer = self.ask(admin, "POST /v1/libraries", new).await;
+        assert_eq!(answer.status, 201, "{}", answer.body);
+        answer.body["id"].as_str().unwrap().to_owned()
+    }
+}

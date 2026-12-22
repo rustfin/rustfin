@@ -1,15 +1,12 @@
 //! Scheduled jobs: each runs again a fixed time after its last finished run, also across restarts.
 
-use std::{
-    future::Future,
-    time::{Duration, SystemTime},
-};
+use std::{future::Future, time::Duration};
 
 use anyhow::Result;
 use sqlx::{FromRow, SqlitePool};
 use tokio::{sync::watch, task::JoinSet, time};
 
-use crate::logging::redact;
+use crate::{clock::now, logging::redact};
 
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 // Sleeping in short steps notices a changed clock and a machine that was suspended.
@@ -147,13 +144,6 @@ where
         }
     }
     Ok(Duration::ZERO)
-}
-
-/// Milliseconds since 1970.
-fn now() -> i64 {
-    SystemTime::UNIX_EPOCH
-        .elapsed()
-        .map_or(0, |time| time.as_millis() as i64)
 }
 
 #[cfg(test)]

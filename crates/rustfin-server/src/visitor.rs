@@ -11,13 +11,17 @@ use std::{
 
 use axum::{
     extract::{ConnectInfo, FromRequestParts},
-    http::{HeaderMap, HeaderName, header::FORWARDED, request::Parts},
+    http::{
+        HeaderMap, HeaderName,
+        header::{FORWARDED, HOST},
+        request::Parts,
+    },
 };
 use ipnet::{IpNet, Ipv6Net};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::api::App;
+use crate::{api::App, settings::Http};
 
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
@@ -39,9 +43,7 @@ const WARN_ABOUT_AT_MOST: usize = 100;
 
 pub struct Visitor {
     /// Only as good as `place`: when that is not sure, this can be a proxy.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sign-in limits count by it"))]
     pub address: IpAddr,
-    #[cfg_attr(not(test), expect(dead_code, reason = "the sign-in cookie needs it"))]
     pub https: bool,
     pub place: Place,
 }
@@ -59,6 +61,8 @@ pub enum Place {
 pub struct Visitors {
     trusted_proxies: Vec<IpNet>,
     home_networks: Vec<IpNet>,
+    /// The host, and the port if there is one, of the `https://` address people use from outside.
+    public_host: Option<String>,
     warned: Mutex<HashMap<IpAddr, Instant>>,
 }
 
@@ -95,10 +99,14 @@ impl FromRequestParts<App> for Visitor {
 }
 
 impl Visitors {
-    pub fn new(trusted_proxies: Vec<IpNet>, home_networks: Vec<IpNet>) -> Self {
+    pub fn new(settings: &Http) -> Self {
+        let public_host = settings.public_address.as_deref();
         Self {
-            trusted_proxies,
-            home_networks,
+            trusted_proxies: settings.trusted_proxies.clone(),
+            home_networks: settings.home_networks.clone(),
+            public_host: public_host
+                .and_then(|address| address.strip_prefix("https://"))
+                .map(str::to_owned),
             warned: Mutex::default(),
         }
     }
@@ -126,9 +134,19 @@ impl Visitors {
         };
         Visitor {
             address,
-            https: trusted && says_https(headers),
+            https: self.is_https(trusted, headers),
             place,
         }
+    }
+
+    /// The word of a trusted proxy. Without one, a visitor who asked for our public address: that
+    /// is always `https://`.
+    fn is_https(&self, trusted: bool, headers: &HeaderMap) -> bool {
+        if trusted && headers.contains_key(X_FORWARDED_PROTO) {
+            return says_https(headers);
+        }
+        let asked_for = headers.get(HOST).and_then(|host| host.to_str().ok());
+        asked_for.is_some() && asked_for == self.public_host.as_deref()
     }
 
     fn trusts(&self, address: IpAddr) -> bool {
@@ -289,10 +307,12 @@ fd7a115ca1e000000000000000000010 03 80 00 80 tailscale0
 
     fn visitors() -> Visitors {
         let nets = |list: &[&str]| list.iter().map(|net| net.parse().unwrap()).collect();
-        Visitors::new(
-            nets(&["172.18.0.2/32", "192.0.2.0/24", "2001:db8:9::/48"]),
-            nets(&["100.64.7.0/24"]),
-        )
+        Visitors::new(&Http {
+            trusted_proxies: nets(&["172.18.0.2/32", "192.0.2.0/24", "2001:db8:9::/48"]),
+            home_networks: nets(&["100.64.7.0/24"]),
+            public_address: Some("https://tv.example.com".into()),
+            ..Http::default()
+        })
     }
 
     fn judge(peer: &str, headers: &[(&'static str, &str)]) -> (String, Place, bool) {
@@ -390,6 +410,20 @@ fd7a115ca1e000000000000000000010 03 80 00 80 tailscale0
         assert!(!https("172.18.0.2", &[(proto, "https"), (proto, "http")]));
         assert!(!https("172.18.0.2", &[]));
         assert!(!https("192.168.1.5", &[(proto, "https")]));
+    }
+
+    #[test]
+    fn the_public_address_is_https_unless_a_trusted_proxy_says_no() {
+        let https = |peer, headers: &[_]| judge(peer, headers).2;
+        let public = ("host", "tv.example.com");
+        assert!(https("192.168.1.5", &[public]));
+        assert!(https("172.18.0.2", &[public]));
+        assert!(!https(
+            "172.18.0.2",
+            &[public, ("x-forwarded-proto", "http")]
+        ));
+        assert!(!https("192.168.1.5", &[("host", "tv.example.com:8420")]));
+        assert!(!https("192.168.1.5", &[("host", "192.168.1.2")]));
     }
 
     #[test]

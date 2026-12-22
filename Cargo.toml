@@ -13,3 +13,9 @@ publish = false
 
 [profile.release]
 strip = true
+
+# Without this, one password check takes about a second in tests.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
+zxcvbn.opt-level = 3

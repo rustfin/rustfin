@@ -12,10 +12,6 @@ use crate::settings::{Log, LogFormat, LogLevel};
 
 /// Holds a password, token or key. It prints as `[REDACTED]` and can't be written as text or JSON.
 /// Reading it takes `expose_secret`, which `clippy.toml` allows only where a line says why.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "sign-in brings the first secret")
-)]
 pub type Secret = secrecy::SecretString;
 
 /// Sends the log to stderr, and panics to the log.
@@ -75,6 +71,7 @@ mod tests {
     use std::process::Command;
 
     use axum::{Router, body::Body, http::Request, routing::get};
+    use serde_json::json;
     use tower::ServiceExt;
 
     use super::*;
@@ -113,9 +110,39 @@ mod tests {
                 )
                 .route("/s/{pass}/{file}", get(async || "ok")),
         );
+        // Signing in, right and wrong, with the secret in every field.
+        let server = crate::testing::TestServer::new().await;
+        let admin = server.admin().await;
+        for (what, body) in [
+            (
+                "POST /v1/sign-in",
+                json!({"name": PASSWORD, "password": PASSWORD}),
+            ),
+            (
+                "POST /v1/tokens",
+                json!({"name": "alex", "password": PASSWORD}),
+            ),
+            ("POST /v1/tokens", json!({"name": "alex", PASSWORD: TOKEN})),
+            ("POST /v1/me/confirm", json!({"password": PASSWORD})),
+            (
+                "POST /v1/me/password",
+                json!({"current": PASSWORD, "new": PASSWORD}),
+            ),
+            (
+                "POST /v1/accounts",
+                json!({"name": PASSWORD, "role": "regular", "password": PASSWORD}),
+            ),
+        ] {
+            server.ask(&admin, what, body.clone()).await;
+            let headers = [
+                ("cookie", "rustfin_http=MARKED"),
+                ("origin", "https://MARKED.example"),
+            ];
+            server.ask_with(what, body, &headers).await;
+        }
+
         // The whole app connection, asked through a proxy that isn't listed.
-        let settings = crate::settings::Http::default();
-        let v1 = crate::http::tests::app(&crate::api::App::new(&settings));
+        let v1 = crate::http::tests::app();
         for path in ["/v1/server".to_owned(), format!("/v1/{PASSWORD}")] {
             let mut request = crate::http::tests::from_home(&format!("{path}?key={PASSWORD}"));
             let headers = request.headers_mut();
@@ -159,6 +186,7 @@ mod tests {
                 "/s/{pass}/{file}",
                 "unmatched",
                 "/v1/server",
+                "/v1/me/password",
                 "192.168.77.5 sends a proxy's headers",
             ] {
                 assert!(printed.contains(expected), "no {expected} in: {printed}");

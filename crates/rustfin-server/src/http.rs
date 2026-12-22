@@ -104,7 +104,7 @@ pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
     // website needs a token of its own. Nothing to expose: browsers show Content-Type anyway.
     let cors = CorsLayer::new()
         .allow_origin(websites)
-        .allow_methods([Method::GET])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
         // The last one is how a live updates client says where it was cut off.
         .allow_headers([
             AUTHORIZATION,
@@ -234,10 +234,10 @@ pub mod tests {
     use super::*;
 
     /// Everything but a working database, with one website that may call.
-    pub fn app(shared: &App) -> Router {
+    pub fn app() -> Router {
         let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
         let website = HeaderValue::from_static("https://app.example.com");
-        router(db, shared.clone(), vec![website])
+        router(db.clone(), App::new(&Http::default(), db), vec![website])
     }
 
     /// A request as it comes from a neighbor at home.
@@ -262,7 +262,11 @@ pub mod tests {
     async fn health_follows_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(dir.path()).await.unwrap();
-        let app = router(db.clone(), App::new(&Http::default()), Vec::new());
+        let app = router(
+            db.clone(),
+            App::new(&Http::default(), db.clone()),
+            Vec::new(),
+        );
         let answer = ask(app.clone(), get_request("/health")).await;
         assert_eq!(answer, (200, r#"{"status":"ok"}"#.into()));
         db.close().await;
@@ -300,7 +304,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn only_a_listed_website_can_read_answers_and_only_from_v1() {
-        let app = app(&App::new(&Http::default()));
+        let app = app();
         let allowed = async |method: Method, path: &str, origin: &'static str| {
             let mut request = from_home(path);
             *request.method_mut() = method;
@@ -314,7 +318,7 @@ pub mod tests {
         };
         let listed = "https://app.example.com";
         for path in ["/v1/server", "/v1/live", "/v1/no-such-route", "/v1"] {
-            for method in [Method::GET, Method::OPTIONS, Method::DELETE] {
+            for method in [Method::GET, Method::OPTIONS, Method::POST] {
                 let answer = allowed(method.clone(), path, listed).await;
                 assert_eq!(answer.as_ref().unwrap(), listed, "{method} {path}");
                 for origin in [
@@ -345,7 +349,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn every_answer_has_the_security_headers() {
-        let app = app(&App::new(&Http::default()));
+        let app = app();
         for path in [
             "/v1/server",
             "/v1/live",
