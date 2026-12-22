@@ -20,9 +20,13 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo deny check        # licenses, bans, sources, advisories (cargo install --locked cargo-deny)
 cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
+cargo run -- openapi > api/openapi.json   # write the description again after a change to /v1 (a test compares them)
+# Look for answers the description doesn't mention, on a running server. It reads event streams
+# differently than we describe them, so a test in live.rs checks those.
+uvx schemathesis@4.36.4 run api/openapi.json --url http://localhost:8420 --checks all --exclude-path /v1/live
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these except `cargo run` and `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs all the cargo checks except `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
 
 `.github/workflows/build.yml` builds the Linux program and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
 
@@ -41,12 +45,16 @@ docker build -t rustfin docker
   | `src/main.rs` | Commands, and the order of start and stop |
   | `src/settings.rs` | Settings file, `RUSTFIN_` variables, folders. A new setting also goes in `KEYS` |
   | `src/db.rs` | Opens the database, runs migrations, daily upkeep |
-  | `src/http.rs` | Routes, limits, request log, shutdown, `rustfin health` |
+  | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
+  | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
+  | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
+  | `src/live.rs` | `/v1/live`, the live updates |
   | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table |
   | `src/logging.rs` | The log, and what keeps secrets out of it |
   | `migrations/` | Built into the program. Never edit one that was released: add a new one |
   | `tests/` | Start the real program on a temporary folder |
 
+- `api/` — the description of `/v1`, printed by `rustfin openapi`. MIT. Never edit it by hand.
 - `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
 - `docs/decisions/` — one numbered record per decision, listed in its README.
@@ -54,10 +62,20 @@ docker build -t rustfin docker
 - `docs/trials/` — write-ups of stage 0 trials: what was tried, the result, the fallback.
 - `trials/` — throwaway prototypes. Outside the Cargo workspace (`exclude` in `Cargo.toml`), so CI never builds them. Never promote trial code into `crates/`; rewrite it.
 
+## Adding a `/v1` route
+
+1. Write the handler with `#[utoipa::path]` above it and an `operation_id`, and name it in `routes()` in `api.rs`. That adds it to the server and to the description.
+2. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`.
+3. Fail with `ApiError`, the only error form. Its message is fixed text a person can act on.
+4. Ask who is calling with `Visitor`. Never read a forwarding header yourself. Treat `NotSure` as not home.
+5. An enum whose variants have fields needs `rename_all` on each variant: `utoipa` ignores `rename_all_fields`.
+6. A new method or request header also goes in the list for other websites in `http.rs`.
+7. Write the description again (see "Commands").
+
 ## Secrets and logs
 
 - Hold a password, token or key in `logging::Secret`. It prints as `[REDACTED]`, and `clippy.toml` bans `expose_secret` except where an `#[expect]` says why.
-- Never log an address, query or header: log the route's pattern. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. Add every new path to the log to the test in `logging.rs`.
+- Never log a web address, query or header: log the route's pattern. The one network address in the log is that of a proxy that isn't listed. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. Add every new path to the log to the test in `logging.rs`.
 
 ## Process
 
