@@ -238,10 +238,12 @@ mod tests {
 
         // The clock jumps ahead whenever nothing else is left to do.
         tokio::time::pause();
-        let start = Instant::now();
-        for beat in 1..=10 {
+        // The wait for the first beat began while the clock still ran.
+        assert!(next(&mut stream).await.unwrap().starts_with(':'));
+        for _ in 0..10 {
+            let last = Instant::now();
             assert!(next(&mut stream).await.unwrap().starts_with(':'));
-            assert_eq!(start.elapsed().as_secs(), beat * 15);
+            assert_eq!(last.elapsed().as_secs(), 15);
         }
         server.app.live.stop();
         assert_eq!(next(&mut stream).await, None);
