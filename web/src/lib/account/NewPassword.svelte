@@ -5,13 +5,13 @@
   import { m } from "#messages";
   import { refusalOf } from "../problem.ts";
   import { once } from "../Row.svelte";
-  import { ask, reload } from "../session.svelte.ts";
+  import { ask } from "../session.svelte.ts";
   import Words from "../Words.svelte";
   import { needAddress } from "./need-address.ts";
   import ShownLink from "./ShownLink.svelte";
 
-  type Props = { person: Account; isMe: boolean; close: () => void };
-  let { person, isMe, close }: Props = $props();
+  type Props = { person: Account; isMe: boolean; onchanged: () => void; close: () => void };
+  let { person, isMe, onchanged, close }: Props = $props();
 
   let changed = $state.raw<Account>();
   let isKeptOut = $derived((changed ?? person).off.includes("needs_password"));
@@ -33,13 +33,13 @@
     press(async () => {
       await needAddress();
       link = await ask((client) => client.addResetLink(person.id));
-      reload();
+      onchanged();
     });
 
   const keepOut = () =>
     press(async () => {
       changed = await ask((client) => client.requireNewPassword(person.id));
-      reload();
+      onchanged();
       await tick();
       // The button is gone. Not on the other one: Enter may still be held.
       text?.focus();

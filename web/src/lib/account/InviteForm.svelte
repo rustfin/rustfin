@@ -5,7 +5,7 @@
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
-  import { ask, reload } from "../session.svelte.ts";
+  import { ask } from "../session.svelte.ts";
   import { needAddress } from "./need-address.ts";
 
   type Props = {
@@ -28,7 +28,6 @@
         libraries: libraries.map((library) => library.id).filter((id) => ticked.has(id)),
       }),
     );
-    reload();
     // First, so the browser gives the focus back to the button when the link's dialog closes.
     await close();
     onmade(link);

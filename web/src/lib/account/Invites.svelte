@@ -17,6 +17,8 @@
   const links = new Loaded(async () =>
     isWanted ? ask((client) => client.listLinks(), true) : undefined,
   );
+  /** For the other parts of the page, whose changes can make or end links. */
+  export const load = () => links.load();
   let problem = $state("");
   let refused = $state<{ id: string; message?: string | undefined }>();
   let isCancelling = false;
@@ -33,13 +35,18 @@
     problem = refusal?.message ?? "";
   }
 
+  function showNew(link: NewLink) {
+    made = link;
+    void load();
+  }
+
   async function cancel({ id }: Link) {
     // A second try would only say that it has ended already.
     if (isCancelling) return;
     isCancelling = true;
     const refusal = await refusalOf(() => ask((client) => client.cancelLink(id)));
     refused = { id, message: refusal?.message };
-    await links.load();
+    await load();
     isCancelling = false;
     if (links.data?.find((link) => link.id === id)?.state !== "open") heading.focus();
   }
@@ -61,7 +68,10 @@
   };
 
   const about = (link: Link) =>
-    m.links_about({ maker: link.made_by_name ?? m.links_someone(), state: STATES[link.state](link) });
+    m.links_about({
+      maker: link.made_by_name ?? m.links_someone(),
+      state: STATES[link.state](link),
+    });
 </script>
 
 <section>
@@ -69,7 +79,7 @@
   {#if libraries.data}
     <Reveal label={m.invite_add()}>
       {#snippet children(close)}
-        <InviteForm libraries={libraries.data!} onmade={(link) => (made = link)} {close} />
+        <InviteForm libraries={libraries.data!} onmade={showNew} {close} />
       {/snippet}
     </Reveal>
   {:else if libraries.problem}

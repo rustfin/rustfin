@@ -13,6 +13,7 @@
   /** Signed in with a household, and nobody is picked: the page for that comes later. */
   let household = $derived(me ? undefined : session.me?.household);
   let problem = $state("");
+  let invites = $state<Invites>();
 
   async function leave() {
     problem = "";
@@ -38,8 +39,8 @@
   {#if me}
     <Password {me} />
     <Devices />
-    <Invites />
-    <People {me} />
+    <Invites bind:this={invites} />
+    <People {me} onchanged={() => invites?.load()} />
   {/if}
 </Frame>
 

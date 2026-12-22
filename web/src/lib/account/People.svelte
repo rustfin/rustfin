@@ -6,12 +6,17 @@
   import { refusalOf } from "../problem.ts";
   import Reveal from "../Reveal.svelte";
   import Row, { once } from "../Row.svelte";
-  import { ask, Loaded, reload } from "../session.svelte.ts";
+  import { ask, Loaded } from "../session.svelte.ts";
   import { reasons } from "../words.ts";
   import NewPassword from "./NewPassword.svelte";
   import PersonForm from "./PersonForm.svelte";
 
-  let { me }: { me: Account } = $props();
+  type Props = {
+    me: Account;
+    /** Called with every change, because it can make or end links too. */
+    onchanged: () => void;
+  };
+  let { me, onchanged }: Props = $props();
 
   const people = new Loaded(() => ask((client) => client.listAccounts()));
   /** Who may not see the others still sees themselves. */
@@ -37,11 +42,15 @@
       : m.people_no_password({ role: roleName });
   }
 
+  function loadAgain() {
+    onchanged();
+    return people.load();
+  }
+
   async function change({ id }: Account, work: () => Promise<unknown>) {
     const problem = await refusalOf(work);
     refused = { id, message: problem?.message };
-    // Everything, because it can have ended links too.
-    reload();
+    await loadAgain();
     return !problem;
   }
 
@@ -129,6 +138,7 @@
   <NewPassword
     person={renewing!}
     isMe={renewing!.id === me.id}
+    onchanged={loadAgain}
     close={() => (renewing = undefined)}
   />
 </Dialog>

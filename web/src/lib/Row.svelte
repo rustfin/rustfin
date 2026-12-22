@@ -9,7 +9,14 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  type Props = { name: string; about: string; problem?: string | undefined; isOver?: boolean; children?: Snippet };
+  type Props = {
+    name: string;
+    about: string;
+    problem?: string | undefined;
+    /** Only there to be looked up. */
+    isOver?: boolean;
+    children?: Snippet;
+  };
   let { name, about, problem, isOver = false, children }: Props = $props();
 </script>
 
