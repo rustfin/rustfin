@@ -614,9 +614,9 @@ fn check_code(app: &App, visitor: &Visitor, typed: &Secret) -> Result<(), Failur
     let network = tries::network(visitor.address);
     match app.setup.wrong.judge(is_right, &network, app.clock.now()) {
         Ok(true) => Ok(()),
-        Ok(false) => Err(Failure::from(ErrorCode::WrongCode).message(
-            "That is not the setup code. It is on the server's console, and `rustfin setup-code` shows it again.",
-        )),
+        Ok(false) => {
+            Err(Failure::from(ErrorCode::WrongCode).message("That is not the setup code."))
+        }
         Err(wait) => Err(Failure::from(ErrorCode::TooManyRequests)
             .message("Too many wrong codes. Wait a little, then try again.")
             .retry_after(wait)),
