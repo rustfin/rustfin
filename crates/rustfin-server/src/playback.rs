@@ -7,11 +7,8 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Request, State},
-    http::{
-        StatusCode,
-        header::{CONTENT_RANGE, RANGE},
-    },
-    response::{IntoResponse, Response},
+    http::StatusCode,
+    response::Response,
     routing::{any, get},
 };
 use futures_util::{TryStreamExt, stream};
@@ -92,6 +89,7 @@ impl Ending {
 
 #[derive(FromRow)]
 struct Title {
+    id: String,
     name: String,
     library_id: String,
     age_rating: Option<u8>,
@@ -104,11 +102,10 @@ async fn find_title(
     id: &str,
     person: &Account,
 ) -> sqlx::Result<Option<Title>> {
-    let title: Option<Title> =
-        sqlx::query_as("SELECT name, library_id, age_rating, file FROM titles WHERE id = ?")
-            .bind(id)
-            .fetch_optional(db)
-            .await?;
+    let title: Option<Title> = sqlx::query_as("SELECT * FROM titles WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
     Ok(title.filter(|title| {
         let is_old_enough = match (person.rating_cap, title.age_rating) {
             (None, _) => true,
@@ -240,30 +237,17 @@ async fn send(State(app): State<App>, Id(pass): Id, request: Request) -> Result<
     let title = use_pass(&app, &pass).await?;
     let title = title.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
 
-    let ranges = request.headers().get(RANGE).cloned();
-    let answer = ServeFile::new(title.file).try_call(request).await;
+    let answer = ServeFile::new(&title.file).try_call(request).await;
     let answer = match answer {
         Ok(answer) => answer,
         Err(error) => {
-            tracing::error!(%error, "can't read the file of a title");
+            tracing::error!(%error, title = title.id, "can't read the file of a title");
             return Err(match error.kind() {
                 io::ErrorKind::NotFound => ErrorCode::NotFound.into(),
                 _ => ErrorCode::InternalServerError.into(),
             });
         }
     };
-    let wants_more = ranges.is_some_and(|ranges| ranges.as_bytes().contains(&b','));
-    if answer.status() == StatusCode::RANGE_NOT_SATISFIABLE && wants_more {
-        let size = answer.headers().get(CONTENT_RANGE).cloned();
-        let message = "Ask for one range at a time.";
-        let mut refusal = ApiError::new(answer.status(), Some(message)).into_response();
-        refusal.headers_mut().extend(
-            [(CONTENT_RANGE, size)]
-                .into_iter()
-                .filter_map(|(name, value)| Some((name, value?))),
-        );
-        return Ok(refusal);
-    }
     Ok(answer.map(|body| while_it_works(app, pass, checked_at, Body::new(body))))
 }
 
@@ -844,7 +828,7 @@ mod tests {
             (
                 "bytes=0-1,5-6",
                 416,
-                br#"{"error":"bad_request","message":"Ask for one range at a time."}"#,
+                br#"{"error":"bad_request"}"#,
                 "bytes */1000000",
             ),
         ] {
