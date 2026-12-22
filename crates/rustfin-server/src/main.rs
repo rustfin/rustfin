@@ -8,6 +8,7 @@ mod live;
 mod logging;
 mod settings;
 mod visitor;
+mod web;
 
 use std::{
     io::{self, Write},

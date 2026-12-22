@@ -20,7 +20,7 @@ use axum::{
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{any, get},
 };
 use axum_server::Handle;
 use serde_json::json;
@@ -34,6 +34,7 @@ use tower_http::{
 use crate::{
     api::{self, ApiError, App},
     settings::Http,
+    web,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -111,7 +112,13 @@ pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
             HeaderName::from_static("last-event-id"),
         ]);
     let v1 = with_limits(api::router(app)).layer(cors);
-    with_limits(Router::new().route("/health", get(health)).with_state(db)).nest("/v1", v1)
+    let others = Router::new()
+        .route("/health", get(health))
+        .with_state(db)
+        // `nest` leaves this one address out, and it must not become a page.
+        .route("/v1/", any(async || StatusCode::NOT_FOUND))
+        .fallback(get(web::file));
+    with_limits(others).nest("/v1", v1)
 }
 
 /// Puts what every request goes through around `routes`. The last layer is the outermost.
@@ -161,8 +168,9 @@ async fn log_request(request: Request, next: Next) -> Response {
     let route = request.extensions().get::<MatchedPath>().cloned();
     let route = route.as_ref().map_or("unmatched", MatchedPath::as_str);
     let response = next.run(request).await;
-    // A container asks every few seconds: only a bad answer is worth a line.
-    if route == "/health" && response.status().is_success() {
+    // A container asks for its health every few seconds, and one page of the web app is many files,
+    // the only answers without a route that succeed: only a bad answer is worth a line.
+    if matches!(route, "/health" | "unmatched") && response.status().is_success() {
         return response;
     }
     tracing::info!(
@@ -343,7 +351,9 @@ pub mod tests {
             "/v1/live",
             "/v1/openapi.json",
             "/v1/nowhere",
-            "/nowhere",
+            "/v1/",
+            "/health",
+            "/_app/nowhere.js",
         ] {
             let response = app.clone().oneshot(from_home(path)).await.unwrap();
             for (name, value) in [
