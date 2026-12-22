@@ -44,9 +44,17 @@ cargo run -- recover-admin alex        # let an admin back in, or make the first
 4. Type or paste the code, and choose a name and a password. You are the first admin, and signed in. The page then shows your devices and the people on the server, and you can add more.
 5. The code stops working once there is an admin, and setup never opens again.
 
-`rustfin recover-admin <name>` is the way back in when no admin can sign in any more. Run it on the server's machine, as the server's user and with the same settings, also while the server runs. It asks for a new password twice, or reads it from standard input when that is not a terminal. The account is then an admin with that password, switched on, without a rating cap, and signed out everywhere. If there is no account with that name, it makes one. It never makes a new server: in the wrong folder it says "no server found".
+`rustfin recover-admin <name>` is the way back in when no admin can sign in any more. Run it on the server's machine, as the server's user and with the same settings, also while the server runs. It asks for a new password twice, or reads it from standard input when that is not a terminal. The account is then an admin with that password, switched on, without a rating cap or a PIN, and signed out everywhere. A household can't be one: the command then names the admins there are. If there is no account with that name, it makes one. It never makes a new server: in the wrong folder it says "no server found".
 
 Everyone else joins with an invite. An admin makes one through `/v1/invites`, with the libraries and the rating cap it gives. It makes one regular account and works for 7 days. For a forgotten password an admin makes a reset link through `/v1/accounts/{id}/reset-link`, which works for 24 hours. Both are shown once, and work until they are used or cancelled. A newer reset link or a new password ends a reset link, and links end when the admin who made them is switched off, removed or no longer an admin. The pages they open come later. Set `http.public_address` if people should be able to use them from outside.
+
+Several people can share a TV through a household. An admin adds one through `/v1/households`, with a name and a password of its own, and puts people in it by changing their accounts. A device that signs in with the household's name shows who is in it, and someone picks who is watching. The household itself never watches. It works through `/v1` for now: the web app only says that it can't show the profiles yet.
+
+- Someone with a rating cap has a kids' profile, which doesn't need a password. In a household with one, everyone without a cap needs a password, and their profiles ask for it each time they are opened. An admin's profile always asks.
+- A PIN is quicker on a TV: 4 to 8 digits, for an admin at least 6. People set their own, after their password. It only opens their profile, and that always asks from then on. After 5 wrong ones the next has to wait, and after 100 in a row it is off until they type their password.
+- Out of a kids' profile leads only the PIN or password of someone in the household without a cap. Signing the device out always works.
+- A profile without a rating cap closes after 4 hours without use, at most a minute sooner.
+- When you switch off or remove someone, the household's password still lets them in. A new one, through a reset link for the household, signs out every device it signed in.
 
 An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 

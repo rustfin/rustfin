@@ -66,14 +66,15 @@ docker build -t rustfin docker
   | `src/db.rs` | Opens the database, runs migrations, daily upkeep |
   | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
-  | `src/accounts.rs` | Accounts, libraries, and every change to who may do what |
+  | `src/accounts.rs` | Accounts of people and households, libraries, and every change to who may do what |
+  | `src/households.rs` | Adding a household, the picker, opening and leaving a profile, PINs |
   | `src/sign_in.rs` | Signing in and out, one's own password |
-  | `src/sessions.rs` | Tokens and the cookie, the guards for routes, signed-in devices |
+  | `src/sessions.rs` | Tokens and the cookie, who signed a device in and who is watching, the guards for routes, signed-in devices |
   | `src/links.rs` | Invites and reset links, joining, and setting a new password with a link |
   | `src/api_keys.rs` | API keys |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
-  | `src/passwords.rs` | Hashing, Jellyfin's old format, which rule a password meets |
-  | `src/tries.rs` | How long to wait after wrong passwords, setup codes and links |
+  | `src/passwords.rs` | Hashing passwords and PINs, Jellyfin's old format, which rule each one meets |
+  | `src/tries.rs` | How long to wait after wrong passwords, PINs, setup codes and links |
   | `src/activity.rs` | Who did what, when and from where, and its route |
   | `src/setup.rs` | Claiming a new server: the setup code, who may use it, the first admin, `rustfin setup-code` |
   | `src/recover.rs` | `rustfin recover-admin` |
@@ -130,7 +131,11 @@ docker build -t rustfin docker
    | `Confirmed` | Everyone who is signed in and typed their own password on this device in the last 15 minutes |
    | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
    | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. All other guards refuse a key. Never for accounts, rights, links, API keys, backups or server settings |
+   | `OnHousehold` | A device that a household signed in, whoever is watching, and also when nobody is. For the picker |
+   | `Anyone` | Every sign-in and API key, also with nobody picked or from a screen that is out of date. Only for `getMe` and `signOut` |
    | none, and `security(())` | Anyone |
+
+   All but the last two refuse a request from a screen that shows someone else. All but the last three refuse a household where nobody is picked. See "Who is asking".
 
 3. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`. Take the ID in an address with `Id`, and what comes after `?` with axum's `Query`, with `QueryErrors`.
 4. Fail with `Failure`, which becomes an `ApiError`, the only error form. Its message is fixed text a person can act on.
@@ -139,14 +144,27 @@ docker build -t rustfin docker
 7. A new method or request header also goes in the list for other websites in `http.rs`.
 8. Write the description again, then the toolkit (see "Commands").
 
+## Who is asking
+
+Two people are behind a request: the account that signed the device in, and the person who is watching. `Session` in `sessions.rs` holds both, and nothing else decides it.
+
+- **Who is asking is the person who is watching.** `SignedIn::account` is always a person, never a household, so a route needs no thought about households. Someone who signs in themselves, and an API key, is always that one person.
+- A household is an account without a role (`Account::role` is none). It has no rights and never watches. With nobody picked it is nobody.
+- `sessions.watching_id` says who is watching on a household's device. Setting it, also to the same person, raises `switch_number` and clears the password that was typed: a trigger does it. Set it only through `Session::switch`, which also gives the device a new token, or to nobody.
+- A screen sends the number it was loaded with in `Rustfin-Switch-Number`. `Session::again`, and so `Change::start`, refuses when it changed since the request came in.
+- Whether a device is locked on a kids' profile, and what a profile asks for, is worked out from the tables each time, and again in the write that opens it (`may_switch` in `households.rs`). Never save it.
+- After 4 hours without use a grown-up's profile counts as closed, and the next request, whatever it is, saves that. A request with `Rustfin-Background` is no use. Live updates never are.
+
 ## Changing access
 
-Access is a role, a rating cap, libraries, a password, a reason an account is off, or an API key.
+Access is a role, a rating cap, libraries, a password, a PIN, a household, a reason an account is off, or an API key.
 
-- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup`, `/v1/join` and `/v1/reset-password` don't, because nobody is signed in there: each does the same in one write of its own. `start` looks again at who is asking, and `save` refuses to lose the last working admin and writes the activity line.
+- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup`, `/v1/join` and `/v1/reset-password` don't, because nobody is signed in there: each does the same in one write of its own. `start` looks again at who is asking, and `save` writes the activity line. It refuses to lose the last working admin, and to leave someone without a password and a rating cap in a household with a kids' profile.
 - Never write the `access_record` table: triggers in the migration keep it equal to the tables, in the same write. A new kind of access needs a column in the view `access_now` and in the table, triggers on the table it lives in, and a line in the test `the_access_record_follows_every_change`.
-- A new password goes through `accounts::set_password` only. It signs out the other devices and changes the stamp, which also ends the wait after wrong passwords.
-- An account is off while it has a row in `account_off`. Add or clear only your own reason. Adding one signs the account out.
+- A new password goes through `accounts::set_password` only. It signs out the other devices, closes that person's profile on households' other devices, and changes the stamp, which also ends the wait after wrong passwords.
+- A PIN only opens a profile on a household's device. It never signs anyone in, and never counts for `Confirmed`. The count of wrong ones is in the database, because a restart must not clear it. `sign_in::check` clears it after a right password.
+- An account is off while it has a row in `account_off`. Add or clear only your own reason. Adding one signs the account out. For a household that is every device it signed in. A person's profile only closes, and the household's device stays signed in.
+- A higher rating cap, taking the cap away, the role of admin and another household close that person's profile: triggers do it in the same write. More libraries don't. A new kind of right needs one too, and a line in the test `a_profile_closes_when_its_person_changes`.
 - Triggers in the migration end links: a new password, a newer reset link, and whatever takes away an admin's role or switches them off. A route doesn't have to do it. A new way to lose an account or a role needs a trigger there and a line in the test `changes_end_the_links_they_have_to`.
 - Only `links.rs` marks a link as used, in the same write as what it was for. Never on opening it: previews open links too.
 - The first admin ends setup: a trigger does it in the same write, also for `recover-admin`. Nothing may open setup again.
