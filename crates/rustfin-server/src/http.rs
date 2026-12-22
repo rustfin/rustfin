@@ -10,8 +10,12 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
+    body::Body,
     extract::{MatchedPath, Request, State},
-    http::StatusCode,
+    http::{
+        HeaderValue, StatusCode,
+        header::{CONTENT_LENGTH, CONTENT_TYPE},
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -29,6 +33,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_LIMIT: usize = 1024 * 1024;
 const DATABASE_ANSWER: Duration = Duration::from_secs(3);
+const JSON: HeaderValue = HeaderValue::from_static("application/json");
 
 pub fn listen(settings: &Http) -> Result<TcpListener> {
     let address = SocketAddr::new(settings.address, settings.port);
@@ -56,12 +61,7 @@ pub async fn serve(
 }
 
 pub fn router(db: SqlitePool) -> Router {
-    with_limits(
-        Router::new()
-            .route("/health", get(health))
-            .fallback(async || (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))))
-            .with_state(db),
-    )
+    with_limits(Router::new().route("/health", get(health)).with_state(db))
 }
 
 /// Puts what every request goes through around `routes`. The last layer is the outermost.
@@ -74,10 +74,27 @@ pub fn with_limits(routes: Router) -> Router {
         ))
         // Our own answer, because the default one writes the panic's message to the log.
         .layer(CatchPanicLayer::custom(|_| {
-            let body = Json(json!({"error": "internal_error"}));
-            (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }))
+        .layer(middleware::map_response(errors_as_json))
         .layer(middleware::from_fn(log_request))
+}
+
+/// Gives every error the same form, `{"error": "not_found"}`, also those from axum and the layers.
+/// Leaves an answer alone that is JSON already.
+async fn errors_as_json(response: Response) -> Response {
+    let status = response.status();
+    let is_json = response.headers().get(CONTENT_TYPE) == Some(&JSON);
+    if is_json || !(status.is_client_error() || status.is_server_error()) {
+        return response;
+    }
+    let name = status.canonical_reason().unwrap_or("error");
+    let body = json!({"error": name.to_lowercase().replace(' ', "_")});
+    // Keeps the other headers, such as `Allow`.
+    let (mut parts, _) = response.into_parts();
+    parts.headers.remove(CONTENT_LENGTH);
+    parts.headers.insert(CONTENT_TYPE, JSON);
+    Response::from_parts(parts, Body::from(body.to_string()))
 }
 
 /// Writes the route's pattern, never the address, query or headers: those can hold secrets.
@@ -142,7 +159,7 @@ pub fn check_health(settings: &Http) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use axum::body::{Body, to_bytes};
+    use axum::body::to_bytes;
     use tokio::sync::oneshot;
     use tower::ServiceExt;
 
@@ -171,22 +188,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_panic_a_slow_answer_and_a_big_body_get_plain_errors() {
+    async fn every_error_has_the_same_form() {
         let app = with_limits(
             Router::new()
                 .route("/panic", get(async || -> () { panic!("private") }))
                 .route("/slow", get(std::future::pending::<()>)),
         );
         let answer = ask(app.clone(), get_request("/panic")).await;
-        assert_eq!(answer, (500, r#"{"error":"internal_error"}"#.into()));
+        let expected = r#"{"error":"internal_server_error"}"#;
+        assert_eq!(answer, (500, expected.into()));
+
+        let nowhere = ask(app.clone(), get_request("/nowhere")).await;
+        assert_eq!(nowhere, (404, r#"{"error":"not_found"}"#.into()));
+        let post = Request::post("/slow").body(Body::empty()).unwrap();
+        let expected = r#"{"error":"method_not_allowed"}"#;
+        assert_eq!(ask(app.clone(), post).await, (405, expected.into()));
 
         let big = Request::get("/slow").header("content-length", BODY_LIMIT + 1);
         let big = big.body(Body::empty()).unwrap();
-        assert_eq!(ask(app.clone(), big).await.0, 413);
+        let expected = r#"{"error":"payload_too_large"}"#;
+        assert_eq!(ask(app.clone(), big).await, (413, expected.into()));
 
         // The clock jumps ahead while nothing else is left to do.
         tokio::time::pause();
-        assert_eq!(ask(app, get_request("/slow")).await.0, 503);
+        let expected = r#"{"error":"service_unavailable"}"#;
+        let slow = ask(app, get_request("/slow")).await;
+        assert_eq!(slow, (503, expected.into()));
     }
 
     #[tokio::test]

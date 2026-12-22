@@ -22,7 +22,7 @@ cargo deny check        # licenses, bans, sources, advisories (cargo install --l
 cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these except `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs all of these except `cargo run` and `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
 
 ## Layout
 

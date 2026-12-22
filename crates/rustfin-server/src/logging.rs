@@ -1,7 +1,6 @@
 //! The log, and what keeps secrets out of it.
 
 use std::{
-    borrow::Cow,
     io::{self, IsTerminal, Write},
     sync::LazyLock,
 };
@@ -50,10 +49,7 @@ pub fn init(settings: &Log) {
 pub fn redact(text: &str) -> String {
     static TOKEN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new("(rf_[a-z]_)[A-Za-z0-9_-]+").expect("a valid pattern"));
-    match TOKEN.replace_all(text, "$1…") {
-        Cow::Borrowed(_) => text.to_owned(),
-        Cow::Owned(redacted) => redacted,
-    }
+    TOKEN.replace_all(text, "$1…").into_owned()
 }
 
 /// The second net, for a token that got into a message from an error or another crate.
