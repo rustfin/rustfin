@@ -7,7 +7,11 @@ import { Problem, problemIn, refusalOf } from "./problem.ts";
 /** Where people land when they didn't ask for a page. */
 const START = "/account";
 
-const client = createClient({ baseUrl: "" });
+const client = createClient({
+  baseUrl: "",
+  // Another tab signed in as someone else: nothing on this screen is theirs.
+  onProfileChanged: () => location.reload(),
+});
 
 let me = $state.raw<Me>();
 let isLost = $state(false);
@@ -109,6 +113,8 @@ function begin(who: Me) {
   me = who;
   wasSignedOut = false;
   stopUpdates();
+  // A household where nobody is picked gets no updates.
+  if (!who.account) return;
   stopUpdates = subscribe(client, {
     onEvent: () => (isLost = false),
     onReload() {

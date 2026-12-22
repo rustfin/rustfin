@@ -516,22 +516,21 @@ async fn confirm_password(
     Input(sent): Input<PasswordAgain>,
 ) -> Result<StatusCode, Failure> {
     let login = check_own(&app, &by, &sent.password).await?;
-    let (mut change, now) = (db::change(&app.db).await?, app.clock.now());
-    // Another person's screen can be open here by now.
-    by.again(&mut change, now).await?;
-    confirm(&mut change, &by, &login, now).await?;
+    let mut change = db::change(&app.db).await?;
+    confirm(&mut change, &by, &login, app.clock.now()).await?;
     change.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Saves that the password was typed on this device just now, if it is still the one that was
-/// checked.
+/// checked and the same person is still watching.
 async fn confirm(
     db: &mut SqliteConnection,
     by: &SignedIn,
     login: &Login,
     now: i64,
 ) -> Result<(), Failure> {
+    by.again(db, now).await?;
     let saved = sqlx::query(
         "UPDATE sessions SET confirmed_at = ? WHERE id = ? AND EXISTS
              (SELECT 1 FROM accounts WHERE id = ? AND password_stamp = ?)",
@@ -632,6 +631,40 @@ mod tests {
             .unwrap();
         assert!(matches!(refused.error, ErrorCode::AccountOff));
         assert_eq!(sessions().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_password_checked_before_a_switch_confirms_nobody_after_it() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let household = server.add_household(&admin, "home").await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        server
+            .change(&admin, &sam, json!({"household_id": household}))
+            .await;
+        let mut tv = server.tv("home").await;
+        assert_eq!(server.switch(&mut tv, &sam, json!({})).await.status, 200);
+        let by = tv.guard::<SignedIn>(&server).await;
+        let login = check_own(&server.app, &by, &PASSWORD.into()).await.unwrap();
+        // To the same person, but someone else could have pressed it.
+        assert_eq!(server.switch(&mut tv, &sam, json!({})).await.status, 200);
+        let mut db = server.app.db.acquire().await.unwrap();
+        let late = confirm(&mut db, &by, &login, server.app.clock.now()).await;
+        assert!(matches!(
+            late.err().unwrap().error,
+            ErrorCode::ProfileChanged
+        ));
+        // A profile that closed by itself keeps its token, so there only the number tells.
+        let by = tv.guard::<SignedIn>(&server).await;
+        sqlx::query("UPDATE sessions SET watching_id = watching_id")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        let late = confirm(&mut db, &by, &login, server.app.clock.now()).await;
+        assert!(matches!(
+            late.err().unwrap().error,
+            ErrorCode::ProfileChanged
+        ));
     }
 
     #[tokio::test]

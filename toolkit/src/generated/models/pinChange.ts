@@ -10,8 +10,7 @@ export interface PinChange {
   /**
      * 4 to 8 digits, for an admin at least 6. Not one digit or pair repeated, and not counting up or
      * down.
-     * @minLength 4
-     * @maxLength 8
+     * @pattern ^[0-9]{4,8}$
      */
   pin: string;
 }

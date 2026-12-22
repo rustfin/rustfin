@@ -305,6 +305,50 @@ test("someone switched off is out at once, reads why, and comes back to the same
   await expect(page).toHaveURL("/account?from=test");
 });
 
+test("a household that signs in reads that its profiles aren't shown yet, and can sign out", async ({
+  page,
+  own,
+}) => {
+  await own.claim();
+  const HOME = { name: "home", password: "yellow kettle drum" };
+  const app = await own.app();
+  expect((await app.addHousehold(HOME)).status).toBe(201);
+  await signIn(page);
+  await page.goto("/account");
+  await expect(person(page, "home")).toContainText("Household, switched on");
+  await button(page, "Sign out").click();
+
+  await typeSignIn(page, HOME);
+  await expect(page.getByText("signed in with the household home.")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(0);
+  await expectAccessible(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  // Nothing asks for updates that can't come, and then says the server is away.
+  const asked: string[] = [];
+  page.on("request", (request) => asked.push(new URL(request.url()).pathname));
+  await page.reload();
+  await expect(page.getByText("signed in with the household home.")).toBeVisible();
+  expect(asked).toContain("/v1/me");
+  expect(asked).not.toContain("/v1/live");
+  await button(page, "Sign out").click();
+  await expect(page).toHaveURL("/sign-in");
+  await page.goto("/account");
+  await expect(page).toHaveURL("/sign-in");
+});
+
+test("a page never acts for whoever signed in after it was opened", async ({ page, own }) => {
+  await own.claim();
+  await addRobin(own);
+  await signIn(page);
+  await page.goto("/account");
+  await expect(button(page, "Switch off robin")).toBeVisible();
+  // As in another tab, which has the same cookie.
+  await signIn(page, ROBIN);
+  await button(page, "Sign out Bun").first().click();
+  await expect(signedInAs(page, "robin")).toBeVisible();
+});
+
 test("signing in goes to the page that was asked for, and never to another website", async ({
   page,
   own,

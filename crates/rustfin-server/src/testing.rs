@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::Path};
 use axum::{
     Router,
     body::{Body, to_bytes},
-    extract::ConnectInfo,
+    extract::{ConnectInfo, FromRequestParts},
     http::{HeaderMap, Method, Request},
 };
 use serde_json::{Value, json};
@@ -60,6 +60,18 @@ impl Tv {
             token: token.as_str().unwrap().to_owned(),
             number: me["switch_number"].to_string(),
         }
+    }
+
+    /// What a route gets, for a test of what happens while it works.
+    pub async fn guard<G: FromRequestParts<App>>(&self, server: &TestServer) -> G {
+        let peer = SocketAddr::from(([192, 168, 77, 5], 40000));
+        let request = Request::get("/")
+            .header("authorization", format!("Bearer {}", self.token))
+            .header("rustfin-switch-number", &self.number)
+            .extension(ConnectInfo(peer));
+        let mut parts = request.body(()).unwrap().into_parts().0;
+        let guard = G::from_request_parts(&mut parts, &server.app).await;
+        guard.ok().unwrap()
     }
 }
 

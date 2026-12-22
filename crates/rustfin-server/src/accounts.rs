@@ -131,7 +131,7 @@ pub struct Change<'a> {
     by: &'a SignedIn,
     at: i64,
     /// `unguarded` before the change.
-    unguarded: Vec<Household>,
+    unguarded: Vec<(String, String)>,
 }
 
 impl Deref for Change<'_> {
@@ -176,11 +176,11 @@ impl<'a> Change<'a> {
         }
         // Only what this change did: a restored database can hold some, and then the way out must work.
         let mut names = unguarded(&mut self.db).await?;
-        names.retain(|now| self.unguarded.iter().all(|before| before.id != now.id));
+        names.retain(|(id, _)| self.unguarded.iter().all(|(before, _)| before != id));
         if !names.is_empty() {
             return Err(Failure::from(ErrorCode::Conflict)
                 .message("In a household with a kids' profile, everyone without a rating cap needs a password. Someone there has none.")
-                .names(names.into_iter().map(|person| person.name).collect()));
+                .names(names.into_iter().map(|(_, name)| name).collect()));
         }
         let entry = Entry {
             at: self.at,
@@ -208,8 +208,8 @@ async fn has_working_admin(db: &mut SqliteConnection) -> sqlx::Result<bool> {
 }
 
 /// The people a child could be: they have no rating cap and no password, in a household with a kids'
-/// profile. Also those who are switched off, because switching on must not be refused.
-async fn unguarded(db: &mut SqliteConnection) -> sqlx::Result<Vec<Household>> {
+/// profile. Also those who are switched off, because switching on must not be refused. IDs and names.
+async fn unguarded(db: &mut SqliteConnection) -> sqlx::Result<Vec<(String, String)>> {
     sqlx::query_as(
         "SELECT id, name FROM accounts
          WHERE rating_cap IS NULL AND password_hash IS NULL AND household_id IN
@@ -290,7 +290,7 @@ pub async fn insert(
 pub async fn find_to_recover(
     db: &mut SqliteConnection,
     name: &str,
-) -> Result<Option<Household>, Failure> {
+) -> Result<Option<(String, String)>, Failure> {
     let found: Option<(String, String, bool)> =
         sqlx::query_as("SELECT id, name, is_household FROM accounts WHERE name_key = ?")
             .bind(name_key(name))
@@ -305,7 +305,7 @@ pub async fn find_to_recover(
             .message("This is a household's name, and a household can't be an admin. Use an admin's name.")
             .names(sqlx::query_scalar(admins).fetch_all(db).await?));
     }
-    Ok(Some(Household { id, name }))
+    Ok(Some((id, name)))
 }
 
 /// Makes `name` an admin who can sign in, whatever is in the way. Returns the name as it is spelled,
@@ -321,7 +321,7 @@ pub async fn recover_admin(
     let found = find_to_recover(&mut change, &name).await?;
     let is_new = found.is_none();
     let (id, name) = match found {
-        Some(found) => (found.id, found.name),
+        Some(found) => found,
         None => {
             let id = insert(&mut change, &name, Some(Role::Admin), None).await?;
             (id, name)

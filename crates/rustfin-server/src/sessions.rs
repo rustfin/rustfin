@@ -277,11 +277,11 @@ impl Session {
         Ok(())
     }
 
-    /// A kids' profile is open on a household's device. Worked out every time, and never saved: the
-    /// rating cap can change while the profile is open.
+    /// For a household's device: a kids' profile is open on it. Worked out every time, and never saved:
+    /// the rating cap can change while the profile is open.
     pub fn is_locked(&self) -> bool {
         let cap = self.person.as_ref().and_then(|person| person.rating_cap);
-        self.household.is_some() && cap.is_some()
+        cap.is_some()
     }
 
     fn into_person(self) -> Result<SignedIn, Failure> {

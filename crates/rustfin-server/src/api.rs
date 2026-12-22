@@ -111,7 +111,7 @@ impl Modify for SignInWithToken {
         let token = HttpBuilder::new()
             .scheme(HttpAuthScheme::Bearer)
             .description(Some(
-                "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead.\n\nOn a device that is signed in with a household, send the header `Rustfin-Switch-Number` with every call but `getMe` and `signOut`: the `switch_number` that came with the person the screen shows. Any other sign-in may send it too. A call with another number than the current one is refused with `profile_changed`, and so is a household's call without one.\n\nSend the header `Rustfin-Background: 1` with a call the app makes by itself. It doesn't count as use, so a profile nobody uses still closes. Live updates never count.",
+                "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead.\n\nOn a device that is signed in with a household, send the header `Rustfin-Switch-Number` with every call but `getMe` and `signOut`: the `switch_number` that came with the person the screen shows. Any other sign-in may send it too. A call with another number than the current one is refused with `profile_changed`, and so is a household's call without one.\n\nSend the header `Rustfin-Background: 1` with a call the app makes by itself. It doesn't count as use, so a profile nobody uses still closes. Live updates never count, except as the last use of an API key.",
             ))
             .build();
         let components = description.components.get_or_insert_default();

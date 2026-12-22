@@ -494,7 +494,7 @@ async fn check_pin(app: &App, id: &str, typed: &Secret) -> Result<String, Failur
 struct PinChange {
     /// 4 to 8 digits, for an admin at least 6. Not one digit or pair repeated, and not counting up or
     /// down.
-    #[schema(value_type = String, format = Password, min_length = 4, max_length = 8)]
+    #[schema(value_type = String, format = Password, pattern = "^[0-9]{4,8}$")]
     pin: Secret,
 }
 
@@ -581,7 +581,6 @@ async fn remove_pin(
 mod tests {
     use std::{collections::HashMap, time::Duration};
 
-    use axum::extract::{ConnectInfo, FromRequestParts};
     use serde_json::{Value, json};
 
     use super::*;
@@ -706,18 +705,6 @@ mod tests {
         let profiles = answer.body.as_array().unwrap().iter();
         let line = |profile: &Value| json!([profile["name"], profile["asks"]]);
         profiles.map(line).collect()
-    }
-
-    /// The device as a route gets it, for what happens between the two halves of a switch.
-    async fn guard(server: &TestServer, tv: &Tv) -> OnHousehold {
-        let peer = std::net::SocketAddr::from(([192, 168, 77, 5], 1));
-        let request = axum::http::Request::get("/")
-            .header("authorization", format!("Bearer {}", tv.token))
-            .header("rustfin-switch-number", &tv.number)
-            .extension(ConnectInfo(peer));
-        let mut parts = request.body(()).unwrap().into_parts().0;
-        let guard = OnHousehold::from_request_parts(&mut parts, &server.app);
-        guard.await.ok().unwrap()
     }
 
     #[tokio::test]
@@ -906,7 +893,7 @@ mod tests {
             home.set_pin("sam", PASSWORD, "2580").await;
             let mut tv = home.tv().await;
             assert_eq!(home.open(&mut tv, "robin", json!({})).await, done());
-            let by = guard(&home.server, &tv).await;
+            let by = tv.guard::<OnHousehold>(&home.server).await;
             let (app, sam) = (&home.server.app, Some(&*home.ids["sam"]));
             let typed = Some(Typed::Pin("2580".into()));
             let proof = check(app, &by, sam, typed, sam).await.unwrap();
@@ -938,7 +925,7 @@ mod tests {
         // The same for a password, and for the lock: the profile got a rating cap meanwhile.
         let home = Home::new().await;
         let tv = home.tv().await;
-        let by = guard(&home.server, &tv).await;
+        let by = tv.guard::<OnHousehold>(&home.server).await;
         let (app, sam) = (&home.server.app, Some(&*home.ids["sam"]));
         let typed = Some(Typed::Password(PASSWORD.into()));
         let proof = check(app, &by, sam, typed, sam).await.unwrap();
@@ -954,7 +941,7 @@ mod tests {
             home.open(&mut tv, "sam", password(NEW_PASSWORD)).await,
             done()
         );
-        let by = guard(&home.server, &tv).await;
+        let by = tv.guard::<OnHousehold>(&home.server).await;
         assert!(check(app, &by, None, None, None).await.unwrap().is_none());
         home.server
             .change(&home.admin, &home.ids["sam"], json!({"rating_cap": 12}))
@@ -1472,15 +1459,12 @@ mod tests {
         );
 
         // Taking a password away: no route does it, but none could.
-        let parts = axum::http::Request::get("/")
-            .header("authorization", format!("Bearer {admin}"))
-            .extension(ConnectInfo(std::net::SocketAddr::from((
-                [192, 168, 77, 5],
-                1,
-            ))));
-        let mut parts = parts.body(()).unwrap().into_parts().0;
-        let by = ConfirmedAdmin::from_request_parts(&mut parts, &server.app);
-        let by = by.await.ok().unwrap();
+        let me = server.ask(admin, "GET /v1/me", Value::Null).await.body;
+        let alex = Tv {
+            token: admin.clone(),
+            number: me["switch_number"].to_string(),
+        };
+        let by = alex.guard::<ConfirmedAdmin>(server).await;
         home.server
             .change(admin, &home.ids["sam"], inside.clone())
             .await;
@@ -1560,28 +1544,6 @@ mod tests {
         assert_eq!(home.open(&mut tv, "sam", pin(PIN)).await, done());
         assert_eq!(keys(&tv).await, needed);
         assert_eq!(confirm(&tv, ADMIN_PASSWORD).await.0, 403);
-    }
-
-    #[tokio::test]
-    async fn a_password_checked_before_a_switch_confirms_nobody_after_it() {
-        let home = Home::new().await;
-        let mut tv = home.tv().await;
-        assert_eq!(
-            home.open(&mut tv, "alex", password(ADMIN_PASSWORD)).await,
-            done()
-        );
-        let late = guard(&home.server, &tv).await.session;
-        let mut db = home.server.app.db.acquire().await.unwrap();
-        let now = home.server.app.clock.now();
-        assert!(late.again(&mut db, now).await.is_ok());
-        // An unused profile keeps its token, so here only the number tells.
-        sqlx::query("UPDATE sessions SET watching_id = NULL WHERE id = ?")
-            .bind(&late.id)
-            .execute(&mut *db)
-            .await
-            .unwrap();
-        let refused = late.again(&mut db, now).await.err().unwrap();
-        assert!(matches!(refused.error, ErrorCode::ProfileChanged));
     }
 
     #[tokio::test]
