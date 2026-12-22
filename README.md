@@ -46,9 +46,9 @@ cargo run -- recover-admin alex        # let an admin back in, or make the first
 
 `rustfin recover-admin <name>` is the way back in when no admin can sign in any more. Run it on the server's machine, as the server's user and with the same settings, also while the server runs. It asks for a new password twice, or reads it from standard input when that is not a terminal. The account is then an admin with that password, switched on, without a rating cap, and signed out everywhere. If there is no account with that name, it makes one. It never makes a new server: in the wrong folder it says "no server found".
 
-An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
-
 Everyone else joins with an invite. An admin makes one through `/v1/invites`, with the libraries and the rating cap it gives. It makes one regular account and works for 7 days. For a forgotten password an admin makes a reset link through `/v1/accounts/{id}/reset-link`, which works for 24 hours. Both are shown once, and work until they are used or cancelled. The pages they open come later. Set `http.public_address` if people should be able to use them from outside.
+
+An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 
 An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates and, for an admin, listing and starting jobs. Everything else needs a sign-in.
 
