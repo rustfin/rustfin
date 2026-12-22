@@ -20,6 +20,14 @@ healthy() {
   return 1
 }
 
+# The page, and a script it names, so an image without the built files can't pass.
+web_app() {
+  address=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' smoke):8420
+  page=$(curl -fsS "$address/sign-in")
+  script=$(grep -om1 '/_app/immutable/entry/start\.[^"]*\.js' <<<"$page") || { echo "no web app in the image" >&2; return 1; }
+  curl -fsS -o /dev/null "$address$script"
+}
+
 stops_cleanly() {
   docker stop -t 10 smoke >/dev/null
   code=$(docker inspect -f '{{.State.ExitCode}}' smoke)
@@ -31,6 +39,7 @@ for run in first second; do
   docker run -d --name smoke -v smoke-config:/config "$image" >/dev/null
   healthy "defaults"
   [ "$(docker exec smoke id -u)" = 1000 ]
+  web_app
   stops_cleanly
   docker cp smoke:/config "$dir/$run" >/dev/null
   docker rm smoke >/dev/null

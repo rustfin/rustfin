@@ -1,0 +1,121 @@
+/* How plain elements look on every screen, made from the values in theme.css. */
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: var(--rf-scale);
+  background: var(--rf-bg);
+  color: var(--rf-text);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--rf-font-text);
+  font-size: var(--rf-size-text);
+  line-height: 1.5;
+}
+
+h1,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-family: var(--rf-font-title);
+  font-size: var(--rf-size-title);
+  font-weight: 900;
+  line-height: 0.95;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+a {
+  color: inherit;
+}
+
+label {
+  display: block;
+  font-weight: 600;
+}
+
+input {
+  display: block;
+  width: 100%;
+  min-height: var(--rf-target);
+  padding: var(--rf-space-s) var(--rf-space-m);
+  font: inherit;
+  color: inherit;
+  background: var(--rf-raised);
+  border: 0.0625rem solid var(--rf-field-edge);
+  border-radius: var(--rf-radius);
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--rf-error);
+}
+
+button {
+  min-height: var(--rf-target);
+  padding: var(--rf-space-s) var(--rf-space-l);
+  font: inherit;
+  font-weight: 600;
+  color: var(--rf-on-accent);
+  background: var(--rf-accent);
+  border: 0;
+  border-radius: var(--rf-radius-button);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:hover {
+  background: var(--rf-accent-lit);
+}
+
+/* For a second choice beside the main button, and for a link that stands alone. */
+.quiet {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--rf-target);
+  /* Room for the focus frame beside the words, while they still line up with the rest. */
+  padding-inline: var(--rf-space-s);
+  margin-inline: calc(-1 * var(--rf-space-s));
+  --rf-focus-gap: 0px;
+  font-weight: 400;
+  color: var(--rf-text);
+  background: none;
+  border-radius: var(--rf-radius);
+  text-decoration: underline;
+  text-decoration-color: var(--rf-quiet);
+  text-underline-offset: 0.25em;
+}
+
+.quiet:hover {
+  background: none;
+  text-decoration-color: currentColor;
+}
+
+::selection {
+  color: var(--rf-on-accent);
+  background: var(--rf-accent);
+}
+
+:focus-visible {
+  outline: var(--rf-focus-width) solid var(--rf-accent);
+  outline-offset: var(--rf-focus-gap);
+}
+
+/* A browser may hide the frame after a tap or a click, and on a TV it is the only sign of where you are. */
+:root[data-layout="tv"] :focus {
+  outline: var(--rf-focus-width) solid var(--rf-accent);
+  outline-offset: var(--rf-focus-gap);
+}

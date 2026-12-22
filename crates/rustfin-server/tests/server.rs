@@ -144,7 +144,7 @@ async fn starts_on_an_empty_folder_and_keeps_its_data() {
     let server = Server::start(dir.path());
     let answer = server.ask("/health");
     assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with(r#"{"status":"ok"}"#));
-    let answer = server.ask("/nothing/here");
+    let answer = server.ask("/v1/nothing/here");
     assert!(answer.starts_with("HTTP/1.1 404") && answer.ends_with(r#"{"error":"not_found"}"#));
     let healthy = |port| {
         rustfin(dir.path(), port)

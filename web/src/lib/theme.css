@@ -1,0 +1,53 @@
+/* Every color, font and size of the app. A theme changes these values and nothing else. */
+@import "@fontsource/big-shoulders-display/latin-900";
+@import "@fontsource/spline-sans/latin-400";
+@import "@fontsource/spline-sans/latin-600";
+
+:root {
+  color-scheme: dark;
+
+  --rf-bg: #0c0b0a;
+  --rf-raised: #15130f;
+  --rf-text: #f1eadf;
+  --rf-quiet: #a59c8e;
+  --rf-accent: #ffc977;
+  --rf-accent-lit: #ffd796;
+  --rf-on-accent: #1a1206;
+  /* The edge of a field. Lighter than a plain line, because it has to be seen to find the field. */
+  --rf-field-edge: #7a7062;
+  --rf-error: #ff9c8a;
+
+  --rf-font-title: "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
+  --rf-font-text: "Spline Sans", "Segoe UI", system-ui, sans-serif;
+
+  /* What 1rem is. Everything below is in rem, so this makes the whole app larger. */
+  --rf-scale: 100%;
+  --rf-size-text: 1rem;
+  --rf-size-brand: 1.625rem;
+  --rf-size-title: 3.5rem;
+
+  --rf-space-s: 0.5rem;
+  --rf-space-m: 1rem;
+  --rf-space-l: 1.5rem;
+  --rf-space-xl: 3rem;
+  --rf-edge-x: 1.25rem;
+  --rf-edge-y: 1.25rem;
+
+  --rf-form-width: 24rem;
+  --rf-target: 3rem;
+  --rf-radius: 0.5rem;
+  --rf-radius-button: 999px;
+
+  --rf-focus-width: 3px;
+  --rf-focus-gap: 3px;
+}
+
+:root[data-layout="tv"] {
+  /* TV browsers call the same screen anything from 960 to 1920 px wide, so sizes follow the width. */
+  --rf-scale: 1.5vw;
+  /* Some TVs cut off the outer 5%. */
+  --rf-edge-x: 5vw;
+  --rf-edge-y: 5vh;
+  --rf-focus-width: 0.25rem;
+  --rf-focus-gap: 0.25rem;
+}

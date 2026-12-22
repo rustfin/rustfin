@@ -10,7 +10,7 @@ Rustfin will be a media server you run at home for your own movies and shows. Th
 
 ## Status
 
-Early groundwork. The server starts, but it has no accounts, library or player yet, so there is nothing to use.
+Early groundwork. The server starts and shows a sign-in page, but it has no accounts, library or player yet, so there is nothing to use.
 
 - The plan, stage by stage: [plan diagrams](docs/plan/rustfin-plan-diagrams.html). GitHub shows that file as code, so [view it as a page here](https://html-preview.github.io/?url=https://github.com/rustfin/rustfin/blob/main/docs/plan/rustfin-plan-diagrams.html).
 - What we're working on now: the [public board](https://github.com/orgs/rustfin/projects/1).
@@ -24,9 +24,10 @@ Early groundwork. The server starts, but it has no accounts, library or player y
 
 ## Run it
 
-For developers only: it can't play anything yet. You need [Rust](https://rustup.rs) and a C compiler, on Linux.
+For developers only: it can't play anything yet. You need [Rust](https://rustup.rs), a C compiler and [Bun](https://bun.sh), on Linux.
 
 ```bash
+bun install && (cd web && bun run build)   # the web app, at http://localhost:8420
 cargo run                              # start the server on port 8420
 curl http://localhost:8420/health      # {"status":"ok"}
 cargo run -- health                    # the same check as a command: exit code 0 or 1
@@ -40,7 +41,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `http.address` | `::` | Address to listen on. `::` is every address, IPv6 and IPv4 (only IPv4 on a machine without IPv6). `0.0.0.0` is every IPv4 address |
 | `http.port` | `8420` | Port to listen on |
 | `http.public_address` | none | The `https://` address people use from outside. Not used yet |
-| `http.trusted_proxies` | none | Your reverse proxies: a list of addresses or ranges. Only these are believed about who is asking. List every proxy: visitors through an unlisted one don't count as home, and if it adds no `X-Forwarded-For`, they are taken for the proxy itself |
+| `http.trusted_proxies` | none | Your reverse proxies: a list of addresses or ranges. Only these are believed about who is asking. **List every proxy you use.** Visitors from outside can count as home if they come through an unlisted proxy that adds no forwarding header, such as `X-Forwarded-For`: the server then only sees the proxy's own address |
 | `http.home_networks` | none | More networks that count as home: a list of addresses or ranges, such as `100.64.0.0/10` for Tailscale |
 | `http.allowed_websites` | none | Other websites that may call `/v1` from a browser: a list of exact addresses, such as `https://app.example.com` |
 | `folders.config` | `~/.config/rustfin` | Database and settings. Must be on a local disk |
@@ -50,6 +51,8 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `log.format` | `text` | `text` or `json` |
 | `log.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`, for Rustfin's own lines. Other libraries stay at `warn`, because below it some write private data |
 | `ffmpeg_path` | none | FFmpeg program (also `FFMPEG_PATH`). Not used yet |
+
+For a TV, open the web app once with `?layout=tv` at the end of the address. That browser remembers it, and `?layout=normal` turns it off again.
 
 Folders are full paths. The defaults follow `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
 

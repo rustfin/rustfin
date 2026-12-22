@@ -10,3 +10,10 @@ node_modules/
 
 # What Schemathesis keeps between runs
 /.schemathesis/
+
+# Built from web/
+web/.svelte-kit/
+web/build/
+web/project.inlang/cache/
+web/src/paraglide/
+web/test-results/

@@ -1,5 +1,5 @@
 {
   "private": true,
-  "workspaces": ["toolkit"],
+  "workspaces": ["toolkit", "web"],
   "packageManager": "bun@1.4.4"
 }
