@@ -30,14 +30,19 @@ For developers only: it can't play anything yet. You need [Rust](https://rustup.
 cargo run                              # start the server on port 8420
 curl http://localhost:8420/health      # {"status":"ok"}
 cargo run -- health                    # the same check as a command: exit code 0 or 1
+curl http://localhost:8420/v1/server   # what an app sees first
 ```
 
-Settings are optional. They go in `rustfin.toml` in the config folder, or in the file named with `--config` or `RUSTFIN_CONFIG`. A variable overrides the file: `RUSTFIN_` and the setting's name, with two underscores for the dot, such as `RUSTFIN_HTTP__PORT=9000`.
+Settings are optional. They go in `rustfin.toml` in the config folder, or in the file named with `--config` or `RUSTFIN_CONFIG`. A variable overrides the file: `RUSTFIN_` and the setting's name, with two underscores for the dot, such as `RUSTFIN_HTTP__PORT=9000`. A list in a variable has commas between its items.
 
 | Setting | Default | What it is |
 |---|---|---|
-| `http.address` | `0.0.0.0` | Address to listen on |
+| `http.address` | `::` | Address to listen on. `::` is every address, IPv6 and IPv4 (only IPv4 on a machine without IPv6). `0.0.0.0` is every IPv4 address |
 | `http.port` | `8420` | Port to listen on |
+| `http.public_address` | none | The `https://` address people use from outside. Not used yet |
+| `http.trusted_proxies` | none | Your reverse proxies: a list of addresses or ranges. Only these are believed about who is asking. List every proxy: visitors through an unlisted one don't count as home, and if it adds no `X-Forwarded-For`, they are taken for the proxy itself |
+| `http.home_networks` | none | More networks that count as home: a list of addresses or ranges, such as `100.64.0.0/10` for Tailscale |
+| `http.allowed_websites` | none | Other websites that may call `/v1` from a browser: a list of exact addresses, such as `https://app.example.com` |
 | `folders.config` | `~/.config/rustfin` | Database and settings. Must be on a local disk |
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time |
@@ -48,14 +53,14 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 
 Folders are full paths. The defaults follow `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
 
+The app connection is described in [api/openapi.json](api/openapi.json). A running server has the same file at `/v1/openapi.json`, and `rustfin openapi` prints it. To use it from TypeScript, there is a [toolkit](toolkit/README.md).
+
 ## License
 
 The server and the web app, including the Chromecast receiver, are licensed under the GNU Affero General Public License v3.0 only ([LICENSE](LICENSE)).
 
-These parts will be MIT licensed, each with its own LICENSE file in its folder when it is added:
+The app connection description ([api/LICENSE](api/LICENSE)) and the toolkit for building apps ([toolkit/LICENSE](toolkit/LICENSE)) are MIT licensed. These parts will be too, each with its own LICENSE file in its folder when it is added:
 
-- the toolkit for building apps
-- the app connection description
 - the starter app template
 - the sample plugin and the sample theme
 

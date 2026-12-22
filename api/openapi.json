@@ -1,0 +1,261 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rustfin",
+    "description": "The app connection of a Rustfin server.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "1"
+  },
+  "paths": {
+    "/v1/live": {
+      "get": {
+        "summary": "Live updates, as Server-Sent Events.",
+        "description": "After a lost connection, connect again and load again what is on the screen: missed events are\nnot sent again.",
+        "operationId": "openLive",
+        "responses": {
+          "200": {
+            "description": "One event after another",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveEvent"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "summary": "This description.",
+        "operationId": "getDescription",
+        "responses": {
+          "200": {
+            "description": "An OpenAPI document",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/server": {
+      "get": {
+        "summary": "What this server is.",
+        "operationId": "getServer",
+        "responses": {
+          "200": {
+            "description": "The server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Server"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "description": "The answer to every request that fails.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string",
+            "description": "What a person can do about it, in English."
+          }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "description": "What kind of error it is. Apps decide by this, never by the message.",
+        "enum": [
+          "bad_request",
+          "not_found",
+          "method_not_allowed",
+          "payload_too_large",
+          "unsupported_media_type",
+          "unprocessable_entity",
+          "internal_server_error",
+          "service_unavailable"
+        ]
+      },
+      "LiveEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The first event on every connection.",
+            "required": [
+              "version",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "hello"
+                ]
+              },
+              "version": {
+                "type": "string",
+                "description": "The server's version."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Some events were missed: load again what is on the screen.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "reload"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One live update."
+      },
+      "Place": {
+        "type": "string",
+        "description": "Where a visit comes from. Whatever only home may do is refused for `not_sure` too.",
+        "enum": [
+          "home",
+          "outside",
+          "not_sure"
+        ]
+      },
+      "Server": {
+        "type": "object",
+        "required": [
+          "name",
+          "version",
+          "your_place"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Always `Rustfin`."
+          },
+          "version": {
+            "type": "string"
+          },
+          "your_place": {
+            "$ref": "#/components/schemas/Place",
+            "description": "Where the server thinks this request comes from."
+          }
+        }
+      }
+    }
+  }
+}

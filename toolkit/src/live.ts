@@ -1,0 +1,79 @@
+// Live updates: one connection that comes back by itself until the app stops it.
+import type { LiveEvent } from "./generated/models";
+import type { Client } from "./index";
+
+const FIRST_WAIT = 1_000;
+const LONGEST_WAIT = 30_000;
+
+export type LiveHandlers = {
+  onEvent: (event: Exclude<LiveEvent, { type: "reload" }>) => void;
+  /** Updates may have been missed: load again what is on the screen. */
+  onReload: () => void;
+};
+
+/**
+ * Listens until the returned function is called. Any failure is tried again, with growing waits.
+ * In a browser the connection closes while the page is hidden, because without HTTP/2 a browser
+ * allows only six per server, over all its tabs.
+ */
+export function subscribe(client: Client, { onEvent, onReload }: LiveHandlers) {
+  const page = globalThis.document as Document | undefined;
+  let connection: AbortController | undefined;
+  let missed = false;
+
+  async function listen(signal: AbortSignal) {
+    // A mistake in the app's own handler must surface as one, not look like a lost connection.
+    const tell = (handler: () => void) => queueMicrotask(() => signal.aborted || handler());
+    let wait = FIRST_WAIT;
+    while (!signal.aborted) {
+      try {
+        // The generated reader can reconnect too, but gives up for good on a proxy's own page.
+        const reply = await client.openLive({ signal, reconnect: false });
+        if (reply.status === 200) {
+          for await (const event of reply.stream) {
+            wait = FIRST_WAIT;
+            if (missed || event.type === "reload") tell(onReload);
+            missed = false;
+            if (event.type !== "reload") tell(() => onEvent(event));
+          }
+        }
+      } catch {
+        // No connection, or a cut one: the same as an answer that ended.
+      }
+      missed = true;
+      await pause(wait, signal);
+      wait = Math.min(wait * 2, LONGEST_WAIT);
+    }
+  }
+
+  function follow() {
+    if (page?.hidden) {
+      connection?.abort();
+      connection = undefined;
+      missed = true;
+    } else if (!connection) {
+      connection = new AbortController();
+      void listen(connection.signal);
+    }
+  }
+
+  page?.addEventListener("visibilitychange", follow);
+  follow();
+  return () => {
+    page?.removeEventListener("visibilitychange", follow);
+    connection?.abort();
+  };
+}
+
+function pause(time: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const end = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", end);
+      resolve();
+    };
+    const timer = setTimeout(end, time);
+    signal.addEventListener("abort", end);
+  });
+}

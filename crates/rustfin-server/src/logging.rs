@@ -31,7 +31,9 @@ pub fn init(settings: &Log) {
     let filter = EnvFilter::new(format!("warn,rustfin={own_level}"));
     let log = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(|| Redacted(io::stderr()));
+        .with_writer(|| Redacted(io::stderr()))
+        // It would say on stderr that stderr can't be written to. That panics, which ends the server.
+        .log_internal_errors(false);
     match settings.format {
         LogFormat::Text => log.with_ansi(io::stderr().is_terminal()).init(),
         LogFormat::Json => log.json().init(),
@@ -111,6 +113,16 @@ mod tests {
                 )
                 .route("/s/{pass}/{file}", get(async || "ok")),
         );
+        // The whole app connection, asked through a proxy that isn't listed.
+        let settings = crate::settings::Http::default();
+        let v1 = crate::http::tests::app(&crate::api::App::new(&settings));
+        for path in ["/v1/server".to_owned(), format!("/v1/{PASSWORD}")] {
+            let mut request = crate::http::tests::from_home(&format!("{path}?key={PASSWORD}"));
+            let headers = request.headers_mut();
+            headers.insert("x-forwarded-for", PASSWORD.parse().unwrap());
+            headers.insert("origin", PASSWORD.parse().unwrap());
+            v1.clone().oneshot(request).await.unwrap();
+        }
         for path in [
             format!("/panic/{PASSWORD}"),
             format!("/s/{PASSWORD}/film.mp4"),
@@ -146,6 +158,8 @@ mod tests {
                 "/panic/{text}",
                 "/s/{pass}/{file}",
                 "unmatched",
+                "/v1/server",
+                "192.168.77.5 sends a proxy's headers",
             ] {
                 assert!(printed.contains(expected), "no {expected} in: {printed}");
             }

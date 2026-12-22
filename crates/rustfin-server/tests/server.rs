@@ -6,7 +6,7 @@ use std::{
     net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Child, Command, Output, Stdio},
+    process::{Child, ChildStderr, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -38,7 +38,7 @@ fn free_port() -> u16 {
 
 struct Server {
     process: Child,
-    log: BufReader<std::process::ChildStderr>,
+    log: Option<BufReader<ChildStderr>>,
     port: u16,
 }
 
@@ -47,7 +47,7 @@ impl Server {
     fn start(dir: &Path) -> Self {
         let port = free_port();
         let mut process = rustfin(dir, port).stderr(Stdio::piped()).spawn().unwrap();
-        let log = BufReader::new(process.stderr.take().unwrap());
+        let log = process.stderr.take().map(BufReader::new);
         let mut server = Self { process, log, port };
         let line = server.wait_for_line("is listening on");
         let config = dir.join("config");
@@ -63,7 +63,8 @@ impl Server {
 
     fn wait_for_line(&mut self, text: &str) -> String {
         let mut line = String::new();
-        while self.log.read_line(&mut line).unwrap() > 0 {
+        let log = self.log.as_mut().unwrap();
+        while log.read_line(&mut line).unwrap() > 0 {
             if line.contains(text) {
                 return line;
             }
@@ -174,6 +175,47 @@ async fn starts_on_an_empty_folder_and_keeps_its_data() {
     assert_eq!(server_id(dir.path()).await, id);
 }
 
+#[test]
+fn the_committed_description_is_the_one_the_program_prints() {
+    // No settings and no home folder: it must not need any.
+    let output = Command::new(BINARY).arg("openapi").env_clear().output();
+    let output = output.unwrap();
+    assert!(output.status.success());
+    let committed = include_str!("../../../api/openapi.json");
+    assert!(
+        String::from_utf8(output.stdout).unwrap() == committed,
+        "/v1 changed. Write its description again: cargo run -- openapi > api/openapi.json"
+    );
+}
+
+#[test]
+fn v1_says_what_it_is_and_live_updates_end_at_the_stop() {
+    let dir = TempDir::new().unwrap();
+    let server = Server::start(dir.path());
+    let answer = server.ask("/v1/server");
+    let version = env!("CARGO_PKG_VERSION");
+    let expected = format!(r#"{{"name":"Rustfin","version":"{version}","your_place":"home"}}"#);
+    assert!(answer.ends_with(&expected), "{answer}");
+    assert!(server.ask("/v1/openapi.json").contains("openLive"));
+
+    let mut live = server.connect();
+    write!(live, "GET /v1/live HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut live = BufReader::new(live);
+    let mut line = String::new();
+    while !line.contains(r#""type":"hello""#) {
+        line.clear();
+        assert!(live.read_line(&mut line).unwrap() > 0);
+    }
+    let start = Instant::now();
+    server.stop("-TERM");
+    // Well before open requests are cut off, which is after 4 seconds.
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // The end of a chunked answer: it was finished, not cut off.
+    let mut rest = String::new();
+    live.read_to_string(&mut rest).unwrap();
+    assert!(rest.ends_with("0\r\n\r\n"), "{rest:?}");
+}
+
 #[tokio::test]
 async fn refuses_a_database_from_a_newer_version() {
     let dir = TempDir::new().unwrap();
@@ -230,6 +272,17 @@ fn names_the_folder_it_cannot_write_to() {
         said.contains(cache.to_str().unwrap()) && said.contains("folders.cache"),
         "{said}"
     );
+}
+
+#[test]
+fn goes_on_when_nobody_reads_its_log_anymore() {
+    let dir = TempDir::new().unwrap();
+    let mut server = Server::start(dir.path());
+    server.log = None;
+    for _ in 0..2 {
+        assert!(server.ask("/v1/server").starts_with("HTTP/1.1 200"));
+    }
+    server.stop("-TERM");
 }
 
 #[test]

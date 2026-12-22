@@ -1,0 +1,17 @@
+{
+  "name": "@rustfin/toolkit",
+  "description": "Talk to a Rustfin server from TypeScript",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "generate": "orval",
+    "check": "tsc"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "orval": "8.55.0",
+    "typescript": "6.0.3"
+  }
+}

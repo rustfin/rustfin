@@ -3,18 +3,20 @@
 use std::{
     future::Future,
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    body::Body,
     extract::{MatchedPath, Request, State},
     http::{
-        HeaderValue, StatusCode,
-        header::{CONTENT_LENGTH, CONTENT_TYPE},
+        HeaderValue, Method, StatusCode,
+        header::{
+            AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+            HeaderName, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+        },
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -22,23 +24,57 @@ use axum::{
 };
 use axum_server::Handle;
 use serde_json::json;
+use socket2::{Domain, Socket, Type};
 use sqlx::SqlitePool;
 use tower_http::{
-    catch_panic::CatchPanicLayer, limit::RequestBodyLimitLayer, timeout::TimeoutLayer,
+    catch_panic::CatchPanicLayer, cors::CorsLayer, limit::RequestBodyLimitLayer,
+    timeout::TimeoutLayer,
 };
 
-use crate::settings::Http;
+use crate::{
+    api::{self, ApiError, App},
+    settings::Http,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_LIMIT: usize = 1024 * 1024;
 const DATABASE_ANSWER: Duration = Duration::from_secs(3);
 const JSON: HeaderValue = HeaderValue::from_static("application/json");
+/// For answers that are data. A route that sends a page sets its own.
+const SECURITY_HEADERS: [(HeaderName, HeaderValue); 4] = [
+    (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+    // Not `no-referrer`: that hides the page's own address from the check on forged requests.
+    (REFERRER_POLICY, HeaderValue::from_static("same-origin")),
+    (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+    (
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; sandbox"),
+    ),
+];
 
 pub fn listen(settings: &Http) -> Result<TcpListener> {
     let address = SocketAddr::new(settings.address, settings.port);
-    TcpListener::bind(address)
-        .with_context(|| format!("can't listen on {address} (http.address and http.port)"))
+    let listener = if settings.address == Ipv6Addr::UNSPECIFIED {
+        listen_on_all(settings.port)
+    } else {
+        TcpListener::bind(address)
+    };
+    listener.with_context(|| format!("can't listen on {address} (http.address and http.port)"))
+}
+
+/// Every address, IPv6 and IPv4 through one socket.
+fn listen_on_all(port: u16) -> io::Result<TcpListener> {
+    // Only a machine without IPv6 refuses the socket itself.
+    let Ok(socket) = Socket::new(Domain::IPV6, Type::STREAM, None) else {
+        return TcpListener::bind((Ipv4Addr::UNSPECIFIED, port));
+    };
+    // A system setting decides otherwise, and the standard library leaves it at that.
+    socket.set_only_v6(false)?;
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    socket.listen(1024)?;
+    Ok(socket.into())
 }
 
 /// Answers requests until `stop` ends, then gives the open ones up to `grace` to finish.
@@ -57,17 +93,32 @@ pub async fn serve(
         stop.await;
         handle.graceful_shutdown(Some(grace));
     });
-    server.serve(app.into_make_service()).await
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
+    server.serve(app).await
 }
 
-pub fn router(db: SqlitePool) -> Router {
-    with_limits(Router::new().route("/health", get(health)).with_state(db))
+/// `websites` are the ones that may read answers from `/v1`.
+pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
+    // Outside the limits, so a listed website can read their errors too. Never with credentials: a
+    // website needs a token of its own. Nothing to expose: browsers show Content-Type anyway.
+    let cors = CorsLayer::new()
+        .allow_origin(websites)
+        .allow_methods([Method::GET])
+        // The last one is how a live updates client says where it was cut off.
+        .allow_headers([
+            AUTHORIZATION,
+            CONTENT_TYPE,
+            HeaderName::from_static("last-event-id"),
+        ]);
+    let v1 = with_limits(api::router(app)).layer(cors);
+    with_limits(Router::new().route("/health", get(health)).with_state(db)).nest("/v1", v1)
 }
 
 /// Puts what every request goes through around `routes`. The last layer is the outermost.
 pub fn with_limits(routes: Router) -> Router {
     routes
         .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
+        // Until the answer starts: live updates and videos go on as long as they need.
         .layer(TimeoutLayer::with_status_code(
             StatusCode::SERVICE_UNAVAILABLE,
             REQUEST_TIMEOUT,
@@ -77,6 +128,7 @@ pub fn with_limits(routes: Router) -> Router {
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }))
         .layer(middleware::map_response(errors_as_json))
+        .layer(middleware::map_response(security_headers))
         .layer(middleware::from_fn(log_request))
 }
 
@@ -88,13 +140,18 @@ async fn errors_as_json(response: Response) -> Response {
     if is_json || !(status.is_client_error() || status.is_server_error()) {
         return response;
     }
-    let name = status.canonical_reason().unwrap_or("error");
-    let body = json!({"error": name.to_lowercase().replace(' ', "_")});
     // Keeps the other headers, such as `Allow`.
     let (mut parts, _) = response.into_parts();
     parts.headers.remove(CONTENT_LENGTH);
-    parts.headers.insert(CONTENT_TYPE, JSON);
-    Response::from_parts(parts, Body::from(body.to_string()))
+    parts.headers.remove(CONTENT_TYPE);
+    (parts, ApiError::new(status, None)).into_response()
+}
+
+async fn security_headers(mut response: Response) -> Response {
+    for (name, value) in SECURITY_HEADERS {
+        response.headers_mut().entry(name).or_insert(value);
+    }
+    response
 }
 
 /// Writes the route's pattern, never the address, query or headers: those can hold secrets.
@@ -132,9 +189,9 @@ async fn health(State(db): State<SqlitePool>) -> Response {
 
 /// Asks the running server for `GET /health`, so a container image needs no `curl`.
 pub fn check_health(settings: &Http) -> Result<()> {
+    // A server that listens everywhere always has IPv4, but not always IPv6.
     let ip = match settings.address {
-        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
         ip => ip,
     };
     let address = SocketAddr::new(ip, settings.port);
@@ -158,12 +215,29 @@ pub fn check_health(settings: &Http) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use axum::body::to_bytes;
+pub mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        extract::ConnectInfo,
+    };
     use tokio::sync::oneshot;
     use tower::ServiceExt;
 
     use super::*;
+
+    /// Everything but a working database, with one website that may call.
+    pub fn app(shared: &App) -> Router {
+        let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
+        let website = HeaderValue::from_static("https://app.example.com");
+        router(db, shared.clone(), vec![website])
+    }
+
+    /// A request as it comes from a neighbor at home.
+    pub fn from_home(path: &str) -> Request {
+        let peer = SocketAddr::from(([192, 168, 77, 5], 40000));
+        let request = Request::get(path).extension(ConnectInfo(peer));
+        request.body(Body::empty()).unwrap()
+    }
 
     async fn ask(app: Router, request: Request) -> (u16, String) {
         let response = app.oneshot(request).await.unwrap();
@@ -180,7 +254,7 @@ mod tests {
     async fn health_follows_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(dir.path()).await.unwrap();
-        let app = router(db.clone());
+        let app = router(db.clone(), App::new(&Http::default()), Vec::new());
         let answer = ask(app.clone(), get_request("/health")).await;
         assert_eq!(answer, (200, r#"{"status":"ok"}"#.into()));
         db.close().await;
@@ -214,6 +288,90 @@ mod tests {
         let expected = r#"{"error":"service_unavailable"}"#;
         let slow = ask(app, get_request("/slow")).await;
         assert_eq!(slow, (503, expected.into()));
+    }
+
+    #[tokio::test]
+    async fn only_a_listed_website_can_read_answers_and_only_from_v1() {
+        let app = app(&App::new(&Http::default()));
+        let allowed = async |method: Method, path: &str, origin: &'static str| {
+            let mut request = from_home(path);
+            *request.method_mut() = method;
+            let headers = request.headers_mut();
+            headers.insert("origin", HeaderValue::from_static(origin));
+            headers.insert("content-length", HeaderValue::from(0));
+            let response = app.clone().oneshot(request).await.unwrap();
+            let headers = response.headers();
+            assert!(!headers.contains_key("access-control-allow-credentials"));
+            headers.get("access-control-allow-origin").cloned()
+        };
+        let listed = "https://app.example.com";
+        for path in ["/v1/server", "/v1/live", "/v1/no-such-route", "/v1"] {
+            for method in [Method::GET, Method::OPTIONS, Method::DELETE] {
+                let answer = allowed(method.clone(), path, listed).await;
+                assert_eq!(answer.as_ref().unwrap(), listed, "{method} {path}");
+                for origin in [
+                    "https://other.example.com",
+                    "http://app.example.com",
+                    "https://app.example.com:8443",
+                    "null",
+                ] {
+                    assert_eq!(allowed(method.clone(), path, origin).await, None);
+                }
+            }
+        }
+        assert_eq!(allowed(Method::GET, "/health", listed).await, None);
+
+        let mut big = from_home("/v1/server");
+        big.headers_mut()
+            .insert("origin", HeaderValue::from_static(listed));
+        big.headers_mut()
+            .insert("content-length", HeaderValue::from(BODY_LIMIT + 1));
+        let response = app.clone().oneshot(big).await.unwrap();
+        assert_eq!(response.status(), 413);
+        assert!(
+            response
+                .headers()
+                .contains_key("access-control-allow-origin")
+        );
+    }
+
+    #[tokio::test]
+    async fn every_answer_has_the_security_headers() {
+        let app = app(&App::new(&Http::default()));
+        for path in [
+            "/v1/server",
+            "/v1/live",
+            "/v1/openapi.json",
+            "/v1/nowhere",
+            "/nowhere",
+        ] {
+            let response = app.clone().oneshot(from_home(path)).await.unwrap();
+            for (name, value) in [
+                ("x-content-type-options", "nosniff"),
+                ("referrer-policy", "same-origin"),
+                ("cache-control", "no-store"),
+                (
+                    "content-security-policy",
+                    "default-src 'none'; frame-ancestors 'none'; sandbox",
+                ),
+            ] {
+                assert_eq!(response.headers()[name], value, "{name} {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn listens_on_ipv4_and_ipv6_by_default() {
+        let listener = listen(&Http {
+            port: 0,
+            ..Http::default()
+        })
+        .unwrap();
+        let address = listener.local_addr().unwrap();
+        TcpStream::connect((Ipv4Addr::LOCALHOST, address.port())).unwrap();
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            TcpStream::connect((Ipv6Addr::LOCALHOST, address.port())).unwrap();
+        }
     }
 
     #[tokio::test]

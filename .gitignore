@@ -7,3 +7,6 @@ node_modules/
 .vscode/
 *.swp
 *~
+
+# What Schemathesis keeps between runs
+/.schemathesis/
