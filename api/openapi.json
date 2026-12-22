@@ -7515,7 +7515,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The `id` of the plan."
+            "description": "The `id` of the plan.",
+            "maxLength": 64
           },
           "nothing_revoked": {
             "type": [
@@ -7535,7 +7536,8 @@
         "properties": {
           "backup": {
             "type": "string",
-            "description": "The `name` of a backup in the list."
+            "description": "The `name` of a backup in the list.",
+            "maxLength": 255
           }
         },
         "additionalProperties": false
@@ -7754,7 +7756,8 @@
         "properties": {
           "backup": {
             "type": "string",
-            "description": "The `name` of a backup in the list."
+            "description": "The `name` of a backup in the list.",
+            "maxLength": 255
           },
           "code": {
             "type": "string",
@@ -7778,7 +7781,8 @@
           },
           "id": {
             "type": "string",
-            "description": "The `id` of the plan."
+            "description": "The `id` of the plan.",
+            "maxLength": 64
           },
           "nothing_revoked": {
             "type": [

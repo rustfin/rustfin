@@ -488,6 +488,7 @@ struct SetupRestore {
     #[schema(value_type = String, max_length = 64)]
     code: Secret,
     /// The `name` of a backup in the list.
+    #[schema(max_length = 255)]
     backup: String,
 }
 
@@ -529,6 +530,7 @@ struct SetupRestoreStart {
     #[schema(value_type = String, max_length = 64)]
     code: Secret,
     /// The `id` of the plan.
+    #[schema(max_length = 64)]
     id: String,
     /// When the plan `asks`: whether nobody was removed and nothing was taken away since its `record_at`.
     nothing_revoked: Option<bool>,

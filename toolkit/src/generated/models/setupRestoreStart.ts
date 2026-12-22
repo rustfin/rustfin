@@ -12,7 +12,10 @@ export interface SetupRestoreStart {
      * @maxLength 64
      */
   code: string;
-  /** The `id` of the plan. */
+  /**
+     * The `id` of the plan.
+     * @maxLength 64
+     */
   id: string;
   /**
      * When the plan `asks`: whether nobody was removed and nothing was taken away since its `record_at`.

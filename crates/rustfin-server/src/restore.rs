@@ -957,6 +957,7 @@ pub struct RestoreStarted {
 #[serde(deny_unknown_fields)]
 pub struct RestoreAnswer {
     /// The `id` of the plan.
+    #[schema(max_length = 64)]
     pub id: String,
     /// When the plan `asks`: whether nobody was removed and nothing was taken away since its `record_at`.
     pub nothing_revoked: Option<bool>,
@@ -1012,6 +1013,7 @@ pub async fn cancel_for(app: &App) -> Result<StatusCode, Failure> {
 #[serde(deny_unknown_fields)]
 struct RestoreChoice {
     /// The `name` of a backup in the list.
+    #[schema(max_length = 255)]
     backup: String,
 }
 
@@ -1696,6 +1698,31 @@ mod tests {
         server.start_again().await;
         assert_eq!(off(server).await, expected);
         server.recover("alex").await;
+    }
+
+    /// The record remembers what an unconfirmed restore switched off, so the same backup again brings
+    /// back neither another admin's password nor an old PIN.
+    #[tokio::test]
+    async fn a_second_restore_keeps_what_an_unconfirmed_one_took() {
+        let mut full = Full::new().await;
+        full.server.add(&full.admin, "robin", "admin").await;
+        let backup = full.server.back_up().await;
+        let mut server = new_machine(&full.server).await;
+        restore_new(&mut server, &backup, Value::Null).await;
+        server.recover("alex").await;
+        full.admin = server.admin().await;
+        full.server = server;
+        let (plan, _) = full.restore(&backup, Value::Null).await;
+        assert_eq!(plan["record_from"], "this_machine");
+        let expected = json!({"alex": ["needs_password"], "home": ["restore_review"],
+            "robin": ["needs_password", "restore_review"], "sam": ["restore_review"]});
+        assert_eq!(off(&full.server).await, expected);
+        let pins = "SELECT count(*) FROM accounts WHERE pin_hash IS NOT NULL OR NOT pin_lost AND name = 'sam'";
+        let pins: i64 = sqlx::query_scalar(pins)
+            .fetch_one(&full.server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(pins, 0);
     }
 
     #[tokio::test]

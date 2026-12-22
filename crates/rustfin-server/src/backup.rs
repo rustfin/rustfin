@@ -339,15 +339,6 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
         "its database is not built like one of ours"
     );
 
-    let applied = "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version";
-    type Applied = Vec<(i64, Vec<u8>, bool)>;
-    let expected: Applied = sqlx::query_as(applied).fetch_all(&ours).await?;
-    let found: Applied = sqlx::query_as(applied).fetch_all(copy).await?;
-    ensure!(
-        found == expected,
-        "its database has another history than ours"
-    );
-
     // Also finds values that the tables' own rules refuse.
     let problem: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
         .fetch_one(copy)
@@ -359,6 +350,7 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
         "its database is missing something"
     );
 
+    // Also refuses a database whose list of changes isn't ours.
     db::update_copy(copy).await?;
     let server: Vec<(String, i64)> = sqlx::query_as("SELECT id, access_change FROM server")
         .fetch_all(copy)
@@ -769,7 +761,7 @@ mod tests {
         let many = (0..5000)
             .map(|n| (n.to_string(), manifest.clone()))
             .collect();
-        let machine = br#"{"ffmpeg_path": "/bin/sh"}"#;
+        let machine = br#"{"http.home_networks": ["0.0.0.0/0"]}"#;
         for (what, files) in [
             ("climbs out", with(2, ("../rustfin.db", &database))),
             ("full path", with(2, ("/tmp/rustfin.db", &database))),
@@ -825,68 +817,33 @@ mod tests {
         );
     }
 
-    /// Puts a changed database in a backup that is right in all other ways.
-    async fn with_database(server: &TestServer, good: &str, changes: &[&str]) -> (u16, String) {
-        let (folder, _) = unpacked(server, good);
-        let path = folder.path().join(DATABASE);
-        let db = db::open_copy(&path).await.unwrap();
-        for change in changes {
-            sqlx::raw_sql(sqlx::AssertSqlSafe(change.to_string()))
-                .execute(&db)
-                .await
-                .unwrap();
-        }
-        db.close().await;
-        let data = FILES.map(|(name, _)| (name, fs::read(folder.path().join(name)).unwrap()));
-        let files: Vec<_> = data.iter().map(|(name, data)| (*name, &**data)).collect();
-        archive(&server.backups().join("changed.zip"), &files);
-        try_restore(server, "changed.zip").await
-    }
-
-    #[tokio::test]
-    async fn a_database_that_is_not_built_like_ours_is_refused() {
-        let server = TestServer::new().await;
-        // It adds tables of SQLite's own, which must not come along.
-        db::upkeep(server.app.db.clone()).await.unwrap();
-        let good = server.back_up().await;
-        assert_eq!(with_database(&server, &good, &[]).await.0, 200);
-        for changes in [
-            "CREATE TRIGGER t AFTER INSERT ON sessions BEGIN UPDATE accounts SET role = 'admin'; END",
-            "CREATE VIEW v AS SELECT * FROM accounts",
-            "CREATE TABLE more (x)",
-            "CREATE INDEX i ON accounts (name)",
-            "DROP TRIGGER off_signs_out",
-            "DROP TRIGGER access_dated; CREATE TRIGGER access_dated AFTER UPDATE OF access_change ON server BEGIN SELECT 1; END",
-            "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = replace(sql, '18', '99') WHERE name = 'accounts'",
-            "DELETE FROM _sqlx_migrations WHERE version = 1",
-            "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1",
-            "PRAGMA ignore_check_constraints = ON; UPDATE accounts SET rating_cap = 99",
-            "PRAGMA foreign_keys = OFF; INSERT INTO api_keys VALUES ('x', 'nobody', 'x', x'00', 0, NULL)",
-            "UPDATE server SET id = '../../evil'",
-            "UPDATE server SET access_change = access_change + 1",
-            "DELETE FROM server",
-        ] {
-            let (status, message) = with_database(&server, &good, &[changes]).await;
-            assert_eq!(status, 409, "{changes}");
-            assert!(message.contains("can't be restored"), "{message}");
-        }
-        let (status, message) = with_database(
-            &server,
-            &good,
-            &["DELETE FROM accounts; UPDATE server SET access_change = 3"],
-        )
-        .await;
-        assert_eq!(status, 409, "{message}");
-    }
-
-    async fn with_manifest(
+    /// Changes the database and the manifest of a backup, and tries to restore it.
+    async fn with(
         server: &TestServer,
         good: &str,
-        change: impl Fn(&mut Manifest),
+        change: &str,
+        lie: impl Fn(&mut Manifest),
     ) -> (u16, String) {
         let (folder, manifest) = unpacked(server, good);
         let mut manifest = manifest.unwrap();
-        change(&mut manifest);
+        let path = folder.path().join(DATABASE);
+        let db = db::open_copy(&path).await.unwrap();
+        // The triggers count some of these changes. That alone would get the backup refused.
+        let same_number = format!(
+            "{change}; UPDATE server SET access_change = {}",
+            manifest.change
+        );
+        let change = match change {
+            "" => String::new(),
+            _ if change.contains("access_change") => change.to_owned(),
+            _ => same_number,
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(change))
+            .execute(&db)
+            .await
+            .unwrap();
+        db.close().await;
+        lie(&mut manifest);
         let part = |name: &str| fs::read(folder.path().join(name)).unwrap();
         let (settings, database) = (part(SETTINGS), part(DATABASE));
         let text = serde_json::to_vec(&manifest).unwrap();
@@ -900,24 +857,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_database_that_is_not_built_like_ours_is_refused() {
+        let server = TestServer::new().await;
+        // It adds tables of SQLite's own, which must not come along.
+        db::upkeep(server.app.db.clone()).await.unwrap();
+        let good = server.back_up().await;
+        assert_eq!(with(&server, &good, "", |_| {}).await.0, 200);
+        let same = "UPDATE accounts SET name = name";
+        assert_eq!(with(&server, &good, same, |_| {}).await.0, 200);
+        for changes in [
+            "CREATE TRIGGER t AFTER INSERT ON sessions BEGIN UPDATE accounts SET role = 'admin'; END",
+            "CREATE VIEW v AS SELECT * FROM accounts",
+            "CREATE TABLE more (x)",
+            "CREATE INDEX i ON accounts (name)",
+            "DROP TRIGGER off_signs_out",
+            "DROP TRIGGER access_dated; CREATE TRIGGER access_dated AFTER UPDATE OF access_change ON server BEGIN SELECT 1; END",
+            "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = replace(sql, '18', '99') WHERE name = 'accounts'",
+            "DELETE FROM _sqlx_migrations WHERE version = 1",
+            "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1",
+            // Two indexes in one place: only a look at the pages themselves finds that.
+            "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage =
+                 (SELECT rootpage FROM sqlite_schema WHERE name = 'account_libraries_by_library')
+             WHERE name = 'api_keys_by_account'",
+            "PRAGMA ignore_check_constraints = ON; UPDATE accounts SET rating_cap = 99",
+            "PRAGMA foreign_keys = OFF; INSERT INTO api_keys VALUES ('x', 'nobody', 'x', x'00', 0, NULL)",
+            "UPDATE server SET access_change = access_change + 1",
+            "DELETE FROM server",
+        ] {
+            let (status, message) = with(&server, &good, changes, |_| {}).await;
+            assert_eq!(status, 409, "{changes}");
+            assert!(message.contains("can't be restored"), "{message}");
+        }
+        let (_, message) = with(&server, &good, "DELETE FROM accounts", |_| {}).await;
+        assert!(message.contains("no admin"), "{message}");
+        // The same lie in both places. It would become part of a file's name.
+        let evil = "UPDATE server SET id = '../../evil'";
+        let lie = |manifest: &mut Manifest| manifest.server = "../../evil".to_owned();
+        assert_eq!(with(&server, &good, evil, lie).await.0, 409);
+        let highest = format!("UPDATE server SET access_change = {}", i64::MAX);
+        let lie = |manifest: &mut Manifest| manifest.change = i64::MAX;
+        assert_eq!(with(&server, &good, &highest, lie).await.0, 409);
+    }
+
+    #[tokio::test]
     async fn a_manifest_that_lies_is_refused_and_a_newer_version_is_named() {
         let server = TestServer::new().await;
         let good = server.back_up().await;
-        assert_eq!(with_manifest(&server, &good, |_| {}).await.0, 200);
+        assert_eq!(with(&server, &good, "", |_| {}).await.0, 200);
         let newer = [
-            with_manifest(&server, &good, |m| m.migrations.push(9999)).await,
-            with_manifest(&server, &good, |m| m.format += 1).await,
+            with(&server, &good, "", |m| m.migrations.push(9999)).await,
+            with(&server, &good, "", |m| m.format += 1).await,
         ];
         for (status, message) in newer {
             assert_eq!(status, 409);
             assert!(message.contains("newer Rustfin"), "{message}");
         }
         let lies = [
-            with_manifest(&server, &good, |m| m.server = "../evil".to_owned()).await,
-            with_manifest(&server, &good, |m| m.server = db::random_id()).await,
-            with_manifest(&server, &good, |m| m.change = i64::MAX).await,
-            with_manifest(&server, &good, |m| m.change += 1).await,
-            with_manifest(&server, &good, |m| m.migrations.truncate(3)).await,
+            with(&server, &good, "", |m| m.server = "../evil".to_owned()).await,
+            with(&server, &good, "", |m| m.server = db::random_id()).await,
+            with(&server, &good, "", |m| m.change = i64::MAX).await,
+            with(&server, &good, "", |m| m.change += 1).await,
+            with(&server, &good, "", |m| m.migrations.truncate(3)).await,
         ];
         for (status, message) in lies {
             assert_eq!(status, 409, "{message}");
@@ -1050,6 +1050,13 @@ mod tests {
             );
         }
         assert!(server.config().join("outside.zip").exists());
+        let kept = ask("DELETE /v1/backups/replaced".into()).await;
+        assert!(
+            kept.body["message"]
+                .as_str()
+                .unwrap()
+                .contains("until the next restore")
+        );
         let name = first.body["name"].as_str().unwrap();
         assert_eq!(ask(format!("DELETE /v1/backups/{name}")).await.status, 204);
         let left = ask("GET /v1/backups".into()).await.body;

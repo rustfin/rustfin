@@ -10,7 +10,10 @@
  * Which prepared restore to start.
  */
 export interface RestoreAnswer {
-  /** The `id` of the plan. */
+  /**
+     * The `id` of the plan.
+     * @maxLength 64
+     */
   id: string;
   /**
      * When the plan `asks`: whether nobody was removed and nothing was taken away since its `record_at`.

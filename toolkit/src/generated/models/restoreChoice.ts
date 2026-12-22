@@ -7,6 +7,9 @@
  */
 
 export interface RestoreChoice {
-  /** The `name` of a backup in the list. */
+  /**
+     * The `name` of a backup in the list.
+     * @maxLength 255
+     */
   backup: string;
 }

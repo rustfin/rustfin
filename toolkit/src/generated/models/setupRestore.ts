@@ -7,7 +7,10 @@
  */
 
 export interface SetupRestore {
-  /** The `name` of a backup in the list. */
+  /**
+     * The `name` of a backup in the list.
+     * @maxLength 255
+     */
   backup: string;
   /**
      * The setup code from the server's console.
