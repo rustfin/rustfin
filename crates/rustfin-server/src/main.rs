@@ -60,7 +60,7 @@ fn main() -> ExitCode {
 
 #[tokio::main]
 async fn serve(settings: Settings) -> Result<()> {
-    logging::init(&settings.log)?;
+    logging::init(&settings.log);
     // Listened for from the start: in a container nothing else would act on a stop during startup.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;

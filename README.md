@@ -43,7 +43,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time |
 | `folders.backups` | `backups` in the config folder | Backups |
 | `log.format` | `text` | `text` or `json` |
-| `log.filter` | `warn,rustfin=info` | Log levels, in the form `RUST_LOG` uses. **Risk:** at `debug` or `trace`, other crates can log whole addresses and headers, private data included. Don't share such a log |
+| `log.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`, for Rustfin's own lines. Other libraries stay at `warn`, because below it some write private data |
 | `ffmpeg_path` | none | FFmpeg program (also `FFMPEG_PATH`). Not used yet |
 
 Folders are full paths. The defaults follow `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.

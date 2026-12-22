@@ -85,10 +85,15 @@ async fn log_request(request: Request, next: Next) -> Response {
     let start = Instant::now();
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().cloned();
+    let route = route.as_ref().map_or("unmatched", MatchedPath::as_str);
     let response = next.run(request).await;
+    // A container asks every few seconds: only a bad answer is worth a line.
+    if route == "/health" && response.status().is_success() {
+        return response;
+    }
     tracing::info!(
         %method,
-        route = route.as_ref().map_or("unmatched", MatchedPath::as_str),
+        route,
         status = response.status().as_u16(),
         ms = start.elapsed().as_millis() as u64,
         "request"

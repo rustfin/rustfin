@@ -21,8 +21,8 @@ const KEYS: [&str; 9] = [
     "folders.transcode",
     "http.address",
     "http.port",
-    "log.filter",
     "log.format",
+    "log.level",
 ];
 
 type Env = HashMap<String, String>;
@@ -68,8 +68,7 @@ pub struct Folders {
 #[serde(default, deny_unknown_fields)]
 pub struct Log {
     pub format: LogFormat,
-    /// Replaces the default log levels, in `RUST_LOG` form.
-    pub filter: Option<String>,
+    pub level: LogLevel,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -78,6 +77,18 @@ pub enum LogFormat {
     #[default]
     Text,
     Json,
+}
+
+/// Rustfin's own level. Other crates stay at `warn`: below it, some write addresses and headers.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
 }
 
 /// The process environment. Text that isn't UTF-8 is kept in altered form, so it fails visibly.

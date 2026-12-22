@@ -6,11 +6,10 @@ use std::{
     sync::LazyLock,
 };
 
-use anyhow::{Context, Result};
 use regex::Regex;
 use tracing_subscriber::EnvFilter;
 
-use crate::settings::{Log, LogFormat};
+use crate::settings::{Log, LogFormat, LogLevel};
 
 /// Holds a password, token or key. It prints as `[REDACTED]` and can't be written as text or JSON.
 /// Reading it takes `expose_secret`, which `clippy.toml` allows only where a line says why.
@@ -21,11 +20,18 @@ use crate::settings::{Log, LogFormat};
 pub type Secret = secrecy::SecretString;
 
 /// Sends the log to stderr, and panics to the log.
-pub fn init(settings: &Log) -> Result<()> {
+pub fn init(settings: &Log) {
+    let own_level = match settings.level {
+        LogLevel::Error => "error",
+        LogLevel::Warn => "warn",
+        LogLevel::Info => "info",
+        LogLevel::Debug => "debug",
+        LogLevel::Trace => "trace",
+    };
     // Other crates stay at warn: at lower levels some of them write whole addresses and headers.
-    let filter = settings.filter.as_deref().unwrap_or("warn,rustfin=info");
+    let filter = EnvFilter::new(format!("warn,rustfin={own_level}"));
     let log = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_new(filter).context("log.filter isn't valid")?)
+        .with_env_filter(filter)
         .with_writer(|| Redacted(io::stderr()));
     match settings.format {
         LogFormat::Text => log.with_ansi(io::stderr().is_terminal()).init(),
@@ -38,7 +44,6 @@ pub fn init(settings: &Log) -> Result<()> {
             "panic (its message is left out: it can hold private data)"
         );
     }));
-    Ok(())
 }
 
 /// Shortens every Rustfin token (`rf_k_abc…`) to its prefix, wherever it is in the text.
@@ -89,12 +94,15 @@ mod tests {
             Ok("json") => LogFormat::Json,
             _ => LogFormat::Text,
         };
-        let filter = std::env::var("TEST_FILTER").ok();
-        init(&Log { format, filter }).unwrap();
+        init(&Log {
+            format,
+            level: LogLevel::Trace,
+        });
 
         let secret = Secret::from(PASSWORD);
         tracing::info!(?secret, "a secret in a field");
         tracing::warn!(target: "some_library", "GET /s/{TOKEN}/film.mp4 failed");
+        tracing::debug!(target: "some_library", "headers: {PASSWORD}");
         let error = anyhow::anyhow!("bad key {TOKEN}").context("can't sign in");
         tracing::error!(error = format!("{error:#}"), "an error");
         tracing::error!(?error, "an error with its causes on lines of their own");
@@ -123,15 +131,12 @@ mod tests {
 
     #[test]
     fn no_secret_reaches_the_log() {
-        for (format, filter) in [("text", None), ("json", None), ("text", Some("trace"))] {
+        for format in ["text", "json"] {
             let mut program = Command::new(std::env::current_exe().unwrap());
             program
                 .args(["--ignored", "--exact", "--nocapture"])
                 .arg("logging::tests::use_every_path_to_the_log")
                 .env("TEST_FORMAT", format);
-            if let Some(filter) = filter {
-                program.env("TEST_FILTER", filter);
-            }
             let output = program.output().unwrap();
             let printed = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
             assert!(output.status.success(), "{printed}");
