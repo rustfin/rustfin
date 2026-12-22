@@ -1,0 +1,126 @@
+<!-- A form that sends once at a time, and says under its fields what went wrong and how long to wait. -->
+<script lang="ts">
+  import type { Snippet } from "svelte";
+  import { m } from "#messages";
+  import { setForm } from "./form.ts";
+  import { type Code, Problem } from "./problem.ts";
+  import Words from "./Words.svelte";
+
+  type Props = {
+    button: string;
+    /** On the button while it sends. */
+    busy: string;
+    /** Said when a field is empty. */
+    missing: string;
+    /** The name of the field each problem is about. */
+    faults?: Partial<Record<Code, string>>;
+    send: () => Promise<void>;
+    /** Shows a second button. */
+    oncancel?: () => void;
+    children: Snippet;
+  };
+  let { button, busy, missing, faults = {}, send, oncancel, children }: Props = $props();
+
+  const errorId = $props.id();
+  let form: HTMLFormElement;
+  let isBusy = $state(false);
+  let error = $state("");
+  let wrong = $state<string>();
+  /** Until when the server takes no more tries, and how many seconds that is. */
+  let until = $state(0);
+  let left = $state(0);
+  setForm({
+    get wrong() {
+      return wrong;
+    },
+    errorId,
+  });
+
+  function refuse(message: string, field?: string) {
+    error = message;
+    wrong = field;
+    if (field) (form.elements.namedItem(field) as HTMLInputElement).select();
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (isBusy) return;
+    const empty = form.querySelector<HTMLInputElement>("input:invalid");
+    if (empty) return refuse(missing, empty.name);
+    isBusy = true;
+    // Emptied, so the same message is read out again when it comes back.
+    error = "";
+    wrong = undefined;
+    until = 0;
+    try {
+      await send();
+    } catch (problem) {
+      if (!(problem instanceof Problem)) throw problem;
+      if (problem.wait) until = Date.now() + problem.wait * 1000;
+      refuse(problem.message, faults[problem.code]);
+    } finally {
+      isBusy = false;
+    }
+  }
+
+  $effect(() => {
+    if (!until) return;
+    const count = () => {
+      left = Math.ceil((until - Date.now()) / 1000);
+      if (left > 0) return;
+      until = 0;
+      error = "";
+    };
+    count();
+    const timer = setInterval(count, 500);
+    return () => clearInterval(timer);
+  });
+
+  const minutes = (seconds: number) =>
+    `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+</script>
+
+<form bind:this={form} onsubmit={submit} novalidate>
+  {@render children()}
+  <div class="said">
+    <!-- Always there: a screen reader only reads what appears in a place it knows, and the button stays put. -->
+    <p id={errorId} role="alert"><Words text={error} /></p>
+    <!-- Apart, or every second would be read out. -->
+    {#if until}<p class="left">{m.form_wait({ time: minutes(left) })}</p>{/if}
+  </div>
+  <div class="buttons">
+    <button type="submit">{isBusy ? busy : button}</button>
+    {#if oncancel}
+      <button class="quiet" type="button" onclick={oncancel}>{m.cancel()}</button>
+    {/if}
+  </div>
+</form>
+
+<style>
+  form {
+    display: grid;
+    gap: var(--rf-space-l);
+  }
+
+  .said {
+    min-height: 1lh;
+    margin-block: calc(-1 * var(--rf-space-m)) calc(-1 * var(--rf-space-s));
+  }
+
+  [role="alert"] {
+    color: var(--rf-error);
+  }
+
+  .left {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .buttons {
+    display: flex;
+    gap: var(--rf-space-l);
+  }
+
+  [type="submit"] {
+    flex: 1;
+  }
+</style>

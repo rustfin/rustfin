@@ -1,42 +1,11 @@
 // The app in a browser: it starts under its page policy, its parts can be replaced, and everyone can use it.
-import { AxeBuilder } from "@axe-core/playwright";
-import { expect, type Page, test as base } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { gzipSync } from "node:zlib";
-
-/** Fails when a page complains: a script the page policy refuses only shows up in the console. */
-const test = base.extend<{ quiet: void }>({
-  quiet: [
-    async ({ page }, use) => {
-      const said: string[] = [];
-      page.on("console", (line) => line.type() === "error" && said.push(line.text()));
-      page.on("pageerror", (error) => said.push(error.message));
-      await use();
-      expect(said).toEqual([]);
-    },
-    { auto: true },
-  ],
-});
-
-const PHONE = { width: 390, height: 844 };
-const COMPUTER = { width: 1280, height: 800 };
-const TV = { width: 1920, height: 1080 };
+import { COMPUTER, expectAccessible, PHONE, test, title, TV } from "./server.ts";
 
 const name = (page: Page) => page.getByLabel("Name");
 const password = (page: Page) => page.getByLabel("Password", { exact: true });
 const submit = (page: Page) => page.getByRole("button", { name: "Sign in" });
-const title = (page: Page) => page.getByRole("heading", { level: 1 });
-
-/** What a screen reader and the browser's own rules would trip over. */
-async function expectAccessible(page: Page) {
-  // Late fonts would move the text while it's being judged.
-  await page.evaluate(() => document.fonts.ready);
-  const { violations } = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
-    .analyze();
-  expect(
-    violations.map(({ id, nodes }) => ({ id, nodes: nodes.map((node) => node.html) })),
-  ).toEqual([]);
-}
 
 test("a refused sign-in says so, and the password is ready to be typed again", async ({ page }) => {
   await page.goto("/sign-in");

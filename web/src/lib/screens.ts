@@ -4,6 +4,8 @@ import type { Component } from "svelte";
 type Load = () => Promise<{ default: Component }>;
 
 const screens = {
+  account: () => import("./screens/Account.svelte"),
+  "set-up": () => import("./screens/SetUp.svelte"),
   "sign-in": () => import("./screens/SignIn.svelte"),
 } satisfies Record<string, Load>;
 

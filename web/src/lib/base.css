@@ -21,8 +21,24 @@ body {
 }
 
 h1,
-p {
+h2,
+p,
+ul {
   margin: 0;
+}
+
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+/* A name can be one long word. */
+h1,
+h2,
+p,
+strong,
+button {
+  overflow-wrap: anywhere;
 }
 
 h1 {
@@ -35,8 +51,40 @@ h1 {
   text-wrap: balance;
 }
 
+h2 {
+  font-size: var(--rf-size-heading);
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rf-space-m);
+  margin-top: var(--rf-space-xl);
+}
+
+strong {
+  font-weight: 600;
+}
+
 p {
   text-wrap: pretty;
+}
+
+.hint {
+  font-size: var(--rf-size-small);
+  color: var(--rf-quiet);
+}
+
+code,
+.code {
+  font-family: var(--rf-font-code);
+}
+
+code {
+  white-space: nowrap;
 }
 
 a {
@@ -60,11 +108,28 @@ input {
   border-radius: var(--rf-radius);
 }
 
+input[type="checkbox"] {
+  flex: none;
+  width: 1.5rem;
+  min-height: 1.5rem;
+  margin: 0;
+  accent-color: var(--rf-accent);
+}
+
+/* The words belong to the box: a press on them counts too. */
+.tick {
+  display: flex;
+  align-items: center;
+  gap: var(--rf-space-s);
+  min-height: var(--rf-target);
+}
+
 input[aria-invalid="true"] {
   border-color: var(--rf-error);
 }
 
-button {
+button,
+.button {
   min-height: var(--rf-target);
   padding: var(--rf-space-s) var(--rf-space-l);
   font: inherit;
@@ -77,8 +142,27 @@ button {
   touch-action: manipulation;
 }
 
-button:hover {
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+button:hover,
+.button:hover {
   background: var(--rf-accent-lit);
+}
+
+/* For what a page offers beside its main thing. */
+.second {
+  color: var(--rf-text);
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--rf-field-edge);
+}
+
+.second:hover {
+  background: var(--rf-raised);
 }
 
 /* For a second choice beside the main button, and for a link that stands alone. */
@@ -118,4 +202,6 @@ button:hover {
 :root[data-layout="tv"] :focus {
   outline: var(--rf-focus-width) solid var(--rf-accent);
   outline-offset: var(--rf-focus-gap);
+  /* What the arrow keys go to is never at the edge a TV cuts off. */
+  scroll-margin: var(--rf-edge-y);
 }

@@ -7,15 +7,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   reporter: "list",
-  // Playwright sets the variable from the server's own log, see below.
-  use: { baseURL: process.env.RUSTFIN_URL },
   projects: (["chromium", "firefox", "webkit"] as const).map((name) => ({
     name,
     use: { browserName: name },
   })),
-  webServer: {
-    command: "e2e/server.sh",
-    wait: { stderr: /is listening on (?<RUSTFIN_URL>http:\S+),/ },
-    gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
-  },
 });

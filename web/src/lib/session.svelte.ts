@@ -1,0 +1,187 @@
+// The one connection to the server: every call, who is signed in, and live updates.
+import { goto } from "$app/navigation";
+import { type Client, createClient, type Me, subscribe } from "@rustfin/toolkit";
+import { redirect } from "@sveltejs/kit";
+import { Problem, problemIn, refusalOf } from "./problem.ts";
+
+/** Where people land when they didn't ask for a page. */
+const START = "/account";
+
+const client = createClient({ baseUrl: "" });
+
+let me = $state.raw<Me>();
+let isLost = $state(false);
+let wasSignedOut = $state(false);
+let isAsking = $state(false);
+let reloads = $state(0);
+let stopUpdates = () => {};
+let typing: Promise<void> | undefined;
+let endTyping: ((problem?: Problem) => void) | undefined;
+
+export const session = {
+  get me() {
+    return me;
+  },
+  /** The server can't be reached right now. It is tried again by itself. */
+  get isLost() {
+    return isLost;
+  },
+  /** The server ended the last sign-in, not the person on this device. */
+  get wasSignedOut() {
+    return wasSignedOut;
+  },
+  /** The dialog for the password has to be open. */
+  get isAsking() {
+    return isAsking;
+  },
+};
+
+type Reply = { status: number; data: unknown; headers: Headers };
+type Call<R> = (client: Client) => Promise<R>;
+type Good<R> = Extract<R, { status: 200 | 201 | 204 }> extends { data: infer Data } ? Data : never;
+
+/**
+ * Sends one call and returns what came back, or throws a `Problem`. When the server wants the password
+ * again, it asks for that and then sends the call once more.
+ */
+export async function ask<R extends Reply>(call: Call<R>): Promise<Good<R>> {
+  const reply = await call(client).catch(() => {
+    throw new Problem("no_answer");
+  });
+  if (reply.status < 300) return reply.data as Good<R>;
+  const problem = problemIn(reply);
+  if (problem.code === "password_needed") {
+    await typePassword();
+    return ask(call);
+  }
+  if (problem.code === "unauthorized" && me) void signedOut();
+  throw problem;
+}
+
+/** One dialog, also when two calls want it at the same time. */
+function typePassword() {
+  typing ??= new Promise((resolve, reject) => {
+    isAsking = true;
+    endTyping = (problem) => {
+      isAsking = false;
+      typing = endTyping = undefined;
+      if (problem) reject(problem);
+      else resolve();
+    };
+  });
+  return typing;
+}
+
+/** For the dialog: the password was right, or the person closed it. */
+export function passwordTyped(isRight: boolean) {
+  endTyping?.(isRight ? undefined : new Problem("cancelled"));
+}
+
+/** Loads again what is on the screen. */
+export function reload() {
+  reloads += 1;
+}
+
+/** Something loaded from the server, and loaded again whenever updates were missed. Make it while a component starts. */
+export class Loaded<T> {
+  data = $state.raw<T>();
+  problem = $state.raw<Problem>();
+  readonly #call: () => Promise<T>;
+
+  constructor(call: () => Promise<T>) {
+    this.#call = call;
+    $effect(() => {
+      void reloads;
+      void this.load();
+    });
+  }
+
+  async load() {
+    const problem = await refusalOf(async () => (this.data = await this.#call()));
+    // What is on the screen stays there while the server is away.
+    if (problem?.code === "no_answer" && this.data) return;
+    if (problem) this.data = undefined;
+    this.problem = problem;
+  }
+}
+
+function begin(who: Me) {
+  me = who;
+  wasSignedOut = false;
+  stopUpdates();
+  stopUpdates = subscribe(client, {
+    onEvent: () => (isLost = false),
+    onReload() {
+      reload();
+      // Their role may have changed, or another tab signed in as someone else. A failure is dealt
+      // with elsewhere: the updates notice it too.
+      ask((client) => client.getMe()).then(
+        (who) => (me &&= who),
+        () => {},
+      );
+    },
+    onLost: () => (isLost = true),
+    onSignedOut: () => void signedOut(),
+  });
+}
+
+function end() {
+  stopUpdates();
+  me = undefined;
+  isLost = false;
+  passwordTyped(false);
+}
+
+/** The server doesn't know this sign-in any more. */
+async function signedOut() {
+  end();
+  wasSignedOut = true;
+  await goto(signInAddress(location.pathname + location.search + location.hash));
+}
+
+/** Takes in who just signed in, and goes to the page that was asked for before. */
+export async function enter(who: Promise<Me>, next: string | null = null) {
+  begin(await who);
+  // It refuses an address no page has, such as one from before an update.
+  await goto(insideAddress(next)).catch(() => goto(START));
+}
+
+export async function signOut() {
+  await ask((client) => client.signOut());
+  end();
+  await goto("/sign-in");
+}
+
+const signInAddress = (next: string) =>
+  next === START ? "/sign-in" : `/sign-in?next=${encodeURIComponent(next)}`;
+
+/** `next` comes from the address, which anyone can write in a link: it never leads to another website. */
+function insideAddress(next: string | null) {
+  try {
+    const url = new URL(next || START, location.origin);
+    // The whole address, because a path can start with "//" and would then be another website's.
+    if (url.origin === location.origin) return url.href;
+  } catch {
+    // Not an address at all.
+  }
+  return START;
+}
+
+async function isSignedIn() {
+  if (me) return true;
+  const problem = await refusalOf(async () => begin(await ask((client) => client.getMe())));
+  if (problem && problem.code !== "unauthorized") throw problem;
+  return !problem;
+}
+
+/** For the `load` of every page that needs someone. */
+export async function needSignIn(url: URL) {
+  if (!(await isSignedIn())) redirect(307, signInAddress(url.pathname + url.search));
+}
+
+/** For the `load` of the sign-in page: sends on whoever has no business there. */
+export async function needNobody(url: URL) {
+  const [setup, isKnown] = await Promise.all([ask((client) => client.getSetup()), isSignedIn()]);
+  if (setup.open) redirect(307, "/set-up");
+  if (isKnown) redirect(307, insideAddress(url.searchParams.get("next")));
+}

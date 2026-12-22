@@ -1,5 +1,6 @@
 // What the server answers with, before any browser does something with it.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./server.ts";
 
 test("every address outside /v1 is the app, and an unknown one in /v1 is an error", async ({
   request,

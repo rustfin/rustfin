@@ -5,6 +5,8 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  // For `bun run dev`: the pages ask the server for everything.
+  server: { proxy: { "/v1": "http://localhost:8420" } },
   plugins: [
     paraglideVitePlugin({
       project: "./project.inlang",

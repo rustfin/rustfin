@@ -1,16 +1,19 @@
-<!-- The frame of a page outside the library: the name at the top, one narrow column below it. -->
+<!-- The frame of a page outside the library: the name at the top, one column below it. -->
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { m } from "#messages";
+  import { session } from "./session.svelte.ts";
 
-  let { title, children }: { title: string; children: Snippet } = $props();
+  type Props = { title: string; isWide?: boolean; children: Snippet };
+  let { title, isWide = false, children }: Props = $props();
 </script>
 
 <svelte:head><title>{title} - {m.app_name()}</title></svelte:head>
 
 <div class="frame">
   <header>{m.app_name()}</header>
-  <main>
+  <p class="lost" role="status">{session.isLost ? m.server_lost() : ""}</p>
+  <main class={{ isWide }}>
     <h1>{title}</h1>
     {@render children()}
   </main>
@@ -40,13 +43,30 @@
     margin: var(--rf-space-xl) auto;
   }
 
+  .isWide {
+    max-width: var(--rf-page-width);
+  }
+
+  /* In sight wherever the page is scrolled to, and nothing moves when it comes and goes. */
+  .lost:not(:empty) {
+    position: fixed;
+    inset: auto var(--rf-edge-x) var(--rf-edge-y);
+    z-index: 1;
+    width: fit-content;
+    padding: var(--rf-space-s) var(--rf-space-m);
+    margin-inline: auto;
+    background: var(--rf-raised);
+    border: 1px solid var(--rf-field-edge);
+    border-radius: var(--rf-radius);
+  }
+
   h1 {
     margin-bottom: var(--rf-space-l);
   }
 
   /* With room to spare the column sits in the middle. On a phone it stays up, clear of the keyboard. */
   @media (min-width: 40rem) {
-    main {
+    main:not(.isWide) {
       margin-block: auto;
     }
   }

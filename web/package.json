@@ -18,7 +18,8 @@
   "dependencies": {
     "@fontsource/big-shoulders-display": "5.3.1",
     "@fontsource/spline-sans": "5.3.1",
-    "@noriginmedia/norigin-spatial-navigation-core": "4.2.1"
+    "@noriginmedia/norigin-spatial-navigation-core": "4.2.1",
+    "@rustfin/toolkit": "workspace:*"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
