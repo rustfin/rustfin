@@ -421,6 +421,13 @@ test("a double click acts once, however slow it or the server is", async ({ page
   const all = page.getByRole("listitem");
   await expect(all.getByRole("alert")).toHaveCount(0);
 
+  // The dialog opens under the pointer, with its button right there.
+  await button(page, "Remove robin").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Remove" }).hover();
+  await secondHalf();
+  await expect(dialog).toBeVisible();
+
   expect(sent).toEqual(["/me/devices/", "/accounts//switch-off", "/me/devices/"]);
 });
 

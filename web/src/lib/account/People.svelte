@@ -122,7 +122,7 @@
 >
   <p>{m.people_remove_text()}</p>
   <div class="buttons">
-    <button type="button" onclick={() => remove(leaving!)}>{m.people_remove()}</button>
+    <button type="button" onclick={once(() => remove(leaving!))}>{m.people_remove()}</button>
     <!-- svelte-ignore a11y_autofocus (the safe answer first: Enter opened this, and may still be held) -->
     <button class="quiet" type="button" autofocus onclick={() => (leaving = undefined)}>
       {m.cancel()}
