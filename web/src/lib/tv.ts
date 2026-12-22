@@ -20,8 +20,8 @@ setKeyMap({ enter: [] });
 
 /** Tells Norigin what is on the screen now, so no screen or plugin panel has to do it. */
 function look() {
-  // Behind an open dialog nothing can be reached.
-  const front = document.querySelector("dialog:modal") ?? document;
+  // Behind an open dialog nothing can be reached. The one for the password comes last, and opens on top.
+  const front = [...document.querySelectorAll("dialog:modal")].at(-1) ?? document;
   const stops = [...front.querySelectorAll<HTMLElement>(STOPS)];
   const shown = stops.filter((node) => node.getClientRects().length > 0);
   for (const [node, focusKey] of keys) {

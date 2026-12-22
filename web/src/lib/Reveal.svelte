@@ -2,7 +2,7 @@
 <script lang="ts">
   import { type Snippet, tick } from "svelte";
 
-  type Props = { label: string; children: Snippet<[close: (said?: string) => void]> };
+  type Props = { label: string; children: Snippet<[close: (said?: string) => Promise<void>]> };
   let { label, children }: Props = $props();
 
   let isOpen = $state(false);

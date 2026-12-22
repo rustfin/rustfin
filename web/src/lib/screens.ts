@@ -5,6 +5,8 @@ type Load = () => Promise<{ default: Component }>;
 
 const screens = {
   account: () => import("./screens/Account.svelte"),
+  join: () => import("./screens/Join.svelte"),
+  "set-password": () => import("./screens/SetPassword.svelte"),
   "set-up": () => import("./screens/SetUp.svelte"),
   "sign-in": () => import("./screens/SignIn.svelte"),
 } satisfies Record<string, Load>;

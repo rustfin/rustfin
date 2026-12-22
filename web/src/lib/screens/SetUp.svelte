@@ -7,8 +7,7 @@
   import { Problem } from "../problem.ts";
   import { ask, enter, Loaded } from "../session.svelte.ts";
   import { regroup } from "../setup-code.ts";
-  import { time } from "../words.ts";
-  import Words from "../Words.svelte";
+  import TryAgain from "../TryAgain.svelte";
 
   const setup = new Loaded(() => ask((client) => client.getSetup()));
   let code = $state("");
@@ -17,14 +16,6 @@
 
   /** Why there is no form. */
   let refusal = $derived(setup.data?.message ?? setup.problem?.message);
-
-  let checkedAt = $state("");
-
-  /** When nothing has changed, the page would look as if the button did nothing. */
-  async function lookAgain() {
-    await setup.load();
-    checkedAt = time(Date.now());
-  }
 
   async function send() {
     try {
@@ -46,9 +37,7 @@
   </Frame>
 {:else if refusal}
   <Frame title={m.set_up_title()}>
-    <p role="alert"><Words text={refusal} /></p>
-    <button type="button" onclick={lookAgain}>{m.try_again()}</button>
-    <p class="hint" role="status">{checkedAt && m.set_up_checked({ time: checkedAt })}</p>
+    <TryAgain message={refusal} again={() => setup.load()} />
   </Frame>
 {:else if setup.data}
   <Frame title={m.set_up_title()}>
@@ -94,14 +83,9 @@
 {/if}
 
 <style>
-  a,
-  button {
+  a {
     width: 100%;
     margin-top: var(--rf-space-l);
-  }
-
-  .hint {
-    margin-top: var(--rf-space-s);
   }
 
   .warning {

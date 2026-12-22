@@ -1,8 +1,9 @@
-<!-- The signed-in page: who you are, your password, your devices, and the people on this server. -->
+<!-- The signed-in page: who you are, your password, your devices, invites, and the people on this server. -->
 <script lang="ts">
   import { m } from "#messages";
   import Devices from "../account/Devices.svelte";
   import Password from "../account/Password.svelte";
+  import Invites from "../account/Invites.svelte";
   import People from "../account/People.svelte";
   import Frame from "../Frame.svelte";
   import { refusalOf } from "../problem.ts";
@@ -37,6 +38,7 @@
   {#if me}
     <Password {me} />
     <Devices />
+    <Invites />
     <People {me} />
   {/if}
 </Frame>

@@ -46,15 +46,15 @@ type Good<R> = Extract<R, { status: 200 | 201 | 204 }> extends { data: infer Dat
 
 /**
  * Sends one call and returns what came back, or throws a `Problem`. When the server wants the password
- * again, it asks for that and then sends the call once more.
+ * again, it asks for that and then sends the call once more. Not when `isQuiet`: for what loads by itself.
  */
-export async function ask<R extends Reply>(call: Call<R>): Promise<Good<R>> {
+export async function ask<R extends Reply>(call: Call<R>, isQuiet = false): Promise<Good<R>> {
   const reply = await call(client).catch(() => {
     throw new Problem("no_answer");
   });
   if (reply.status < 300) return reply.data as Good<R>;
   const problem = problemIn(reply);
-  if (problem.code === "password_needed") {
+  if (problem.code === "password_needed" && !isQuiet) {
     await typePassword();
     return ask(call);
   }
@@ -102,8 +102,8 @@ export class Loaded<T> {
 
   async load() {
     const problem = await refusalOf(async () => (this.data = await this.#call()));
-    // What is on the screen stays there while the server is away.
-    if (problem?.code === "no_answer" && this.data) return;
+    // What is on the screen stays there while the server is away, or wants the password first.
+    if (["no_answer", "password_needed"].includes(problem?.code ?? "") && this.data) return;
     if (problem) this.data = undefined;
     this.problem = problem;
   }
@@ -171,6 +171,16 @@ function insideAddress(next: string | null) {
     // Not an address at all.
   }
   return START;
+}
+
+/** The name of whoever this browser is signed in as, for a page that doesn't go on as them. */
+export async function whoIsHere() {
+  try {
+    return (await ask((client) => client.getMe())).account.name;
+  } catch (problem) {
+    if (problem instanceof Problem && problem.code === "unauthorized") return undefined;
+    throw problem;
+  }
 }
 
 async function isSignedIn() {
