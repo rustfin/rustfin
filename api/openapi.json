@@ -2613,7 +2613,7 @@
       },
       "Place": {
         "type": "string",
-        "description": "Where a visit comes from. Whatever only home may do is refused for `not_sure` too.",
+        "description": "Where a visit comes from. Whatever only home may do is refused for `not_sure` too,\nexcept setup for a while after `rustfin setup-code`.",
         "enum": [
           "home",
           "outside",

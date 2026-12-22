@@ -41,7 +41,7 @@ cargo run -- recover-admin alex        # let an admin back in, or make the first
 1. Start the server. In Docker, attach a folder or volume to `/config` first, or everything is lost with the container. The console says so if you forgot.
 2. The console shows an address and a setup code. `rustfin setup-code` shows both again (with Docker: `docker exec <container> rustfin setup-code`).
 3. Setup only works from your home network, at the server's IP address, `localhost` or `http.public_address`. If the server can't tell whether you are at home, `rustfin setup-code` lets you in for 15 minutes.
-4. Send the code with the first admin's name and password. The page for that comes later. Until then: `curl --json '{"code": "...", "name": "alex", "password": "..."}' http://localhost:8420/v1/setup`.
+4. Send the code with the first admin's name and password. The page for that comes later. Until then, run `curl --json @- http://localhost:8420/v1/setup`, paste `{"code": "...", "name": "alex", "password": "..."}` and press Ctrl-D, so the password stays out of your shell's history.
 5. The code stops working once there is an admin, and setup never opens again.
 
 `rustfin recover-admin <name>` is the way back in when no admin can sign in any more. Run it on the server's machine, as the server's user and with the same settings, also while the server runs. It asks for a new password twice, or reads it from standard input when that is not a terminal. The account is then an admin with that password, switched on, without a rating cap, and signed out everywhere. If there is no account with that name, it makes one. It never makes a new server: in the wrong folder it says "no server found".

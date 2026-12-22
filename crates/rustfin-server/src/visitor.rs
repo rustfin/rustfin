@@ -49,7 +49,8 @@ pub struct Visitor {
     pub place: Place,
 }
 
-/// Where a visit comes from. Whatever only home may do is refused for `not_sure` too.
+/// Where a visit comes from. Whatever only home may do is refused for `not_sure` too,
+/// except setup for a while after `rustfin setup-code`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {

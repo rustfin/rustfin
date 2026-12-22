@@ -1,4 +1,4 @@
-//! For tests: a server with a real database, a first admin and a clock that can be moved.
+//! For tests: a server with a real database, a first admin (or none yet) and a clock that can be moved.
 
 use std::net::SocketAddr;
 
