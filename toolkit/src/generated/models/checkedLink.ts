@@ -7,6 +7,7 @@
  */
 import type { LinkKind } from './linkKind';
 import type { LinkState } from './linkState';
+import type { Role } from './role';
 
 /**
  * What whoever holds a link may know about it.
@@ -18,5 +19,6 @@ export interface CheckedLink {
      * @nullable
      */
   name?: string | null;
+  role?: Role | null;
   state: LinkState;
 }

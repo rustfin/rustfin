@@ -1,6 +1,6 @@
 // What the tests in this folder share: the real program on a folder of its own, and a page that may not complain.
 import { AxeBuilder } from "@axe-core/playwright";
-import { type Browser, expect, type Page, test as base } from "@playwright/test";
+import { type Browser, expect, type Locator, type Page, test as base } from "@playwright/test";
 import { type Client, createClient } from "@rustfin/toolkit";
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -211,6 +211,9 @@ export const COMPUTER = { width: 1280, height: 800 };
 export const TV = { width: 1920, height: 1080 };
 
 export const title = (page: Page) => page.getByRole("heading", { level: 1 });
+
+/** What a page, a dialog or a row says is wrong. Most fields have a place for it that is empty. */
+export const problem = (where: Page | Locator) => where.getByRole("alert").filter({ hasText: /\S/ });
 
 export const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 export const field = (page: Page, label: string) => page.getByLabel(label, { exact: true });

@@ -122,7 +122,8 @@
 >
   <p>{m.people_remove_text()}</p>
   <div class="buttons">
-    <button type="button" onclick={once(() => remove(leaving!))}>{m.people_remove()}</button>
+    <!-- Not the loud button: this is the one that can't be undone. -->
+    <button class="second" type="button" onclick={once(() => remove(leaving!))}>{m.people_remove()}</button>
     <!-- svelte-ignore a11y_autofocus (the safe answer first: Enter opened this, and may still be held) -->
     <button class="quiet" type="button" autofocus onclick={() => (leaving = undefined)}>
       {m.cancel()}

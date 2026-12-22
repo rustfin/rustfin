@@ -102,7 +102,7 @@
               aria-label={m.links_cancel_name({ name: nameOf(link) })}
               onclick={once(() => cancel(link))}
             >
-              {m.cancel()}
+              {m.links_cancel()}
             </button>
           {/if}
         </Row>
@@ -110,7 +110,7 @@
     </ul>
   {:else}
     <div>
-      <button class="second" type="button" onclick={show}>{m.links_show()}</button>
+      <button class="quiet" type="button" onclick={show}>{m.links_show()}</button>
       <p class="problem" role="alert">{problem || links.problem?.message}</p>
     </div>
   {/if}

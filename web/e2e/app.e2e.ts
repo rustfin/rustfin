@@ -1,7 +1,7 @@
 // The app in a browser: it starts under its page policy, its parts can be replaced, and everyone can use it.
 import { expect, type Page } from "@playwright/test";
 import { gzipSync } from "node:zlib";
-import { COMPUTER, expectAccessible, PHONE, test, title, TV } from "./server.ts";
+import { COMPUTER, expectAccessible, PHONE, problem, test, title, TV } from "./server.ts";
 
 const name = (page: Page) => page.getByLabel("Name");
 const password = (page: Page) => page.getByLabel("Password", { exact: true });
@@ -10,7 +10,7 @@ const submit = (page: Page) => page.getByRole("button", { name: "Sign in" });
 test("a refused sign-in says so, and the password is ready to be typed again", async ({ page }) => {
   await page.goto("/sign-in");
   await expect(page).toHaveTitle("Sign in - Rustfin");
-  const error = page.getByRole("alert");
+  const error = problem(page);
 
   await submit(page).click();
   await expect(error).toHaveText("Type your name and your password.");
@@ -200,7 +200,7 @@ for (const [size, address] of [
     await expect(title(page)).toBeVisible();
     await expectAccessible(page);
     await submit(page).click();
-    await expect(page.getByRole("alert")).not.toBeEmpty();
+    await expect(problem(page)).toHaveCount(1);
     await expectAccessible(page);
     await page.goto("/no/such/page");
     await expect(title(page)).toBeVisible();

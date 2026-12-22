@@ -15,6 +15,7 @@ import {
   ROBIN,
   type Server,
   signIn,
+  problem,
   testAlone,
   title,
   TV,
@@ -97,7 +98,7 @@ test("an admin copies an invite, and someone joins with exactly what it gives", 
   await signIn(page);
   await page.goto("/account");
   await button(page, "Make an invite").click();
-  const age = field(page, "For people up to age");
+  const age = field(page, "Age limit");
   await expect(age).toBeFocused();
   // Never taken for "no limit".
   for (const wrong of ["19", "twelve", "-1"]) {
@@ -159,7 +160,7 @@ test("an admin copies an invite, and someone joins with exactly what it gives", 
   await button(other, "New password for robin").click();
   for (const name of ["Make a reset link", "Require a new password"]) {
     await button(other, name).click();
-    await expect(dialog(other).getByRole("alert")).toHaveText(refused);
+    await expect(problem(dialog(other))).toHaveText(refused);
   }
   await other.context().close();
 });
@@ -167,7 +168,7 @@ test("an admin copies an invite, and someone joins with exactly what it gives", 
 test("a refused name or password leaves the link open", async ({ page, app }) => {
   await page.goto((await invite(app)).path);
   await button(page, "Join").click();
-  await expect(page.getByRole("alert")).toHaveText("Type a name and a password.");
+  await expect(problem(page)).toHaveText("Type a name and a password.");
   await fillJoin(page, { ...ROBIN, name: "Alex" });
   await button(page, "Join").click();
   await expect(page.getByText("already has this name")).toBeVisible();
@@ -207,7 +208,7 @@ test("a link that doesn't work says why, and what to do next", async ({ page, ap
     await page.goto("about:blank");
     await page.goto(path);
     await expect(title(page)).toHaveText(name);
-    await expect(page.getByRole("alert")).toContainText(next);
+    await expect(problem(page)).toContainText(next);
     await expect(page.locator("input")).toHaveCount(0);
   };
   const used = await invite(app);
@@ -255,7 +256,7 @@ test("a server that doesn't answer uses nothing up", async ({ page, app }) => {
   const { path } = await invite(app);
   await page.route("**/v1/check-link", (route) => route.abort());
   await page.goto(path);
-  await expect(page.getByRole("alert")).toContainText("The server doesn't answer.");
+  await expect(problem(page)).toContainText("The server doesn't answer.");
   await expectAccessible(page);
   await button(page, "Try again").click();
   await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
@@ -270,7 +271,7 @@ test("a server that doesn't answer uses nothing up", async ({ page, app }) => {
   });
   await fillJoin(page);
   await button(page, "Join").click();
-  await expect(page.getByRole("alert")).toContainText("The server doesn't answer.");
+  await expect(problem(page)).toContainText("The server doesn't answer.");
   await page.unroute("**/v1/join");
   await button(page, "Join").click();
   await expect(title(page)).toHaveText("Already used");
@@ -384,13 +385,13 @@ test("a reset for someone whose account works changes nothing until it is used",
   await expect(other.getByText("You are signed in as robin")).toBeVisible();
   await other.goto(address);
   await expect(other.getByText("This link sets a new password for robin.")).toBeVisible();
-  await expect(other.getByText("At least 8 characters, or 15 for an admin")).toBeVisible();
-  await expect(other.getByText("API keys keep working.")).toBeVisible();
-  await expect(other.getByText("This browser is signed in as")).toHaveCount(0);
+  await expect(other.getByText("At least 8 characters, and hard to guess.")).toBeVisible();
+  await expect(other.getByText("Apps that use an API key keep working.")).toBeVisible();
+  await expect(other.getByText("This browser stays signed in as")).toHaveCount(0);
   await field(other, "New password").fill(NEW_PASSWORD);
   await button(other, "Save").click();
   await expect(title(other)).toHaveText("New password saved");
-  await expect(other.getByRole("alert")).toHaveText("You can sign in as robin with it now.");
+  await expect(problem(other)).toHaveText("You can sign in as robin with it now.");
   await expectAccessible(other);
   // It was signed out here too, so this is no way around the new password.
   await other.getByRole("link", { name: "Sign in" }).click();
@@ -426,10 +427,10 @@ test("someone who must set a new password is kept out until then, and reads what
   await button(page, "Done").click();
 
   await page.goto(address);
-  await expect(page.getByText("This browser is signed in as alex. That stays so.")).toBeVisible();
+  await expect(page.getByText("This browser stays signed in as alex.")).toBeVisible();
   await field(page, "New password").fill(NEW_PASSWORD);
   await button(page, "Save").click();
-  await expect(page.getByRole("alert")).toContainText("this browser is still signed in as alex");
+  await expect(problem(page)).toContainText("this browser is still signed in as alex");
   await page.getByRole("link", { name: "Go to your account" }).click();
   await expect(person(page, "robin")).toContainText("Regular user, switched on");
 
@@ -439,7 +440,7 @@ test("someone who must set a new password is kept out until then, and reads what
   await page.goto((await resetLink(app, id)).path);
   await field(page, "New password").fill("seven brown bears in a boat");
   await button(page, "Save").click();
-  await expect(page.getByRole("alert")).toHaveText(
+  await expect(problem(page)).toHaveText(
     "But robin can't sign in yet. The account is still off: switched off by an admin. Ask an admin about it.",
   );
   await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
@@ -449,11 +450,13 @@ test("someone who must set a new password is kept out until then, and reads what
 test("an admin's new password follows the rule for admins", async ({ page, app }) => {
   const id = await addRobin(app, "admin");
   await page.goto((await resetLink(app, id)).path);
+  // Said before anything is typed.
+  await expect(field(page, "New password")).toHaveAccessibleDescription(/^At least 15 characters/);
   await button(page, "Save").click();
-  await expect(page.getByRole("alert")).toHaveText("Type a new password.");
+  await expect(problem(page)).toHaveText("Type a new password.");
   await field(page, "New password").fill(ROBIN.password.slice(0, 12));
   await button(page, "Save").click();
-  await expect(page.getByRole("alert")).toContainText("An admin's needs at least 15 characters.");
+  await expect(problem(page)).toContainText("An admin's needs at least 15 characters.");
   await expect(field(page, "New password")).toBeFocused();
   await field(page, "New password").fill(NEW_PASSWORD);
   await button(page, "Save").click();
@@ -469,7 +472,7 @@ test("requiring a new password of yourself is said beforehand, and signs you out
   await button(page, "New password for alex").click();
   await expect(dialog(page)).toContainText("signs you out everywhere, here too");
   await button(page, "Require a new password").click();
-  await expect(dialog(page).getByRole("alert")).toContainText("last admin");
+  await expect(problem(dialog(page))).toContainText("last admin");
   await addRobin(app, "admin");
   await button(page, "Require a new password").click();
   await expect(page.getByText("You were signed out.")).toBeVisible();
@@ -499,7 +502,7 @@ test("the list of links waits for a press, and never asks for the password by it
   const resets = row(page, "Reset link for robin");
   await expect(resets.first()).toContainText(/Made by alex\. Works until .*:.*\./);
   await expect(resets.last()).toContainText("Replaced by a newer link.");
-  await expect(page.getByRole("button", { name: /^Cancel: / })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /^Cancel link: / })).toHaveCount(1);
 
   // Missed updates load everything on the page again. The password isn't fresh any more.
   own.letTimePass();
@@ -535,7 +538,7 @@ test("cancelling a link, once, and never one that was used meanwhile", async ({ 
   await page.goto("/account");
   await button(page, "Show all links").click();
   // Of the double click that showed the list.
-  await expectNothingFromSecondHalf(page, button(page, "Cancel: Invite"));
+  await expectNothingFromSecondHalf(page, button(page, "Cancel link: Invite"));
   const sent: string[] = [];
   page.on("request", (request) => request.method() === "DELETE" && sent.push(request.url()));
   let answer = () => {};
@@ -545,19 +548,19 @@ test("cancelling a link, once, and never one that was used meanwhile", async ({ 
     await route.continue();
   });
   // Pressed again, and not as a double click, while the server takes its time.
-  await button(page, "Cancel: Invite, up to age 7").click();
-  await button(page, "Cancel: Invite, up to age 7").click();
-  await button(page, "Cancel: Invite, up to age 7").dblclick();
+  await button(page, "Cancel link: Invite, up to age 7").click();
+  await button(page, "Cancel link: Invite, up to age 7").click();
+  await button(page, "Cancel link: Invite, up to age 7").dblclick();
   answer();
   await expect(row(page, "up to age 7")).toContainText("Cancelled.");
-  await expect(row(page, "up to age 7").getByRole("alert")).toHaveCount(0);
+  await expect(problem(row(page, "up to age 7"))).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Invites and reset links" })).toBeFocused();
   expect(sent).toHaveLength(1);
   expect(sent[0]).toContain(first.id);
 
   await app.join({ secret: second.path.split("#")[1]!, ...ROBIN });
-  await button(page, "Cancel: Invite").click();
-  await expect(row(page, "Used by robin.").getByRole("alert")).toHaveText(
+  await button(page, "Cancel link: Invite").click();
+  await expect(problem(row(page, "Used by robin."))).toHaveText(
     "This link was already used.",
   );
 });
@@ -667,7 +670,7 @@ async function* everyState(page: Page, app: Client) {
   await page.goto("about:blank");
   await page.goto((await invite(app, { rating_cap: 12 })).path);
   await button(page, "Join").click();
-  await expect(page.getByRole("alert")).not.toBeEmpty();
+  await expect(problem(page)).toHaveCount(1);
   yield "join, refused";
   await page.goto("about:blank");
   await page.goto(ended.path);
@@ -676,7 +679,7 @@ async function* everyState(page: Page, app: Client) {
   await signIn(page);
   await page.goto((await resetLink(app, added.data.id)).path);
   await button(page, "Save").click();
-  await expect(page.getByRole("alert")).not.toBeEmpty();
+  await expect(problem(page)).toHaveCount(1);
   yield "set a password";
   await field(page, "New password").fill(NEW_PASSWORD);
   await button(page, "Save").click();

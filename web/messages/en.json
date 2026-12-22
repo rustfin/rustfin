@@ -6,7 +6,6 @@
   "hide_password": "Hide password",
   "password_rule_admin": "At least 15 characters, and hard to guess. A few words that have nothing to do with each other work well.",
   "password_rule_regular": "At least 8 characters, and hard to guess.",
-  "password_rule_either": "At least 8 characters, or 15 for an admin, and hard to guess.",
   "cancel": "Cancel",
   "try_again": "Try again",
   "checked_at": "Checked at {time}. Nothing has changed yet.",
@@ -18,7 +17,7 @@
   "sign_in_button": "Sign in",
   "sign_in_busy": "Signing in...",
   "sign_in_missing": "Type your name and your password.",
-  "sign_in_signed_out": "You were signed out. Sign in to go on.",
+  "sign_in_signed_out": "You were signed out. Sign in to continue.",
   "sign_in_not_encrypted": "This connection isn't encrypted, so others on this network could read your password.",
 
   "set_up_title": "Set up Rustfin",
@@ -45,8 +44,8 @@
 
   "reset_title": "Set a new password",
   "reset_for": "This link sets a new password for {name}.",
-  "reset_signed_in": "This browser is signed in as {name}. That stays so.",
-  "reset_devices": "This signs {name} out on every device. API keys keep working.",
+  "reset_signed_in": "This browser stays signed in as {name}.",
+  "reset_devices": "This signs {name} out on every device. Apps that use an API key keep working.",
   "reset_missing": "Type a new password.",
   "reset_done_title": "New password saved",
   "reset_done": "You can sign in as {name} with it now.",
@@ -75,7 +74,7 @@
   "password_change": "Change password",
   "password_current": "Current password",
   "password_new": "New password",
-  "password_devices": "This signs out your other devices. API keys keep working.",
+  "password_devices": "This signs out your other devices. Apps that use an API key keep working.",
   "password_keys": "Your API keys keep working: {names}.",
   "password_save": "Save",
   "password_busy": "Saving...",
@@ -90,7 +89,7 @@
 
   "invites_title": "Invites and reset links",
   "invite_add": "Make an invite",
-  "invite_age": "For people up to age",
+  "invite_age": "Age limit",
   "invite_age_hint": "They see nothing rated for older people. Leave it empty for no limit.",
   "invite_wrong_age": "Type an age from 0 to 18, or leave it empty.",
   "invite_libraries": "Libraries",
@@ -110,7 +109,8 @@
   "links_expired": "Too old since {time}.",
   "links_cancelled": "Cancelled.",
   "links_replaced": "Replaced by a newer link.",
-  "links_cancel_name": "Cancel: {name}",
+  "links_cancel": "Cancel link",
+  "links_cancel_name": "Cancel link: {name}",
 
   "shown_invite_title": "Your invite is ready",
   "shown_invite": "Send this link to the person you invite. It makes one account, and works until {time}.",
@@ -162,7 +162,7 @@
 
   "again_title": "Type your password again",
   "again_text": "To be sure it is you.",
-  "again_button": "Go on",
+  "again_button": "Continue",
   "again_busy": "Checking...",
   "again_missing": "Type your password.",
 
@@ -179,6 +179,6 @@
   "error_not_found_title": "Page not found",
   "error_not_found_text": "There is nothing at this address.",
   "error_title": "This page didn't load",
-  "error_text": "The server doesn't answer right now. This page comes by itself once it does.",
+  "error_text": "The server doesn't answer right now. This page loads by itself when the server is back.",
   "error_home": "Go to the start page"
 }

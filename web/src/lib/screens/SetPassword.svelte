@@ -55,7 +55,7 @@
         <Field
           name="password"
           label={m.password_new()}
-          hint={m.password_rule_either()}
+          hint={opened.link.role === "admin" ? m.password_rule_admin() : m.password_rule_regular()}
           type="password"
           autocomplete="new-password"
           bind:value={password}

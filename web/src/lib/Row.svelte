@@ -51,7 +51,7 @@
   .buttons {
     display: flex;
     flex-wrap: wrap;
-    gap: 0 var(--rf-space-l);
+    gap: 0 var(--rf-space-m);
   }
 
   .problem {

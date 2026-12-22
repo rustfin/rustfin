@@ -7363,6 +7363,17 @@
             ],
             "description": "Whose password a reset link sets. None for an invite, and once the link has ended."
           },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role",
+                "description": "That account's role, which decides how strong the password has to be. None where `name` is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "$ref": "#/components/schemas/LinkState"
           }

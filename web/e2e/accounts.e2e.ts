@@ -13,6 +13,7 @@ import {
   ROBIN,
   type Server,
   signIn,
+  problem,
   testAlone as test,
   title,
   TV,
@@ -57,7 +58,11 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await field(page, "Your name").fill(ALEX.name);
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
-  await expect(page.getByRole("alert")).toContainText("That is not the setup code.");
+  await expect(problem(page)).toContainText("That is not the setup code.");
+  // Under the field it is about, not at the end of the form.
+  await expect(field(page, "Setup code").locator("xpath=following-sibling::*[1]")).toContainText(
+    "That is not the setup code.",
+  );
   await expect(code).toBeFocused();
 
   // As someone types or pastes it who didn't look at the dashes.
@@ -65,7 +70,7 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await expect(code).toHaveValue(own.code);
   await field(page, "Password").fill("short");
   await button(page, "Set up").click();
-  await expect(page.getByRole("alert")).toContainText("too short");
+  await expect(problem(page)).toContainText("too short");
   await expect(field(page, "Password")).toBeFocused();
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
@@ -163,7 +168,7 @@ test("a person is added, switched off and removed, with the password typed again
   await button(page, "Add").click();
   await again.fill("not the password");
   await page.keyboard.press("Enter");
-  await expect(dialog.getByRole("alert")).toHaveText("That is not your password. Try again.");
+  await expect(problem(dialog)).toHaveText("That is not your password. Try again.");
   await expect(again).toBeFocused();
   await again.fill(ALEX.password);
   await page.keyboard.press("Enter");
@@ -185,7 +190,7 @@ test("a person is added, switched off and removed, with the password typed again
   await button(page, "Remove alex").click();
   await expect(dialog).toHaveAccessibleName("Remove alex?");
   await button(page, "Remove").click();
-  await expect(person(page, "alex").getByRole("alert")).toHaveText(
+  await expect(problem(person(page, "alex"))).toHaveText(
     "This is the last admin who can sign in. Make someone else an admin first.",
   );
 
@@ -214,7 +219,7 @@ test("a regular user has the same buttons, and reads the server's refusal", asyn
   await expect(said).toHaveCount(1);
   await expect(person(page, "alex")).toHaveCount(0);
   await button(page, "Switch off robin").click();
-  await expect(person(page, "robin").getByRole("alert")).toHaveText("Only an admin can do this.");
+  await expect(problem(person(page, "robin"))).toHaveText("Only an admin can do this.");
   await button(page, "Add a person").click();
   await field(page, "Name").fill("sam");
   await field(page, "Their password").fill(ROBIN.password);
@@ -279,7 +284,7 @@ test("someone switched off is out at once, reads why, and comes back to the same
   await expect(page.getByText("You were signed out.")).toBeVisible(RECOVERS);
   await expect(page).toHaveURL(/\/sign-in\?next=/);
   await typeSignIn(page, ROBIN);
-  await expect(page.getByRole("alert")).toHaveText(
+  await expect(problem(page)).toHaveText(
     "This account is switched off. Ask an admin to switch it on.",
   );
   expect((await app.switchAccountOn(id)).status).toBe(200);
@@ -419,7 +424,7 @@ test("a double click acts once, however slow it or the server is", async ({ page
   answer();
   await expect(signedOut).toHaveCount(2);
   const all = page.getByRole("listitem");
-  await expect(all.getByRole("alert")).toHaveCount(0);
+  await expect(problem(all)).toHaveCount(0);
 
   // The dialog opens under the pointer, with its button right there.
   await button(page, "Remove robin").click();
@@ -442,7 +447,7 @@ test("signing out a device that is signed out already is no error", async ({ pag
   await devices.first().click();
   await devices.first().click();
   await expect(page.getByText("Signed out", { exact: true })).toHaveCount(2);
-  await expect(page.getByRole("listitem").getByRole("alert")).toHaveCount(0);
+  await expect(problem(page.getByRole("listitem"))).toHaveCount(0);
 });
 
 test("a new password names the API keys, and signs out the other devices", async ({
@@ -507,14 +512,14 @@ test("the wait after wrong tries counts down", async ({ page, own }) => {
   );
   await page.clock.pauseAt(Date.now() + 60_000);
   await typeSignIn(page);
-  const error = page.getByRole("alert");
+  const error = problem(page);
   await expect(error).toHaveText("Too many wrong tries.");
   await expect(page.getByText("You can try again in 1:15.")).toBeVisible();
   await page.clock.runFor(10_000);
   await expect(page.getByText("You can try again in 1:05.")).toBeVisible();
   await page.clock.runFor(66_000);
   await expect(page.getByText("You can try again")).toHaveCount(0);
-  await expect(error).toBeEmpty();
+  await expect(error).toHaveCount(0);
 });
 
 test("a refusal without words, a busy server and a proxy's own page never show a number", async ({
@@ -534,8 +539,8 @@ test("a refusal without words, a busy server and a proxy's own page never show a
   ] as const) {
     await page.route("**/v1/sign-in", (route) => route.fulfill(answer));
     await typeSignIn(page);
-    await expect(page.getByRole("alert")).toContainText(words);
-    await expect(page.getByRole("alert")).not.toContainText(/\d/);
+    await expect(problem(page)).toContainText(words);
+    await expect(problem(page)).not.toContainText(/\d/);
     await page.unroute("**/v1/sign-in");
   }
 });
@@ -628,7 +633,7 @@ for (const [size, layout] of [
     await page.setViewportSize(size);
     await page.goto(`/set-up?layout=${layout}`);
     await button(page, "Set up").click();
-    await expect(page.getByRole("alert")).toHaveText("Fill in the code, your name and a password.");
+    await expect(problem(page)).toHaveText("Fill in the code, your name and a password.");
     await expectAccessible(page);
     await page.setViewportSize({ width: 320, height: 568 });
     if (layout === "normal")
