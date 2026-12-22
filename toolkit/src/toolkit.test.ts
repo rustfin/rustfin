@@ -87,6 +87,7 @@ test("signs in, and live updates come back after the server was away but not aft
   const events: LiveEvent[] = [];
   const hellos = counter();
   const reloads = counter();
+  const losses = counter();
   const signedOut = counter();
   cleanUps.push(
     subscribe(client, {
@@ -95,12 +96,14 @@ test("signs in, and live updates come back after the server was away but not aft
         hellos.count();
       },
       onReload: reloads.count,
+      onLost: losses.count,
       onSignedOut: signedOut.count,
     }),
   );
   await hellos.reaches(1);
   expect(events).toEqual([{ type: "hello", version: reply.data.version }]);
   expect(reloads.times).toHaveLength(0);
+  expect(losses.times).toHaveLength(0);
 
   await stopServer();
   // What a proxy may say while the server behind it is away: a page of its own, with status 200.
@@ -115,6 +118,7 @@ test("signs in, and live updates come back after the server was away but not aft
   });
   cleanUps.push(() => proxy.stop(true));
   await tries.reaches(2);
+  await losses.reaches(1);
   expect(tries.times[1]! - tries.times[0]!).toBeGreaterThan(1_900);
   await proxy.stop(true);
 

@@ -31,7 +31,7 @@ setTimeout(stop, 60_000);
 - Every route of `/v1` is one call on the client. Your editor lists them, with every answer each can give.
 - A refusal is an answer, not an exception: check `status`. A call throws when there was no usable answer, such as no connection.
 - Decide by `data.error`. `data.message` is for people, in English.
-- Live updates connect again by themselves, with growing waits, until you call the function `subscribe` returned. `onReload` means some may have been missed: load again what is on the screen.
+- Live updates connect again by themselves, with growing waits, until you call the function `subscribe` returned. `onReload` means some may have been missed: load again what is on the screen. `onLost`, if you give it, means the server can't be reached right now.
 - `onSignedOut` means the server no longer knows this sign-in: someone signed the device out, the password changed or the account was switched off. The updates have stopped then. Sign in, and call `subscribe` again.
 - Save the token as you would a password. `createToken` returns it only once, and `signIn` is for Rustfin's own web app, which gets a cookie instead.
 - A `password_needed` error means: let the admin type their password, send it with `confirmPassword`, and try again.

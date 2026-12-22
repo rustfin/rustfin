@@ -9,6 +9,8 @@ export type LiveHandlers = {
   onEvent: (event: Exclude<LiveEvent, { type: "reload" }>) => void;
   /** Updates may have been missed: load again what is on the screen. */
   onReload: () => void;
+  /** The server can't be reached. Comes again after each failed try, until `onReload` says it is back. */
+  onLost?: () => void;
   /** The server says nobody is signed in any more. It is not asked again: sign in, then subscribe again. */
   onSignedOut: () => void;
 };
@@ -19,7 +21,7 @@ export type LiveHandlers = {
  * In a browser the connection closes while the page is hidden, because without HTTP/2 a browser
  * allows only six per server, over all its tabs.
  */
-export function subscribe(client: Client, { onEvent, onReload, onSignedOut }: LiveHandlers) {
+export function subscribe(client: Client, { onEvent, onReload, onLost, onSignedOut }: LiveHandlers) {
   const page = globalThis.document as Document | undefined;
   let connection: AbortController | undefined;
   let missed = false;
@@ -29,11 +31,14 @@ export function subscribe(client: Client, { onEvent, onReload, onSignedOut }: Li
     const tell = (handler: () => void) => queueMicrotask(() => signal.aborted || handler());
     let wait = FIRST_WAIT;
     while (!signal.aborted) {
+      // An open connection may end for good reasons, so only a failed try means the server is away.
+      let answered = false;
       try {
         // The generated reader can reconnect too, but gives up for good on a proxy's own page.
         const reply = await client.openLive({ signal, reconnect: false });
         if (reply.status === 200) {
           for await (const event of reply.stream) {
+            answered = true;
             wait = FIRST_WAIT;
             if (missed || event.type === "reload") tell(onReload);
             missed = false;
@@ -50,6 +55,7 @@ export function subscribe(client: Client, { onEvent, onReload, onSignedOut }: Li
         // No connection, or a cut one: the same as an answer that ended.
       }
       missed = true;
+      if (!answered && onLost) tell(onLost);
       await pause(wait, signal);
       wait = Math.min(wait * 2, LONGEST_WAIT);
     }
