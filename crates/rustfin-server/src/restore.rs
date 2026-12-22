@@ -685,7 +685,7 @@ async fn gone(
     }
     if let Some(live) = live {
         // As bytes: a name that can't be shown must not stop the way back.
-        let named = sqlx::query_as("SELECT id, CAST(name AS BLOB) FROM accounts");
+        let named = sqlx::query_as("SELECT id, name FROM accounts");
         let named: Vec<(String, Vec<u8>)> = named.fetch_all(live).await?;
         let shown = |name: Vec<u8>| String::from_utf8_lossy(&name).into_owned();
         all.extend(named.into_iter().map(|(id, name)| (id, Some(shown(name)))));
