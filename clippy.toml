@@ -1,0 +1,6 @@
+# Reading a secret is banned, so every place that must do it says so and why:
+# #[expect(clippy::disallowed_methods, reason = "...")]
+disallowed-methods = [
+    { path = "secrecy::ExposeSecret::expose_secret", reason = "opens a secret: only to hash, compare or send it" },
+    { path = "secrecy::ExposeSecretMut::expose_secret_mut", reason = "opens a secret: only to hash, compare or send it" },
+]

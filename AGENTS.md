@@ -15,22 +15,40 @@ Instructions for AI coding agents working in this repo. What Rustfin is and wher
 ```bash
 cargo build
 cargo test
+cargo run               # start the server (settings: README.md, "Run it")
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo deny check        # licenses, bans, sources, advisories (cargo install --locked cargo-deny)
 cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these except `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs all of these except `cargo run` and `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
 
 ## Layout
 
-- `crates/` — the Rust workspace members. `crates/rustfin-server` builds the `rustfin` binary.
+- `crates/` — the Rust workspace members. `crates/rustfin-server` builds the `rustfin` binary:
+
+  | In `crates/rustfin-server/` | What it does |
+  |---|---|
+  | `src/main.rs` | Commands, and the order of start and stop |
+  | `src/settings.rs` | Settings file, `RUSTFIN_` variables, folders. A new setting also goes in `KEYS` |
+  | `src/db.rs` | Opens the database, runs migrations, daily upkeep |
+  | `src/http.rs` | Routes, limits, request log, shutdown, `rustfin health` |
+  | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table |
+  | `src/logging.rs` | The log, and what keeps secrets out of it |
+  | `migrations/` | Built into the program. Never edit one that was released: add a new one |
+  | `tests/` | Start the real program on a temporary folder |
+
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
 - `docs/decisions/` — one numbered record per decision, listed in its README.
 - `docs/flows/`: TLA+ models and charts of the account, restore, link, profile and video pass rules. The spec wins where a model differs.
 - `docs/trials/` — write-ups of stage 0 trials: what was tried, the result, the fallback.
 - `trials/` — throwaway prototypes. Outside the Cargo workspace (`exclude` in `Cargo.toml`), so CI never builds them. Never promote trial code into `crates/`; rewrite it.
+
+## Secrets and logs
+
+- Hold a password, token or key in `logging::Secret`. It prints as `[REDACTED]`, and `clippy.toml` bans `expose_secret` except where an `#[expect]` says why.
+- Never log an address, query or header: log the route's pattern. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. Add every new path to the log to the test in `logging.rs`.
 
 ## Process
 
