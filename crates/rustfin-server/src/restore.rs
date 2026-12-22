@@ -23,7 +23,10 @@ use anyhow::{Context, Result, bail, ensure};
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool, types};
-use tokio::{sync::Mutex, task::spawn_blocking};
+use tokio::{
+    sync::{Mutex, oneshot},
+    task::spawn_blocking,
+};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -701,7 +704,31 @@ async fn gone(
     Ok((all.len(), names))
 }
 
-/// At a start, before anything reads the database. Returns whether the data was replaced: then the
+/// Waits until nobody else has the lock.
+async fn wait_for(lock: File, who: &str) -> Result<File> {
+    if lock.try_lock().is_ok() {
+        return Ok(lock);
+    }
+    tracing::info!("waiting for {who}");
+    // A thread of its own: a command can stand still, and the server has to be able to stop all the same.
+    let (done, locked) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(lock.lock().map(|()| lock));
+    });
+    Ok(locked.await??)
+}
+
+/// For a new password, inside its write: a restore that is decided takes the old data, and then neither the
+/// new password nor the one before it works.
+pub fn refuse_if_decided(config: &Path) -> Result<(), Failure> {
+    if is_decided(config) {
+        return Err(Failure::from(ErrorCode::Conflict)
+            .message("A restore is about to happen. Try again once the server is back."));
+    }
+    Ok(())
+}
+
+/// At a start, before anything reads the database. It can be cut off anywhere. Returns whether the data was replaced: then the
 /// program starts once more, with the settings that came along.
 pub async fn finish(settings: &Settings) -> Result<bool> {
     let config = &settings.folders.config;
@@ -716,23 +743,23 @@ pub async fn finish(settings: &Settings) -> Result<bool> {
         // That command is about to end, or a second server on this folder is swapping the data. Never go
         // on from here: there can be no database at this moment, and a start would make an empty one.
         Err(TryLockError::WouldBlock) => {
-            lock.lock()?;
+            wait_for(lock, "another restore").await?;
             return Ok(true);
         }
         locked => locked?,
     }
+    if !is_decided(config) {
+        // An empty one is left when a restore that was done is cut off at the very end.
+        if fs::read_dir(&work)?.next().is_some() {
+            tracing::warn!("a restore was cut off before it was decided, so nothing has changed");
+        }
+        backup::remove_folder(&work)?;
+        return Ok(false);
+    }
+    let in_use = lock_file(config, db::IN_USE)?;
+    let _in_use = wait_for(in_use, "a rustfin command that uses the database").await?;
     let swap = work.join(SWAP);
     if !swap.exists() {
-        if !work.join(READY).exists() {
-            // An empty one is left when a restore that was done is cut off at the very end.
-            if fs::read_dir(&work)?.next().is_some() {
-                tracing::warn!(
-                    "a restore was cut off before it was decided, so nothing has changed"
-                );
-            }
-            backup::remove_folder(&work)?;
-            return Ok(false);
-        }
         match apply_ready(settings, &work).await {
             Ok(plan) => replace(&swap, &serde_json::to_string(&plan)?)?,
             Err(error) => {
@@ -807,11 +834,6 @@ fn swap_in(settings: &Settings, work: &Path) -> Result<()> {
     let swap: Swap = read_json(&work.join(SWAP))?;
     let (new, old) = (work.join(DATABASE), work.join(OLD));
     let sync = |folder: &Path| File::open(folder)?.sync_all();
-    let in_use = lock_file(config, db::IN_USE)?;
-    if in_use.try_lock().is_err() {
-        tracing::info!("waiting for a rustfin command that uses the database");
-        in_use.lock()?;
-    }
     // While it is there, the database in the config folder is the one that goes.
     if new.exists() {
         if swap.keep_old {
@@ -2201,6 +2223,9 @@ mod tests {
         let (db, config) = (&server.app.db, server.config());
         let early = accounts::recover_admin(db, config, "alex", &password, 0).await;
         assert!(matches!(early.unwrap_err().error, ErrorCode::Conflict));
+        let new = json!({"current": NEW_PASSWORD, "new": "four tall ships in the morning"});
+        let early = server.ask(&admin, "POST /v1/me/password", new).await;
+        assert_eq!(early.status, 409, "{}", early.body);
         server.start_again().await;
         assert_eq!(off(&server).await, json!({"alex": ["needs_password"]}));
     }

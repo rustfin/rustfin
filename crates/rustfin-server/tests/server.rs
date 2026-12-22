@@ -1013,7 +1013,20 @@ async fn the_swap_waits_for_whoever_uses_the_data_and_a_start_for_the_swap() {
     let mut log = BufReader::new(server.stderr.take().unwrap()).lines();
     let mut wait_for = |text: &str| assert!(log.any(|line| line.unwrap().contains(text)), "{text}");
     wait_for("waiting for a rustfin command");
-    assert!(!dir.join("config/restore/old/rustfin.db").exists());
+    // It can be stopped meanwhile, and goes on at the next start.
+    let id = server.id().to_string();
+    Command::new("kill").args(["-TERM", &id]).status().unwrap();
+    assert!(server.wait().unwrap().success());
+    let mut server = rustfin(dir, free_port());
+    let mut server = server
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(server.stderr.take().unwrap()).lines();
+    let mut wait_for = |text: &str| assert!(log.any(|line| line.unwrap().contains(text)), "{text}");
+    wait_for("waiting for a rustfin command");
+    assert!(!dir.join("config/restore/old").exists());
     drop(in_use);
     wait_for("the backup is restored");
     wait_for("is listening on");

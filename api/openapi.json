@@ -3694,7 +3694,7 @@
             }
           },
           "409": {
-            "description": "The account became an admin at the same moment, and needs a stronger password",
+            "description": "The account became an admin at the same moment, and needs a stronger password. Or a restore is about to happen",
             "content": {
               "application/json": {
                 "schema": {
@@ -5036,7 +5036,7 @@
             }
           },
           "409": {
-            "description": "The link has ended (`link_ended`), or the account changed at the same moment",
+            "description": "The link has ended (`link_ended`), the account changed at the same moment, or a restore is about to happen",
             "content": {
               "application/json": {
                 "schema": {

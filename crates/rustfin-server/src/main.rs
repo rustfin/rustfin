@@ -160,7 +160,12 @@ async fn serve(settings: Settings) -> Result<bool> {
     // Before the database, so a second copy started by mistake stops here and changes nothing.
     let listener = http::listen(&settings.http)?;
     // While nobody is answered. The settings can change with it, so the start begins again.
-    if restore::finish(&settings).await? {
+    let is_restored = tokio::select! {
+        done = restore::finish(&settings) => done?,
+        _ = terminate.recv() => return Ok(false),
+        _ = interrupt.recv() => return Ok(false),
+    };
+    if is_restored {
         return Ok(true);
     }
     let db = db::open(&settings.folders.config).await?;

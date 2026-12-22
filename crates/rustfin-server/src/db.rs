@@ -22,6 +22,10 @@ const FILE: &str = "rustfin.db";
 /// Locked by commands while they use the database, and by a restore while it swaps it.
 pub const IN_USE: &str = ".database.lock";
 
+const SQLITE_BUSY: u32 = 5;
+const SQLITE_CORRUPT: u32 = 11;
+const SQLITE_NOTADB: u32 = 26;
+
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
 /// Opens the server's database in the config folder, creating it on the first start.
@@ -41,7 +45,14 @@ pub async fn open(folder: &Path) -> Result<SqlitePool> {
         .mode(0o600)
         .open(&path)
         .with_context(|| cant_open(&path))?;
-    let db = connect(&path).await?;
+    // A command can hold it for longer than SQLite waits, on a slow disk.
+    let mut more_tries = 10;
+    let db = loop {
+        match connect(&path).await {
+            Err(error) if more_tries > 0 && has_code(&error, &[SQLITE_BUSY]) => more_tries -= 1,
+            opened => break opened?,
+        }
+    };
 
     match MIGRATIONS.run(&db).await {
         Err(MigrateError::VersionMissing(version)) => bail!(
@@ -168,14 +179,18 @@ pub async fn update_copy(db: &SqlitePool) -> Result<()> {
 
 /// Whether the file itself is broken, so no version of the program can read it.
 pub fn is_damaged(error: &anyhow::Error) -> bool {
+    has_code(error, &[SQLITE_CORRUPT, SQLITE_NOTADB])
+}
+
+/// The same for the more exact forms of a code, which have it in their last byte.
+fn has_code(error: &anyhow::Error, wanted: &[u32]) -> bool {
     let errors = error
         .chain()
         .filter_map(|error| error.downcast_ref::<sqlx::Error>());
     let mut codes = errors.filter_map(|error| error.as_database_error()?.code());
-    // SQLITE_CORRUPT, with its more exact forms, and SQLITE_NOTADB.
     codes.any(|code| {
         code.parse()
-            .is_ok_and(|code: u32| [11, 26].contains(&(code & 0xff)))
+            .is_ok_and(|code: u32| wanted.contains(&(code & 0xff)))
     })
 }
 
