@@ -6,8 +6,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
-    time::Duration,
+    sync::LazyLock,
 };
 
 use anyhow::{Context, Result};
@@ -36,16 +35,13 @@ use crate::{
     logging::Secret,
     settings::{Http, LogFormat, Settings},
     sign_in::{self, Me},
-    tries,
+    tries::{self, WrongSecrets},
     visitor::{Place, Visitor},
 };
 
 const FILE: &str = "setup-code";
 /// How long `rustfin setup-code` lets in visitors whose place is not sure.
 const OPEN_FOR: i64 = 15 * MINUTE;
-/// Wrong codes in a minute, from one network and from all together.
-const WRONG_HERE: usize = 10;
-const WRONG_EVERYWHERE: usize = 60;
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
@@ -124,8 +120,7 @@ pub fn forget_code(folder: &Path) {
 pub struct Setup {
     folder: PathBuf,
     data_will_be_lost: bool,
-    /// The network and time of each wrong code of the last minute.
-    wrong: Mutex<Vec<(String, i64)>>,
+    wrong: WrongSecrets,
 }
 
 impl Setup {
@@ -133,32 +128,8 @@ impl Setup {
         Self {
             folder: folder.to_owned(),
             data_will_be_lost: db::is_in_container_layer(folder),
-            wrong: Mutex::default(),
+            wrong: WrongSecrets::default(),
         }
-    }
-
-    /// Whether a typed code counts as right, or how long to wait. A refused try isn't counted, so
-    /// nobody waits longer than a minute.
-    fn judge(&self, is_right: bool, network: &str, now: i64) -> Result<bool, Duration> {
-        let mut wrong = self.wrong.lock().expect("no panic while locked");
-        // Also drops times in the future: the clock can be set back.
-        wrong.retain(|(_, at)| (now - MINUTE + 1..=now).contains(at));
-        let mut here = wrong.iter().filter(|(from, _)| from == network);
-        // The list never holds more, so the oldest one is the next to go.
-        let full = if here.clone().count() >= WRONG_HERE {
-            here.next()
-        } else if wrong.len() >= WRONG_EVERYWHERE {
-            wrong.first()
-        } else {
-            None
-        };
-        if let Some((_, at)) = full {
-            return Err(Duration::from_millis((at + MINUTE - now) as u64));
-        }
-        if !is_right {
-            wrong.push((network.to_owned(), now));
-        }
-        Ok(is_right)
     }
 }
 
@@ -456,7 +427,7 @@ fn check_code(app: &App, visitor: &Visitor, typed: &Secret) -> Result<(), Failur
         _ => false,
     };
     let network = tries::network(visitor.address);
-    match app.setup.judge(is_right, &network, app.clock.now()) {
+    match app.setup.wrong.judge(is_right, &network, app.clock.now()) {
         Ok(true) => Ok(()),
         Ok(false) => Err(Failure::from(ErrorCode::WrongCode).message(
             "That is not the setup code. It is on the server's console, and `rustfin setup-code` shows it again.",
@@ -469,10 +440,15 @@ fn check_code(app: &App, visitor: &Visitor, typed: &Secret) -> Result<(), Failur
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::Value;
 
     use super::*;
-    use crate::testing::{ADMIN_PASSWORD, Answer, TestServer};
+    use crate::{
+        testing::{ADMIN_PASSWORD, Answer, TestServer},
+        tries::WRONG_HERE,
+    };
 
     const HOME: [u8; 4] = [192, 168, 77, 5];
     const OUTSIDE: [u8; 4] = [203, 0, 113, 5];
@@ -532,31 +508,6 @@ mod tests {
             let code = Code(db::random());
             assert!(Code::read(&code.show()).is_some_and(|read| read.0 == code.0));
         }
-    }
-
-    #[test]
-    fn wrong_codes_never_hold_anyone_up_for_more_than_a_minute() {
-        let setup = Setup::new(Path::new("/"));
-        let start = 100 * MINUTE;
-        let wait = |ms: i64| Err(Duration::from_millis(ms as u64));
-        for _ in 0..WRONG_HERE {
-            assert_eq!(setup.judge(false, "a", start), Ok(false));
-        }
-        // The right code waits too, or the limit would be none.
-        assert_eq!(setup.judge(true, "a", start + 1), wait(MINUTE - 1));
-        assert_eq!(setup.judge(true, "b", start), Ok(true));
-        // Tries that were refused don't make the wait longer.
-        assert_eq!(setup.judge(false, "a", start + MINUTE - 1), wait(1));
-        assert_eq!(setup.judge(true, "a", start + MINUTE), Ok(true));
-
-        let start = start + 10 * MINUTE;
-        for n in 0..WRONG_EVERYWHERE {
-            assert_eq!(setup.judge(false, &n.to_string(), start), Ok(false));
-        }
-        assert_eq!(setup.judge(true, "new", start), wait(MINUTE));
-        assert_eq!(setup.judge(true, "new", start + MINUTE), Ok(true));
-        // A clock that is set back.
-        assert_eq!(setup.judge(true, "new", start - MINUTE), Ok(true));
     }
 
     #[tokio::test]
