@@ -36,7 +36,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 
 | Setting | Default | What it is |
 |---|---|---|
-| `http.address` | `0.0.0.0` | Address to listen on |
+| `http.address` | `::` | Address to listen on. `::` is every address, IPv6 and IPv4 (only IPv4 on a machine without IPv6). `0.0.0.0` is every IPv4 address |
 | `http.port` | `8420` | Port to listen on |
 | `folders.config` | `~/.config/rustfin` | Database and settings. Must be on a local disk |
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |

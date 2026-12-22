@@ -3,7 +3,7 @@
 use std::{
     future::Future,
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     time::{Duration, Instant},
 };
 
@@ -22,6 +22,7 @@ use axum::{
 };
 use axum_server::Handle;
 use serde_json::json;
+use socket2::{Domain, Socket, Type};
 use sqlx::SqlitePool;
 use tower_http::{
     catch_panic::CatchPanicLayer, limit::RequestBodyLimitLayer, timeout::TimeoutLayer,
@@ -37,8 +38,26 @@ const JSON: HeaderValue = HeaderValue::from_static("application/json");
 
 pub fn listen(settings: &Http) -> Result<TcpListener> {
     let address = SocketAddr::new(settings.address, settings.port);
-    TcpListener::bind(address)
-        .with_context(|| format!("can't listen on {address} (http.address and http.port)"))
+    let listener = if settings.address == Ipv6Addr::UNSPECIFIED {
+        listen_on_all(settings.port)
+    } else {
+        TcpListener::bind(address)
+    };
+    listener.with_context(|| format!("can't listen on {address} (http.address and http.port)"))
+}
+
+/// Every address, IPv6 and IPv4 through one socket.
+fn listen_on_all(port: u16) -> io::Result<TcpListener> {
+    // Only a machine without IPv6 refuses the socket itself.
+    let Ok(socket) = Socket::new(Domain::IPV6, Type::STREAM, None) else {
+        return TcpListener::bind((Ipv4Addr::UNSPECIFIED, port));
+    };
+    // A system setting decides otherwise, and the standard library leaves it at that.
+    socket.set_only_v6(false)?;
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    socket.listen(1024)?;
+    Ok(socket.into())
 }
 
 /// Answers requests until `stop` ends, then gives the open ones up to `grace` to finish.
@@ -132,9 +151,9 @@ async fn health(State(db): State<SqlitePool>) -> Response {
 
 /// Asks the running server for `GET /health`, so a container image needs no `curl`.
 pub fn check_health(settings: &Http) -> Result<()> {
+    // A server that listens everywhere always has IPv4, but not always IPv6.
     let ip = match settings.address {
-        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
         ip => ip,
     };
     let address = SocketAddr::new(ip, settings.port);
@@ -214,6 +233,20 @@ mod tests {
         let expected = r#"{"error":"service_unavailable"}"#;
         let slow = ask(app, get_request("/slow")).await;
         assert_eq!(slow, (503, expected.into()));
+    }
+
+    #[test]
+    fn listens_on_ipv4_and_ipv6_by_default() {
+        let listener = listen(&Http {
+            port: 0,
+            ..Http::default()
+        })
+        .unwrap();
+        let address = listener.local_addr().unwrap();
+        TcpStream::connect((Ipv4Addr::LOCALHOST, address.port())).unwrap();
+        if address.is_ipv6() {
+            TcpStream::connect((Ipv6Addr::LOCALHOST, address.port())).unwrap();
+        }
     }
 
     #[tokio::test]

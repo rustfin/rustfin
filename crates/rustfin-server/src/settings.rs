@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     fs::{self, DirBuilder, OpenOptions},
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv6Addr},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
@@ -42,6 +42,7 @@ pub struct Settings {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Http {
+    /// `::` means every address, IPv4 too.
     pub address: IpAddr,
     pub port: u16,
 }
@@ -49,7 +50,7 @@ pub struct Http {
 impl Default for Http {
     fn default() -> Self {
         Self {
-            address: Ipv4Addr::UNSPECIFIED.into(),
+            address: Ipv6Addr::UNSPECIFIED.into(),
             port: 8420,
         }
     }
