@@ -1,7 +1,8 @@
 //! The database: opening it, bringing it up to date, and its daily upkeep.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
+    ops::Deref,
     os::unix::fs::OpenOptionsExt,
     path::Path,
     time::Duration,
@@ -15,9 +16,11 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
-use crate::{clock, links, playback, sessions};
+use crate::{clock, links, playback, record::lock_file, restore, sessions};
 
 const FILE: &str = "rustfin.db";
+/// Locked by commands while they use the database, and by a restore while it swaps it.
+pub const IN_USE: &str = ".database.lock";
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
@@ -60,15 +63,42 @@ pub async fn open(folder: &Path) -> Result<SqlitePool> {
     Ok(db)
 }
 
+/// The database as a command has it open. As long as it is, no restore puts other data in its place. So
+/// don't keep it while someone is asked a question, or a server that restores waits for the answer.
+#[derive(Debug)]
+pub struct Existing {
+    db: SqlitePool,
+    _in_use: File,
+}
+
+impl Deref for Existing {
+    type Target = SqlitePool;
+
+    fn deref(&self) -> &SqlitePool {
+        &self.db
+    }
+}
+
 /// Opens the database of a server that is there already, for a command. It creates and changes
 /// nothing, also when that server is an older version that is still running.
-pub async fn open_existing(folder: &Path) -> Result<SqlitePool> {
+pub async fn open_existing(folder: &Path) -> Result<Existing> {
     let path = folder.join(FILE);
     let nothing_here = || format!("no server found in {}", folder.display());
     // An error here means it can't be looked at, by the wrong user for example.
     let exists = path.try_exists();
     let exists = exists.with_context(|| format!("can't read {}", folder.display()))?;
-    ensure!(exists, nothing_here());
+    // In the middle of a restore there is none for a moment.
+    ensure!(exists || restore::is_decided(folder), nothing_here());
+    let in_use = lock_file(folder, IN_USE).and_then(|file| {
+        file.lock_shared()?;
+        Ok(file)
+    });
+    let in_use = in_use.with_context(|| format!("can't write to {}", folder.display()))?;
+    ensure!(
+        path.exists(),
+        "a restore was cut off in {}. Start the server, so that it finishes",
+        folder.display()
+    );
     let db = connect(&path).await?;
     let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
         .fetch_one(&db)
@@ -79,7 +109,10 @@ pub async fn open_existing(folder: &Path) -> Result<SqlitePool> {
         "the server in {} is not the same version as this command. Start this version of the server once, then try again.",
         folder.display()
     );
-    Ok(db)
+    Ok(Existing {
+        db,
+        _in_use: in_use,
+    })
 }
 
 pub async fn connect(path: &Path) -> Result<SqlitePool> {

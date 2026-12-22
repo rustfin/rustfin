@@ -11,7 +11,6 @@ use crate::{
     logging::Secret,
     passwords::Passwords,
     record::Keeper,
-    restore,
     settings::Settings,
     setup,
 };
@@ -25,18 +24,24 @@ pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
     let name = accounts::clean_name(&name).map_err(said)?;
     let found = accounts::find_to_recover(&mut *db.acquire().await?, &name).await;
     found.map_err(said)?;
+    // Not open while it asks: a restore can put other data in its place in the meantime.
+    db.close().await;
+    drop(db);
     let password = read_password(&name)?;
-    // Its change would be in the data that goes.
-    ensure!(
-        !restore::is_decided(&settings.folders.config),
-        "a restore is about to happen. Start the server, then try again"
-    );
     let password = Passwords::new().make(&password, &name, Role::Admin).await;
     let password = password.map_err(said)?;
+    let db = db::open_existing(&settings.folders.config).await?;
     let record = Keeper::new(&settings.folders);
     // First, because the file can know more than a database that lost changes.
     record.save(&db).await?;
-    let recovered = accounts::recover_admin(&db, &name, &password, clock::now()).await;
+    let recovered = accounts::recover_admin(
+        &db,
+        &settings.folders.config,
+        &name,
+        &password,
+        clock::now(),
+    )
+    .await;
     let (name, is_new) = recovered.map_err(said)?;
     let written = record.save(&db).await;
     if let Err(error) = record.copy(&db).await {

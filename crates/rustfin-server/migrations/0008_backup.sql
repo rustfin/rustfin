@@ -42,3 +42,17 @@ CREATE TRIGGER access_changed INSTEAD OF INSERT ON access_now BEGIN
     INSERT INTO access_record SELECT * FROM access_now WHERE account_id = NEW.account_id;
     UPDATE server SET access_change = access_change + 1;
 END;
+
+-- After a restore the record can say more than the database, and also has people who aren't in it. What
+-- is removed goes from those lines too, or it would come back for them with the next restore.
+CREATE TRIGGER library_forgotten AFTER DELETE ON libraries
+WHEN EXISTS (SELECT 1 FROM access_record r, json_each(r.libraries) l WHERE l.value = OLD.id) BEGIN
+    UPDATE access_record SET libraries =
+        (SELECT json_group_array(value ORDER BY value) FROM json_each(access_record.libraries) WHERE value <> OLD.id)
+    WHERE EXISTS (SELECT 1 FROM json_each(access_record.libraries) WHERE value = OLD.id);
+    UPDATE server SET access_change = access_change + 1;
+END;
+-- Its own line, by `account_removed`, already counts as the change.
+CREATE TRIGGER household_forgotten AFTER DELETE ON accounts WHEN OLD.is_household BEGIN
+    UPDATE access_record SET household_id = NULL WHERE household_id = OLD.id;
+END;

@@ -132,9 +132,15 @@ impl TestServer {
         let password = ADMIN_PASSWORD.into();
         let made = self.app.passwords.make(&password, name, Role::Admin);
         let password = made.await.unwrap();
-        accounts::recover_admin(&self.app.db, name, &password, self.app.clock.now())
-            .await
-            .unwrap();
+        accounts::recover_admin(
+            &self.app.db,
+            self.config(),
+            name,
+            &password,
+            self.app.clock.now(),
+        )
+        .await
+        .unwrap();
     }
 
     /// From one device at home. The word before the path is the method, such as `GET /v1/me`.

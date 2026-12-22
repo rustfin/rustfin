@@ -1672,7 +1672,9 @@ mod tests {
         let password = ADMIN_PASSWORD.into();
         let made = server.app.passwords.make(&password, "x", Role::Admin);
         let password = made.await.unwrap();
-        let refused = accounts::recover_admin(&server.app.db, "Our Home", &password, 0).await;
+        let refused =
+            accounts::recover_admin(&server.app.db, server.config(), "Our Home", &password, 0)
+                .await;
         assert_eq!(refused.err().unwrap().names, ["alex"]);
         let tv = server.tv("our home").await;
         assert_eq!(list(server, &tv).await.as_array().unwrap().len(), 4);

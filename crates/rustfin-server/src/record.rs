@@ -2,8 +2,9 @@
 //! warnings about both. The table it comes from is kept by triggers.
 
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
@@ -28,6 +29,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     accounts::Reason,
     api::{App, CommonErrors, ErrorCode, Failure, GuardErrors},
+    backup::{new_file, open_plain},
     db,
     edit_settings::replace,
     restore::{self, Case},
@@ -43,6 +45,9 @@ const FORMAT: u32 = 1;
 const LONGEST: u64 = 64 * 1024 * 1024;
 /// So the number still has room to go up, whatever a file says.
 pub const HIGHEST_CHANGE: i64 = 1 << 53;
+/// A copy that is further ahead than this of all else we know is made up. Its number would leave no room
+/// for the server's own changes, and then no later backup could be restored.
+pub const FARTHEST: i64 = 1 << 32;
 /// How often to look for changes that a command made.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const COPY_RETRY: Duration = Duration::from_secs(60);
@@ -99,9 +104,16 @@ impl Record {
     /// None: there is none, or it can't be used.
     fn read(path: &Path) -> Option<Self> {
         let record: Self = serde_json::from_str(&read_text(path)?).ok()?;
+        // A line that no database takes would stop every restore of a good backup.
+        let mut ids = HashSet::new();
+        let is_possible = |line: &Line| {
+            let cap_fits = |cap| cap <= 18 && line.role == "regular";
+            line.rating_cap.is_none_or(cap_fits) && ids.insert(line.account_id.clone())
+        };
         let is_usable = record.format == FORMAT
             && db::is_id(&record.server)
-            && (0..HIGHEST_CHANGE).contains(&record.change);
+            && (0..HIGHEST_CHANGE).contains(&record.change)
+            && record.accounts.iter().all(is_possible);
         is_usable.then_some(record)
     }
 
@@ -111,11 +123,7 @@ impl Record {
 }
 
 fn read_text(path: &Path) -> Option<String> {
-    // A pipe or a device would never end, or never start.
-    let file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let file = open_plain(path).ok()?;
     let mut text = String::new();
     file.take(LONGEST).read_to_string(&mut text).ok()?;
     Some(text)
@@ -126,6 +134,24 @@ pub fn lock_file(folder: &Path, name: &str) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true).mode(0o600);
     options.open(folder.join(name))
+}
+
+/// Puts the copy in its place, whatever is there: others may write in the backups folder, so nothing in it
+/// is opened to write to, and no link is followed.
+fn replace_copy(path: &Path, text: &str) -> io::Result<()> {
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let new = folder.join(format!(".{name}.new"));
+    let write = || {
+        let mut to = new_file(&new)?;
+        to.write_all(text.as_bytes())?;
+        to.sync_all()?;
+        fs::rename(&new, path)?;
+        File::open(folder)?.sync_all()
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })
 }
 
 /// Writes both files, for the server and for the commands that run beside it.
@@ -258,7 +284,7 @@ impl Keeper {
                 }
                 let text = record.text();
                 if old.as_ref() != Some(&text) {
-                    replace(&path, &text)?;
+                    replace_copy(&path, &text)?;
                 }
                 io::Result::Ok(None)
             };
@@ -292,7 +318,9 @@ impl Keeper {
                     .await
                     .unwrap_or(true)
             };
-            if has_changed || (Instant::now() >= next_try && is_behind().await) {
+            // Also when the copy was newer: someone can have taken it away.
+            let is_ahead = self.ahead.lock().expect("no panic while locked").is_some();
+            if has_changed || (Instant::now() >= next_try && (is_ahead || is_behind().await)) {
                 next_try = Instant::now() + COPY_RETRY;
                 if let Err(error) = self.copy(&db).await
                     && !self.copy_fails.swap(true, SeqCst)

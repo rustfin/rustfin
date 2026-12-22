@@ -549,7 +549,7 @@ struct SetupRestoreStart {
     responses(
         (status = 200, description = "It starts", body = RestoreStarted),
         (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
-        (status = 409, description = "Already set up, or the restore was cancelled or waited too long", body = ApiError),
+        (status = 409, description = "Already set up, or the restore was cancelled, waited too long, or is running already", body = ApiError),
         (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,

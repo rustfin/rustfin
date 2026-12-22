@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use argon2::{Argon2, Params, PasswordHasher, PasswordVerifier, password_hash::phc::PasswordHash};
 use data_encoding::HEXUPPER;
 use secrecy::ExposeSecret;
 use sha2::Sha512;
@@ -172,6 +172,10 @@ fn check(typed: &str, stored: Option<&str>, name: &str) -> Option<Right> {
     // As typed, because Jellyfin didn't normalize.
     let from_jellyfin = jellyfin_matches(typed.as_bytes(), stored);
     let right = from_jellyfin.unwrap_or_else(|| {
+        if !is_like_ours(stored) {
+            tracing::error!("a saved password isn't hashed like ours, so it needs a new one");
+            return false;
+        }
         match Argon2::default().verify_password(normal(typed).as_bytes(), stored) {
             Err(error) if error != argon2::password_hash::Error::PasswordInvalid => {
                 tracing::error!(%error, "a saved password can't be read, so it needs a new one");
@@ -183,6 +187,18 @@ fn check(typed: &str, stored: Option<&str>, name: &str) -> Option<Right> {
     right.then(|| Right {
         meets: meets(typed, name),
         better_hash: from_jellyfin.map(|_| hash(typed)),
+    })
+}
+
+/// Whether checking it takes about as much as one of ours. One from a made-up backup can ask for all the
+/// memory, or for years.
+fn is_like_ours(stored: &str) -> bool {
+    let hash = PasswordHash::new(stored).ok();
+    let cost = hash.and_then(|hash| Params::try_from(&hash).ok());
+    cost.is_some_and(|cost| {
+        cost.m_cost() <= 4 * Params::DEFAULT_M_COST
+            && cost.t_cost() <= 4 * Params::DEFAULT_T_COST
+            && cost.p_cost() <= 4 * Params::DEFAULT_P_COST
     })
 }
 

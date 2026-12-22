@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool, types};
@@ -35,7 +35,7 @@ use crate::{
     clock::{self, MINUTE},
     db,
     edit_settings::{self, replace},
-    record::{Keeper, Line, Record, lock_file},
+    record::{FARTHEST, Keeper, Line, Record, lock_file},
     sessions::ConfirmedAdmin,
     settings::Settings,
 };
@@ -103,7 +103,8 @@ pub async fn apply(
                     lose_pin(db, id).await?;
                 }
                 sqlx::query("UPDATE accounts SET was_removed = ? WHERE id = ?")
-                    .bind(record.change > backup_change)
+                    // The mark can also come with the backup, when that was made after a restore.
+                    .bind(was.was_removed || record.change > backup_change)
                     .bind(id)
                     .execute(&mut *db)
                     .await?;
@@ -205,7 +206,8 @@ async fn narrow(db: &mut SqliteConnection, was: &Line, now: &Line) -> sqlx::Resu
     )
     .bind(is_admin)
     .bind(cap)
-    .bind(was.was_removed || now.was_removed)
+    // The record knows whether an admin has allowed them since.
+    .bind(now.was_removed)
     .bind(&now.household_id)
     .bind(id)
     .execute(&mut *db)
@@ -307,8 +309,14 @@ impl Choice {
         };
         let own = [replaced, live, keeper.own()].into_iter().flatten();
         let own = own.filter(|record| record.server == backup.server);
-        let own = own.map(|record| (record, RecordFrom::ThisMachine));
+        let own: Vec<_> = own.collect();
+        let known = own.iter().map(|record| record.change);
+        let known = known.fold(backup.change, i64::max);
         let copy = keeper.copy_of(&backup.server);
+        let copy = copy.filter(|copy| copy.change - known < FARTHEST);
+        let own = own
+            .into_iter()
+            .map(|record| (record, RecordFrom::ThisMachine));
         // The last of equals wins, and that has to be this machine's own.
         let all = copy.map(|record| (record, RecordFrom::Copy)).into_iter();
         let newest = all.chain(own).max_by_key(|(record, _)| record.change);
@@ -480,7 +488,24 @@ impl Restores {
         if prepared.is_err() {
             backup::remove_folder(&work)?;
         }
-        prepared
+        prepared.map_err(backup::in_short)
+    }
+
+    /// Applies the record to the prepared data as the next start will, to know whether an admin can sign in
+    /// afterwards. `new` is a transaction that the caller takes back. `answer`: the number an admin
+    /// confirmed, if they were asked already. Until then it is about a yes.
+    async fn try_out(
+        &self,
+        new: &mut SqliteConnection,
+        live: Option<Record>,
+        backup: &Manifest,
+        is_replaced: bool,
+        answer: Option<Option<i64>>,
+    ) -> sqlx::Result<(Choice, bool)> {
+        let choice = Choice::make(&self.keeper, live, backup, is_replaced, new).await?;
+        let case = choice.case(answer.unwrap_or(Some(choice.change)));
+        apply(new, &choice.record, case, backup.change).await?;
+        Ok((choice, accounts::has_working_admin(new).await?))
     }
 
     async fn prepare_in(
@@ -519,18 +544,11 @@ impl Restores {
             was_set_up = is_set_up(&mut live).await?;
         }
         let mut change = new.begin().await?;
-        let choice =
-            Choice::make(&self.keeper, record, &backup, name == REPLACED, &mut change).await?;
+        let is_replaced = name == REPLACED;
+        let (choice, has_admin) = self
+            .try_out(&mut change, record, &backup, is_replaced, None)
+            .await?;
         let (gone, gone_names) = gone(&choice.record, live, &mut change).await?;
-        // Tried out, to know who can sign in afterwards. It is done for real at the next start.
-        apply(
-            &mut change,
-            &choice.record,
-            choice.case(Some(choice.change)),
-            backup.change,
-        )
-        .await?;
-        let has_admin = accounts::has_working_admin(&mut change).await?;
         change.rollback().await?;
         new.close().await;
         let has_record = choice.from != RecordFrom::Nowhere;
@@ -552,15 +570,32 @@ impl Restores {
             change: choice.change,
             was_set_up,
             backup,
-            is_replaced: name == REPLACED,
+            is_replaced,
             _lock: lock,
         })
     }
 
     /// Writes the ready file. Returns the command to run afterwards, if no admin will be able to sign in.
+    /// After an error nothing happens.
     async fn decide(
         &self,
         pending: Pending,
+        live: Option<&SqlitePool>,
+        nothing_revoked: bool,
+        by: Option<(String, String)>,
+        address: Option<IpAddr>,
+    ) -> Result<Option<String>> {
+        let decided = self.decide_on(&pending, live, nothing_revoked, by, address);
+        let decided = decided.await;
+        if decided.is_err() {
+            backup::remove_folder(&self.work())?;
+        }
+        decided
+    }
+
+    async fn decide_on(
+        &self,
+        pending: &Pending,
         live: Option<&SqlitePool>,
         nothing_revoked: bool,
         by: Option<(String, String)>,
@@ -575,32 +610,37 @@ impl Restores {
         if let Some(turn) = &mut turn
             && is_set_up(turn).await? != pending.was_set_up
         {
-            backup::remove_folder(&self.work())?;
             return Err(refused(
                 "Someone set the server up in the meantime, so nothing was restored. Sign in, then restore the backup from there.",
             ));
         }
         let is_confirmed = pending.plan.asks && nothing_revoked;
+        let confirmed = is_confirmed.then_some(pending.change);
+        // Again, because access can have changed since the question.
+        let record = match &mut turn {
+            Some(turn) => Some(Record::of(turn).await?),
+            None => None,
+        };
+        let new = db::open_copy(&self.work().join(DATABASE)).await?;
+        let mut change = new.begin().await?;
+        let (backup, is_replaced) = (&pending.backup, pending.is_replaced);
+        let (_, has_admin) = self
+            .try_out(&mut change, record, backup, is_replaced, Some(confirmed))
+            .await?;
+        change.rollback().await?;
+        new.close().await;
         let ready = Ready {
-            backup: pending.backup,
-            is_replaced: pending.is_replaced,
-            confirmed: is_confirmed.then_some(pending.change),
+            backup: backup.clone(),
+            is_replaced,
+            confirmed,
             at: clock::now(),
             by,
             address,
         };
         step("before ready");
-        let written = replace(&self.work().join(READY), &serde_json::to_string(&ready)?);
-        if written.is_err() {
-            // Whoever asked hears that nothing happens, so nothing may.
-            backup::remove_folder(&self.work())?;
-        }
-        written?;
+        replace(&self.work().join(READY), &serde_json::to_string(&ready)?)?;
         step("ready");
-        if pending.plan.asks && !is_confirmed {
-            return Ok(Some(RECOVERY.to_owned()));
-        }
-        Ok(pending.plan.recovery_command)
+        Ok((!has_admin).then(|| RECOVERY.to_owned()))
     }
 
     /// Gives up a prepared restore that nobody answered.
@@ -644,10 +684,11 @@ async fn gone(
         all.insert(line.account_id.clone(), None);
     }
     if let Some(live) = live {
-        let named: Vec<(String, String)> = sqlx::query_as("SELECT id, name FROM accounts")
-            .fetch_all(live)
-            .await?;
-        all.extend(named.into_iter().map(|(id, name)| (id, Some(name))));
+        // As bytes: a name that can't be shown must not stop the way back.
+        let named = sqlx::query_as("SELECT id, CAST(name AS BLOB) FROM accounts");
+        let named: Vec<(String, Vec<u8>)> = named.fetch_all(live).await?;
+        let shown = |name: Vec<u8>| String::from_utf8_lossy(&name).into_owned();
+        all.extend(named.into_iter().map(|(id, name)| (id, Some(shown(name)))));
     }
     let stay: Vec<String> = sqlx::query_scalar("SELECT id FROM accounts")
         .fetch_all(new)
@@ -670,14 +711,25 @@ pub async fn finish(settings: &Settings) -> Result<bool> {
     }
     let lock = lock_file(config, LOCK)?;
     match lock.try_lock() {
-        // A command prepares one right now, or is about to end. `watch` sees when it is decided.
-        Err(TryLockError::WouldBlock) => return Ok(false),
+        // A command prepares one right now. `watch` sees when it is decided.
+        Err(TryLockError::WouldBlock) if !is_decided(config) => return Ok(false),
+        // That command is about to end, or a second server on this folder is swapping the data. Never go
+        // on from here: there can be no database at this moment, and a start would make an empty one.
+        Err(TryLockError::WouldBlock) => {
+            lock.lock()?;
+            return Ok(true);
+        }
         locked => locked?,
     }
     let swap = work.join(SWAP);
     if !swap.exists() {
         if !work.join(READY).exists() {
-            tracing::warn!("a restore was cut off before it was decided, so nothing has changed");
+            // An empty one is left when a restore that was done is cut off at the very end.
+            if fs::read_dir(&work)?.next().is_some() {
+                tracing::warn!(
+                    "a restore was cut off before it was decided, so nothing has changed"
+                );
+            }
             backup::remove_folder(&work)?;
             return Ok(false);
         }
@@ -755,6 +807,11 @@ fn swap_in(settings: &Settings, work: &Path) -> Result<()> {
     let swap: Swap = read_json(&work.join(SWAP))?;
     let (new, old) = (work.join(DATABASE), work.join(OLD));
     let sync = |folder: &Path| File::open(folder)?.sync_all();
+    let in_use = lock_file(config, db::IN_USE)?;
+    if in_use.try_lock().is_err() {
+        tracing::info!("waiting for a rustfin command that uses the database");
+        in_use.lock()?;
+    }
     // While it is there, the database in the config folder is the one that goes.
     if new.exists() {
         if swap.keep_old {
@@ -770,33 +827,44 @@ fn swap_in(settings: &Settings, work: &Path) -> Result<()> {
             }
         }
         step("saved the old settings");
-        // Its side files belong to it, and must never meet the new one.
-        for ending in ["-wal", "-shm", ""] {
+        // Its side files belong to it, and must never meet the new one. It goes first, so that nobody can
+        // open it without them.
+        for ending in ["", "-wal", "-shm"] {
             let name = format!("{DATABASE}{ending}");
             let from = config.join(&name);
-            if from.exists() {
-                if swap.keep_old {
-                    fs::rename(&from, old.join(&name))?;
-                } else {
-                    fs::remove_file(&from)?;
+            if swap.keep_old {
+                match fs::rename(&from, old.join(&name)) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    moved => moved?,
                 }
+            } else {
+                backup::remove_file(&from)?;
+            }
+            if ending.is_empty() {
+                step("moved the old database away");
             }
         }
         if swap.keep_old {
             sync(&old)?;
+            sync(work)?;
         }
         sync(config)?;
         step("moved the old data away");
         let taken = read_json(&work.join(SETTINGS))?;
         let write = || {
-            replace(
-                &settings.source.file,
-                &edit_settings::with_taken(&settings.source, &taken)?,
-            )
-            .map_err(Into::into)
+            let text = edit_settings::with_taken(&settings.source, &taken)?;
+            Ok(replace(&settings.source.file, &text)?)
         };
         let written: Result<()> = write();
-        if written.is_err() {
+        if let Err(error) = written {
+            use io::ErrorKind::{QuotaExceeded, StorageFull};
+            let kind = error.downcast_ref().map(io::Error::kind);
+            // That can be put right, and then a start goes on from here.
+            ensure!(
+                !matches!(kind, Some(QuotaExceeded | StorageFull)),
+                "there is no room to write {}",
+                settings.source.file.display()
+            );
             // Not the error: it can repeat what is in the file.
             tracing::warn!(
                 "the settings from the backup can't be written to the settings file, so it stays as it is"
@@ -809,12 +877,19 @@ fn swap_in(settings: &Settings, work: &Path) -> Result<()> {
     }
     if old.exists() {
         let replaced = config.join(REPLACED);
-        backup::remove_folder(&replaced)?;
+        backup::remove_folder(&replaced)
+            .with_context(|| format!("can't remove {}", replaced.display()))?;
         step("removed the older data");
         fs::rename(&old, &replaced)?;
         sync(config)?;
     }
     step("kept the old data");
+    // `swap.json` goes last: without it, a start would say that nothing has changed.
+    for name in [READY, SETTINGS, MANIFEST] {
+        backup::remove_file(&work.join(name))?;
+    }
+    sync(work)?;
+    step("cleaned up");
     Ok(backup::remove_folder(work)?)
 }
 
@@ -832,7 +907,9 @@ pub async fn restore_by_command(settings: Settings, name: String) -> Result<()> 
         Err(error) => return Err(error),
     };
     let restores = Restores::new(&settings, Arc::new(Keeper::new(&settings.folders)));
-    let pending = restores.prepare(live.as_ref(), &name, clock::now()).await?;
+    let pending = restores
+        .prepare(live.as_deref(), &name, clock::now())
+        .await?;
     let question = describe(&pending.plan);
     println!("{question}");
     let Some(answer) = read_answer() else {
@@ -846,7 +923,7 @@ pub async fn restore_by_command(settings: Settings, name: String) -> Result<()> 
         return Ok(());
     }
     let recovery = restores
-        .decide(pending, live.as_ref(), is_yes, None, None)
+        .decide(pending, live.as_deref(), is_yes, None, None)
         .await?;
     println!(
         "The backup is ready. A running server starts again with it within a few seconds. One that is off takes it at its next start."
@@ -980,6 +1057,12 @@ pub async fn start_for(
     let mut waiting = restores.pending.lock().await;
     let asks = match &*waiting {
         Some(pending) if pending.plan.id == answer.id => pending.plan.asks,
+        // The second click.
+        None if is_decided(&restores.settings.folders.config) => {
+            return Err(
+                Failure::from(ErrorCode::Conflict).message("The restore is running already.")
+            );
+        }
         _ => {
             return Err(Failure::from(ErrorCode::Conflict).message(
                 "This restore was cancelled, or waited longer than 15 minutes. Start again.",
@@ -1059,7 +1142,7 @@ async fn prepare(
     request_body = RestoreAnswer,
     responses(
         (status = 200, description = "It starts", body = RestoreStarted),
-        (status = 409, description = "It was cancelled or waited too long", body = ApiError),
+        (status = 409, description = "It was cancelled, waited too long, or is running already", body = ApiError),
         GuardErrors,
         InputErrors,
         CommonErrors,

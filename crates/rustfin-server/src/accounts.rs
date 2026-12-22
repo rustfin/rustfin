@@ -1,7 +1,10 @@
 //! Accounts, of people and of households, and libraries: who there is, what each may do, and every
 //! change to that.
 
-use std::ops::{Deref, DerefMut};
+use std::{
+    ops::{Deref, DerefMut},
+    path::Path,
+};
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -16,6 +19,7 @@ use crate::{
     db,
     logging::Secret,
     passwords::{ADMIN_PIN_DIGITS, NewPassword, good_enough},
+    restore,
     sessions::{self, Admin, ConfirmedAdmin, OrKey, SignedIn},
 };
 
@@ -322,12 +326,19 @@ pub async fn find_to_recover(
 /// and whether the account is new.
 pub async fn recover_admin(
     db: &sqlx::SqlitePool,
+    config: &Path,
     name: &str,
     password: &NewPassword,
     at: i64,
 ) -> Result<(String, bool), Failure> {
     let name = clean_name(name)?;
     let mut change = db::change(db).await?;
+    // In here, because a restore is decided in such a turn too. This change would be in the data that goes.
+    if restore::is_decided(config) {
+        return Err(Failure::from(ErrorCode::Conflict).message(
+            "A restore is about to happen. Wait until the server is back, or start it, then try again.",
+        ));
+    }
     let found = find_to_recover(&mut change, &name).await?;
     let is_new = found.is_none();
     let (id, name) = match found {

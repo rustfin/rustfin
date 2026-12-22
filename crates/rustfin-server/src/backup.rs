@@ -7,8 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use axum::{Json, extract::State, http::StatusCode};
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::{SqliteConnection, SqlitePool};
@@ -21,7 +22,7 @@ use crate::{
     accounts::Change,
     activity::{Entry, What},
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id},
-    clock, db, edit_settings,
+    clock, db, edit_settings, logs,
     record::{check_change, lock_file},
     restore::REPLACED,
     sessions::ConfirmedAdmin,
@@ -130,6 +131,14 @@ pub fn refused(message: &'static str) -> anyhow::Error {
     Refused(message).into()
 }
 
+/// SQLite repeats what is in a file, and that can be megabytes.
+pub fn in_short(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<Refused>() {
+        return error;
+    }
+    anyhow!(logs::cut(&format!("{error:#}")))
+}
+
 /// As an answer of `/v1`. What went wrong is in the log.
 pub fn failed(error: anyhow::Error, otherwise: &'static str) -> Failure {
     if let Some(Refused(message)) = error.downcast_ref() {
@@ -150,6 +159,34 @@ pub fn remove_folder(path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+/// Makes a file for the server's user only. Whatever has the name goes first, because others may write in
+/// the backups folder: a link would lead the server to another file, and a pipe would hold it up.
+pub fn new_file(path: &Path) -> io::Result<File> {
+    remove_file(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600).open(path)
+}
+
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Opens a file that anyone may have put there. Not a pipe or a device, and without waiting for one.
+pub fn open_plain(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    let file = options
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "it is not a file"));
+    }
+    Ok(file)
 }
 
 /// Empties every table that never goes in a backup.
@@ -236,6 +273,9 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
     let copy = db::open_copy(&database).await?;
     let manifest = Manifest::of(&mut *copy.acquire().await?, now).await?;
     copy.close().await;
+    manifest
+        .check()
+        .context("a backup made now could never be restored")?;
     let texts = [
         serde_json::to_string(&manifest)?,
         serde_json::to_string(&edit_settings::moving(&settings.source)?)?,
@@ -245,9 +285,7 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
         // The server's ID, because another server can use the same folder.
         let new = folder.join(format!(".rustfin-{}.new", manifest.server));
         let write = || {
-            let mut options = OpenOptions::new();
-            let options = options.write(true).create(true).truncate(true).mode(0o600);
-            let mut zip = ZipWriter::new(options.open(&new)?);
+            let mut zip = ZipWriter::new(new_file(&new)?);
             let options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
                 .unix_permissions(0o600);
@@ -301,7 +339,7 @@ fn unpack_file(from: &mut impl Read, name: &str, most: u64, to: &mut impl Write)
 /// Reads the archive from front to back, so nothing it says about itself is believed: not its list of
 /// files at the end, not their sizes, and no path in it is ever used as one.
 pub fn unpack(archive: &Path, to: &Path) -> Result<Manifest> {
-    let mut from = BufReader::new(open(archive)?);
+    let mut from = BufReader::new(open_plain(archive)?);
     for (name, most) in FILES {
         let mut options = OpenOptions::new();
         let options = options.write(true).create_new(true).mode(0o600);
@@ -319,12 +357,6 @@ pub fn unpack(archive: &Path, to: &Path) -> Result<Manifest> {
     Ok(manifest)
 }
 
-fn open(archive: &Path) -> Result<File> {
-    // Looked at before it is opened: a pipe would wait for ever.
-    ensure!(fs::metadata(archive)?.is_file(), "it is not a file");
-    Ok(File::open(archive)?)
-}
-
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
@@ -332,8 +364,7 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 /// Checks a database that anyone may have made, before anything in it can run: it must have exactly
 /// the structure that our own migrations make. Then brings it up to date.
 pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()> {
-    let structure = "SELECT type, name, tbl_name, iif(name = '_sqlx_migrations', NULL, sql)
-         FROM sqlite_schema ORDER BY 1, 2, 3";
+    let structure = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY 1, 2, 3";
     type Structure = Vec<(String, String, String, Option<String>)>;
     let ours = db::empty_with(&manifest.migrations).await?;
     let expected: Structure = sqlx::query_as(structure).fetch_all(&ours).await?;
@@ -348,11 +379,9 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
         .fetch_one(copy)
         .await?;
     ensure!(problem == "ok", "its database is damaged: {problem}");
-    let orphans = sqlx::query("PRAGMA foreign_key_check").fetch_all(copy);
-    ensure!(
-        orphans.await?.is_empty(),
-        "its database is missing something"
-    );
+    // Only the first: there can be millions.
+    let orphan = sqlx::query("PRAGMA foreign_key_check").fetch_optional(copy);
+    ensure!(orphan.await?.is_none(), "its database is missing something");
 
     // Also refuses a database whose list of changes isn't ours.
     db::update_copy(copy).await?;
@@ -361,6 +390,11 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
         .await?;
     let same = [(manifest.server.clone(), manifest.change)];
     ensure!(server == same, "its database is of another backup");
+    // SQLite takes any bytes as text, and then no list with this name in it can be shown.
+    let names = "SELECT name FROM accounts UNION ALL SELECT name FROM libraries";
+    let mut names = sqlx::query_scalar::<_, String>(names).fetch(copy);
+    while names.try_next().await?.is_some() {}
+    drop(names);
     let admins: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE role = 'admin'")
         .fetch_one(copy)
         .await?;
@@ -393,7 +427,12 @@ impl Backup {
         let manifest = || {
             let mut text = Vec::new();
             let (name, most) = FILES[0];
-            unpack_file(&mut BufReader::new(open(path)?), name, most, &mut text)?;
+            unpack_file(
+                &mut BufReader::new(open_plain(path)?),
+                name,
+                most,
+                &mut text,
+            )?;
             anyhow::Ok(serde_json::from_slice(&text)?)
         };
         let manifest: Option<Manifest> = manifest().ok();
@@ -411,11 +450,16 @@ impl Backup {
     }
 }
 
+/// Whether a backup can have this name. A line break or an escape code could make up lines in a list.
+fn is_name(name: &str) -> bool {
+    let is_plain = |c: char| c != '/' && !c.is_control();
+    name.ends_with(".zip") && !name.starts_with('.') && name.chars().all(is_plain)
+}
+
 /// The path of a backup by its name, which can come from anyone.
 pub fn find(folders: &Folders, name: &str) -> Result<PathBuf> {
-    let is_plain = name.ends_with(".zip") && !name.starts_with('.') && !name.contains(['/', '\0']);
     let path = folders.backups().join(name);
-    if !is_plain || !path.is_file() {
+    if !is_name(name) || !path.is_file() {
         return Err(refused("There is no such backup in the backups folder."));
     }
     Ok(path)
@@ -429,7 +473,7 @@ pub async fn list(folders: &Folders, server: String) -> Result<Vec<Backup>> {
         for file in fs::read_dir(&folder)? {
             let path = file?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if name.ends_with(".zip") && !name.starts_with('.') && path.is_file() {
+            if is_name(&name) && path.is_file() {
                 backups.push(Backup::read(&path, &server)?);
             }
         }
