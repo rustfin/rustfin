@@ -8,7 +8,6 @@ In the models: Dad (admin), Mum (regular), Ella and Ben (limited, own passwords)
 
 | Model | The model | The spec |
 |---|---|---|
-| `cast` | A paused film survives because our Cast receiver keeps telling the server it is there | A pass ends after 2 hours of silence; no receiver heartbeat is stated. Without one, a long pause ends the cast |
 | `cast`, `stream` | No 24 hour limit and no restore | Both end a pass; after the time limit the player asks again by itself |
 | `stream` | The player also asks again after a restart | A restart does not end passes, so there is nothing to ask again for |
 | `grownup`, `stuck` | Unlocking a kids' profile lands on the picker | Someone picks a grown-up and types their PIN or password |
@@ -117,7 +116,7 @@ Mum casts from the family tablet, then hands it to Sam. The fix: a cast is its o
 | Rule | As first planned | With the fix |
 |---|---|---|
 | Handing over the tablet keeps the film on the TV | breaks | holds |
-| A film paused through dinner carries on | breaks | holds, given the receiver heartbeat above |
+| A film paused through dinner carries on | breaks | holds, because our page on the Chromecast keeps telling the server it's there |
 | A server restart keeps the film | breaks | holds |
 | Signing the device out stops what it sent | holds | holds |
 
