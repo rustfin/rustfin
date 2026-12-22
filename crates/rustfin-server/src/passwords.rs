@@ -377,4 +377,22 @@ mod tests {
         running.pop().unwrap().await.unwrap().unwrap();
         assert!(passwords.take_turn(|| ()).await.is_ok());
     }
+
+    /// Whoever types a name on the sign-in page starts the check, so one hash must never cost much more than
+    /// another. The time is the test: the first of these would take years.
+    #[test]
+    fn a_hash_that_asks_for_too_much_is_not_checked() {
+        let ours = hash("blue kettle sails");
+        assert!(check("blue kettle sails", Some(&ours), "sam").is_some());
+        for (ours_has, asks) in [
+            ("t=2", "t=4294967295"),
+            ("m=19456", "m=4000000"),
+            ("p=1", "p=1000"),
+        ] {
+            let costly = ours.replace(ours_has, asks);
+            assert_ne!(costly, ours);
+            assert!(!is_like_ours(&costly), "{asks}");
+            assert!(check("blue kettle sails", Some(&costly), "sam").is_none());
+        }
+    }
 }

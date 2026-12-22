@@ -2089,4 +2089,125 @@ mod tests {
         let kept = fs::read_to_string(full.server.config().join("replaced/rustfin.db")).unwrap();
         assert!(kept.starts_with("not a database"));
     }
+
+    /// Restores with a new sign-in, and returns the plan.
+    async fn restore(server: &mut TestServer, name: &str) -> Value {
+        let admin = server.admin().await;
+        let chosen = json!({"backup": name});
+        let plan = server.ask(&admin, "POST /v1/restore", chosen).await;
+        assert_eq!(plan.status, 200, "{}", plan.body);
+        let answer = json!({"id": plan.body["id"]});
+        let started = server.ask(&admin, "POST /v1/restore/start", answer).await;
+        assert_eq!(started.status, 200, "{}", started.body);
+        server.start_again().await;
+        plan.body
+    }
+
+    /// Whether robin is marked as removed, and gets in once an admin has allowed everyone.
+    async fn robin(server: &TestServer) -> (Value, bool) {
+        let admin = server.admin().await;
+        let list = server.ask(&admin, "GET /v1/restored-accounts", Value::Null);
+        let list = list.await.body;
+        let mark = list[0]["removed_after_backup"].clone();
+        let allow = "POST /v1/restored-accounts/allow";
+        assert_eq!(server.ask(&admin, allow, Value::Null).await.status, 200);
+        let sent = json!({"name": "robin", "password": PASSWORD});
+        let sign_in = server.ask_with("POST /v1/tokens", sent, &[]).await;
+        (mark, sign_in.status == 200)
+    }
+
+    #[tokio::test]
+    async fn whoever_was_removed_stays_marked_until_an_admin_allows_them_by_name() {
+        // The backup is made after a restore and has the mark itself, or an undo is undone.
+        for again in [None, Some("replaced")] {
+            let mut server = TestServer::new().await;
+            let admin = server.admin().await;
+            let id = server.add(&admin, "robin", "regular").await;
+            let first = server.back_up().await;
+            let remove = format!("DELETE /v1/accounts/{id}");
+            assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 200);
+            restore(&mut server, &first).await;
+            let second = server.back_up().await;
+            if let Some(name) = again {
+                restore(&mut server, name).await;
+            }
+            restore(&mut server, again.unwrap_or(&second)).await;
+            assert_eq!(robin(&server).await, (json!(true), false), "{again:?}");
+
+            // By name. After that the record has robin, so an older mark says nothing any more.
+            let admin = server.admin().await;
+            let allow = format!("POST /v1/accounts/{id}/allow");
+            assert_eq!(server.ask(&admin, &allow, Value::Null).await.status, 200);
+            restore(&mut server, &second).await;
+            assert_eq!(robin(&server).await, (json!(false), true), "{again:?}");
+        }
+    }
+
+    /// The record then says more than the database, and still has to forget it.
+    #[tokio::test]
+    async fn what_is_removed_beside_the_wrong_backup_is_gone_after_the_right_one_too() {
+        let mut server = TestServer::new().await;
+        let admin = server.admin().await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        let home = server.add_household(&admin, "home").await;
+        let films = server.add_library(&admin, "Films").await;
+        let shows = server.add_library(&admin, "Shows").await;
+        let wrong = server.back_up().await;
+        let access = json!({"libraries": [films, shows], "household_id": home});
+        server.change(&admin, &sam, access).await;
+        let right = server.back_up().await;
+        restore(&mut server, &wrong).await;
+        let admin = server.admin().await;
+        for what in [format!("libraries/{films}"), format!("accounts/{home}")] {
+            let what = format!("DELETE /v1/{what}");
+            assert!(server.ask(&admin, &what, Value::Null).await.status < 300);
+        }
+        restore(&mut server, &right).await;
+        let mut db = server.app.db.acquire().await.unwrap();
+        let sam = line(&mut db, &sam).await;
+        assert_eq!((sam.libraries, sam.household_id), (vec![shows], None));
+    }
+
+    #[tokio::test]
+    async fn the_answer_says_who_can_sign_in_as_things_are_then() {
+        let mut server = TestServer::new().await;
+        let admin = server.admin().await;
+        let backup = server.back_up().await;
+        let chosen = json!({"backup": backup});
+        let plan = server.ask(&admin, "POST /v1/restore", chosen).await.body;
+        assert_eq!(plan["recovery_command"], Value::Null);
+        let new = json!({"current": ADMIN_PASSWORD, "new": NEW_PASSWORD});
+        let changed = server.ask(&admin, "POST /v1/me/password", new).await;
+        assert!(changed.status < 300, "{}", changed.body);
+        let answer = json!({"id": plan["id"]});
+        let start = async || {
+            server
+                .ask(&admin, "POST /v1/restore/start", answer.clone())
+                .await
+        };
+        assert_eq!(start().await.body["recovery_command"], RECOVERY);
+        // The second click.
+        let again = start().await;
+        assert_eq!(again.status, 409);
+        let message = again.body["message"].as_str().unwrap();
+        assert!(message.contains("running already"), "{message}");
+        server.start_again().await;
+        assert_eq!(off(&server).await, json!({"alex": ["needs_password"]}));
+    }
+
+    #[tokio::test]
+    async fn a_name_that_is_no_text_does_not_stop_the_way_back() {
+        let mut server = TestServer::new().await;
+        let backup = server.back_up().await;
+        let admin = server.admin().await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        sqlx::query("UPDATE accounts SET name = CAST(x'ff41' AS TEXT) WHERE id = ?")
+            .bind(sam)
+            .execute(&server.app.db)
+            .await
+            .unwrap();
+        let plan = restore(&mut server, &backup).await;
+        assert_eq!(plan["gone_names"], json!(["\u{fffd}A"]));
+        assert_eq!(off(&server).await, json!({"alex": []}));
+    }
 }

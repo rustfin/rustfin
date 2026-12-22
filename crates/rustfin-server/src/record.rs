@@ -680,4 +680,48 @@ mod tests {
         server.app.record.save(&server.app.db).await.unwrap();
         assert!(on_disk(&server) == in_database(&server).await);
     }
+
+    /// Anyone who can write in the backups folder can write a copy. One that no server makes counts as none,
+    /// or it would stop the restore of every good backup, now or later.
+    #[tokio::test]
+    async fn a_copy_that_no_server_makes_is_ignored() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        server.add(&admin, "sam", "regular").await;
+        let backup = server.back_up().await;
+        let good = in_database(&server).await;
+        let path = server.app.record.copy_path(&good.server);
+        let put = |change: &dyn Fn(&mut Record)| {
+            let mut copy = good.clone();
+            copy.change += 1;
+            change(&mut copy);
+            fs::write(&path, copy.text()).unwrap();
+        };
+        let from = async || {
+            let chosen = json!({"backup": backup});
+            let plan = server.ask(&admin, "POST /v1/restore", chosen).await;
+            assert_eq!(plan.status, 200, "{}", plan.body);
+            server.ask(&admin, "DELETE /v1/restore", Value::Null).await;
+            plan.body["record_from"].as_str().unwrap().to_owned()
+        };
+        let admins = |copy: &Record| {
+            let mut lines = copy.accounts.iter();
+            lines.position(|line| line.role == "admin").unwrap()
+        };
+        put(&|_| {});
+        assert_eq!(from().await, "copy");
+        put(&|copy| copy.change = good.change + FARTHEST - 1);
+        assert_eq!(from().await, "copy");
+        put(&|copy| copy.change = good.change + FARTHEST);
+        assert_eq!(from().await, "this_machine");
+        put(&|copy| copy.accounts.push(copy.accounts[0].clone()));
+        assert_eq!(from().await, "this_machine");
+        put(&|copy| copy.accounts[0].rating_cap = Some(19));
+        assert_eq!(from().await, "this_machine");
+        put(&|copy| {
+            let admin = admins(copy);
+            copy.accounts[admin].rating_cap = Some(5);
+        });
+        assert_eq!(from().await, "this_machine");
+    }
 }

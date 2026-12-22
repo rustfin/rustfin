@@ -678,6 +678,8 @@ pub type MovingSettings = serde_json::Map<String, Value>;
 mod tests {
     use serde_json::json;
 
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use crate::testing::TestServer;
 
@@ -922,6 +924,9 @@ mod tests {
             "DROP TRIGGER access_dated; CREATE TRIGGER access_dated AFTER UPDATE OF access_change ON server BEGIN SELECT 1; END",
             "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = replace(sql, '18', '99') WHERE name = 'accounts'",
             "DELETE FROM _sqlx_migrations WHERE version = 1",
+            // A rule that the next update would break.
+            "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = replace(sql, 'version BIGINT', 'version BIGINT CHECK (version < 99)') WHERE name = '_sqlx_migrations'",
+            "UPDATE accounts SET name = CAST(x'ff41' AS TEXT)",
             "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1",
             // Two indexes in one place: only a look at the pages themselves finds that.
             "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage =
@@ -1075,6 +1080,8 @@ mod tests {
         fs::write(server.backups().join("notes.txt"), "mine").unwrap();
         fs::write(server.config().join("outside.zip"), "mine").unwrap();
         fs::write(server.backups().join(".hidden.zip"), "mine").unwrap();
+        // It would make up a line of `rustfin backup list`.
+        fs::write(server.backups().join("a\nb.zip"), "mine").unwrap();
         assert_eq!(
             ask("GET /v1/backups".into())
                 .await
@@ -1087,6 +1094,7 @@ mod tests {
         for (name, status) in [
             ("notes.txt", 404),
             (".hidden.zip", 404),
+            ("a%0Ab.zip", 404),
             ("..%2Foutside.zip", 404),
             ("nothing.zip", 404),
             ("replaced", 409),
@@ -1118,5 +1126,55 @@ mod tests {
         let new = TestServer::not_set_up(&Default::default()).await;
         let made = make(&new.app.db, &new.app.restores.settings, 0).await;
         assert!(made.unwrap_err().to_string().contains("isn't set up"));
+    }
+
+    /// Someone else may write in the backups folder. Nothing there leads the server to another file, holds it
+    /// up, or gives a file other rights.
+    #[tokio::test]
+    async fn links_pipes_and_loose_files_in_the_backups_folder_do_no_harm() {
+        let server = TestServer::new().await;
+        let (db, record) = (&server.app.db, &server.app.record);
+        let id = server_id(db).await.unwrap();
+        let folder = server.backups();
+        let victim = server.config().join("victim");
+        let copy = format!("access-record-{id}.json");
+        let names = [
+            copy.clone(),
+            format!(".{copy}.new"),
+            format!(".rustfin-{id}.new"),
+        ];
+        for put in ["link", "pipe", "loose"] {
+            fs::write(&victim, "mine").unwrap();
+            for path in names.iter().map(|name| folder.join(name)) {
+                remove_file(&path).unwrap();
+                match put {
+                    "link" => std::os::unix::fs::symlink(&victim, &path).unwrap(),
+                    "pipe" => {
+                        let made = std::process::Command::new("mkfifo").arg(&path).status();
+                        assert!(made.unwrap().success());
+                    }
+                    _ => {
+                        fs::write(&path, "").unwrap();
+                        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+                    }
+                }
+            }
+            let work = async {
+                record.copy(db).await.unwrap();
+                server.back_up().await
+            };
+            let made = tokio::time::timeout(std::time::Duration::from_secs(20), work).await;
+            let made = made.expect("it waits for someone at the other end");
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "mine", "{put}");
+            for name in [&copy, &made] {
+                let is = fs::symlink_metadata(folder.join(name)).unwrap();
+                assert!(is.is_file(), "{put}: {name}");
+                assert_eq!(is.permissions().mode() & 0o777, 0o600, "{put}: {name}");
+            }
+            assert!(record.copy_of(&id).is_some());
+        }
+        let (long, short) = (anyhow!("x".repeat(1 << 20)), refused("Wait."));
+        assert!(in_short(long).to_string().len() < 5000);
+        assert!(in_short(short).is::<Refused>(), "it is for a person");
     }
 }

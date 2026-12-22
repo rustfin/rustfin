@@ -954,3 +954,86 @@ async fn a_restore_by_command_restarts_the_running_server() {
         assert_eq!(mode & 0o777, 0o600, "{:?}", file.file_name());
     }
 }
+
+/// A command holds this while it uses the database, and a server that restores waits for it.
+fn hold(dir: &Path, name: &str) -> fs::File {
+    let mut options = fs::OpenOptions::new();
+    let options = options.create(true).append(true);
+    let file = options.open(dir.join("config").join(name)).unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// The answer names this command, so people run it at once: before the swap, in the middle, or after it.
+#[tokio::test]
+async fn recover_admin_never_changes_the_data_that_a_restore_replaces() {
+    let changed = Changed::new();
+    let dir = changed.path();
+    let mut server = Server::start(dir);
+    let mut command = rustfin(dir, 1);
+    command
+        .args(["recover-admin", "alex"])
+        .stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // It asks for the password, and gets it when all is over.
+    let mut early = command.spawn().unwrap();
+    run(dir, &["restore", &changed.backup], "yes");
+    let said = recover_admin(dir, "alex", "nine red kites over the hill");
+    // Refused before the swap, or done after it. Never done and lost.
+    let was_done = said.status.success();
+    server.wait_for_line("the backup is restored");
+    server.wait_for_line("is listening on");
+    if was_done {
+        server.sign_in("alex", "nine red kites over the hill");
+    }
+    let password = "three slow boats to the island";
+    writeln!(early.stdin.take().unwrap(), "{password}").unwrap();
+    assert!(early.wait().unwrap().success());
+    let answer = server.sign_in("alex", password);
+    let list = call(&server, token(&answer), "GET /v1/restored-accounts", "");
+    assert!(
+        list.contains(r#""name":"sam""#),
+        "it is the restored data: {list}"
+    );
+    server.stop("-TERM");
+}
+
+#[tokio::test]
+async fn the_swap_waits_for_whoever_uses_the_data_and_a_start_for_the_swap() {
+    let changed = Changed::new();
+    let dir = changed.path();
+    run(dir, &["restore", &changed.backup], "yes");
+    let in_use = hold(dir, ".database.lock");
+    let mut server = rustfin(dir, free_port());
+    let mut server = server
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(server.stderr.take().unwrap()).lines();
+    let mut wait_for = |text: &str| assert!(log.any(|line| line.unwrap().contains(text)), "{text}");
+    wait_for("waiting for a rustfin command");
+    assert!(!dir.join("config/restore/old/rustfin.db").exists());
+    drop(in_use);
+    wait_for("the backup is restored");
+    wait_for("is listening on");
+    server.kill().unwrap();
+    server.wait().unwrap();
+
+    // Another server on this folder is in the middle of it, so there is no database now.
+    run(dir, &["restore", "replaced"], "yes");
+    let swapping = hold(dir, ".restore.lock");
+    let (database, away) = (dir.join("config/rustfin.db"), dir.join("away"));
+    fs::rename(&database, &away).unwrap();
+    let second = std::thread::spawn({
+        let dir = dir.to_owned();
+        move || Server::start(&dir).stop("-TERM")
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!database.exists(), "it made an empty one");
+    fs::rename(&away, &database).unwrap();
+    drop(swapping);
+    second.join().unwrap();
+    let accounts = changed.state().await.0;
+    assert_eq!(accounts, names(&[("alex", ""), ("robin", "")]));
+}
