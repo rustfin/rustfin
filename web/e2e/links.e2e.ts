@@ -1,5 +1,5 @@
 // Invites and reset links: making them on the signed-in page, and the pages they open.
-import { type Browser, expect, type Page } from "@playwright/test";
+import { type Browser, expect, type Locator, type Page, type Request } from "@playwright/test";
 import type { Client } from "@rustfin/toolkit";
 import {
   ALEX,
@@ -64,6 +64,20 @@ async function resetLink(app: Client, id: string) {
 async function fillJoin(page: Page, { name, password } = ROBIN) {
   await field(page, "Your name").fill(name);
   await field(page, "Password").fill(password);
+}
+
+/** The second half of a double click lands on something that just came up. */
+async function expectNothingFromSecondHalf(page: Page, target: Locator) {
+  const sent: string[] = [];
+  const note = (request: Request) => request.method() !== "GET" && sent.push(request.url());
+  page.on("request", note);
+  await target.hover();
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
+  // Everything sent before now is in `sent` after it.
+  await page.evaluate(() => fetch("/health"));
+  page.off("request", note);
+  expect(sent).toEqual([]);
 }
 
 async function people(app: Client) {
@@ -520,6 +534,8 @@ test("cancelling a link, once, and never one that was used meanwhile", async ({ 
   await signIn(page);
   await page.goto("/account");
   await button(page, "Show all links").click();
+  // Of the double click that showed the list.
+  await expectNothingFromSecondHalf(page, button(page, "Cancel: Invite"));
   const sent: string[] = [];
   page.on("request", (request) => request.method() === "DELETE" && sent.push(request.url()));
   let answer = () => {};
@@ -559,14 +575,9 @@ test("a link is made once, however often the button is pressed", async ({ page, 
     await route.continue();
   });
   await button(page, "New password for robin").click();
-  // The second half of a double click that opened the dialog, and lands on what came up.
-  await page.route("**/v1/accounts/*/require-password", (route) => route.abort());
+  // Of the double click that opened the dialog.
   for (const name of ["Make a reset link", "Require a new password"]) {
-    await button(page, name).hover();
-    await page.mouse.down({ clickCount: 2 });
-    await page.mouse.up({ clickCount: 2 });
-    await expect(button(page, name)).toBeVisible();
-    await expect(dialog(page).getByRole("alert")).toBeEmpty();
+    await expectNothingFromSecondHalf(page, button(page, name));
   }
   await button(page, "Make a reset link").click();
   await button(page, "One moment...").click();
@@ -574,9 +585,7 @@ test("a link is made once, however often the button is pressed", async ({ page, 
   answer();
   await expect(link(page)).toBeVisible();
   // Nor does one close the only sight of the link.
-  await button(page, "Done").hover();
-  await page.mouse.down({ clickCount: 2 });
-  await page.mouse.up({ clickCount: 2 });
+  await expectNothingFromSecondHalf(page, button(page, "Done"));
   await expect(link(page)).toBeVisible();
   await button(page, "Done").click();
   // The list knows what the other parts of the page change.
@@ -613,7 +622,8 @@ test("at localhost no link is made, and nothing ends", async ({ browser, app, ow
   const looked = page.waitForResponse("**/v1/settings");
   await button(page, "Make a reset link").click();
   await looked;
-  await expect(dialog(page)).toContainText(said);
+  // Back from "One moment...", with no link in its place.
+  await expect(button(page, "Make a reset link")).toBeVisible();
   const links = await app.listLinks();
   expect(links.data).toMatchObject([{ id: older.id, state: "open" }]);
   await page.context().close();

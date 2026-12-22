@@ -5,7 +5,6 @@
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
-  import { Problem } from "../problem.ts";
   import { ask, reload } from "../session.svelte.ts";
   import { needAddress } from "./need-address.ts";
 
@@ -28,11 +27,7 @@
         // Only those in the list: one that was removed can't be unticked any more.
         libraries: libraries.map((library) => library.id).filter((id) => ticked.has(id)),
       }),
-    ).catch((problem) => {
-      // A library was removed meanwhile.
-      if (problem instanceof Problem && problem.code === "unprocessable_entity") reload();
-      throw problem;
-    });
+    );
     reload();
     // First, so the browser gives the focus back to the button when the link's dialog closes.
     await close();
