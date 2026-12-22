@@ -35,6 +35,7 @@ use crate::{
     clock::Clock,
     edit_settings::{self, Running},
     jobs::{self, JobList},
+    links,
     live::{self, Live},
     logs,
     passwords::Passwords,
@@ -42,7 +43,7 @@ use crate::{
     settings::Settings,
     setup::{self, Setup},
     sign_in,
-    tries::Tries,
+    tries::{Tries, WrongSecrets},
     visitor::{Place, Visitor, Visitors},
 };
 
@@ -62,6 +63,7 @@ pub struct App {
     pub setup: Arc<Setup>,
     pub tries: Arc<Tries>,
     pub visitors: Arc<Visitors>,
+    pub wrong_links: Arc<WrongSecrets>,
 }
 
 impl App {
@@ -80,6 +82,7 @@ impl App {
             setup: Arc::new(Setup::new(&settings.folders.config)),
             tries: Arc::default(),
             visitors: Arc::new(Visitors::new(http)),
+            wrong_links: Arc::default(),
         }
     }
 }
@@ -125,6 +128,7 @@ fn routes() -> OpenApiRouter<App> {
         .merge(sign_in::routes())
         .merge(sessions::routes())
         .merge(accounts::routes())
+        .merge(links::routes())
         .merge(api_keys::routes())
         .merge(account_settings::routes())
         .merge(activity::routes())
@@ -171,6 +175,8 @@ pub enum ErrorCode {
     NotFound,
     MethodNotAllowed,
     Conflict,
+    /// The invite or reset link was used, got too old, or was cancelled or replaced.
+    LinkEnded,
     PayloadTooLarge,
     UnsupportedMediaType,
     UnprocessableEntity,
@@ -211,7 +217,7 @@ impl ErrorCode {
             | Self::WrongCode => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Self::Conflict => StatusCode::CONFLICT,
+            Self::Conflict | Self::LinkEnded => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::UnprocessableEntity | Self::PasswordTooWeak => StatusCode::UNPROCESSABLE_ENTITY,

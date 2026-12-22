@@ -1,4 +1,5 @@
-//! Wrong passwords: how long to wait before the next try, counted per account and network.
+//! Wrong passwords, counted per account and network, and wrong setup codes and links: how long to wait
+//! before the next try.
 
 use std::{
     collections::HashMap,
@@ -19,6 +20,9 @@ const LONGEST_WAIT: i64 = 15 * MINUTE;
 const ATTACK: usize = 50;
 /// In each of the two lists.
 const MOST_ENTRIES: usize = 10_000;
+/// Wrong setup codes or links in a minute, from one network and from all together.
+pub const WRONG_HERE: usize = 10;
+const WRONG_EVERYWHERE: usize = 60;
 
 /// Whose password is tried.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -176,6 +180,36 @@ impl Here {
     }
 }
 
+/// The network and time of each wrong setup code, or each wrong link, of the last minute.
+#[derive(Default)]
+pub struct WrongSecrets(Mutex<Vec<(String, i64)>>);
+
+impl WrongSecrets {
+    /// Whether a sent secret counts as right, or how long to wait. A refused try isn't counted, so
+    /// nobody waits longer than a minute.
+    pub fn judge(&self, is_right: bool, network: &str, now: i64) -> Result<bool, Duration> {
+        let mut wrong = self.0.lock().expect("no panic while locked");
+        // Also drops times in the future: the clock can be set back.
+        wrong.retain(|(_, at)| (now - MINUTE + 1..=now).contains(at));
+        let mut here = wrong.iter().filter(|(from, _)| from == network);
+        // The list never holds more, so the oldest one is the next to go.
+        let full = if here.clone().count() >= WRONG_HERE {
+            here.next()
+        } else if wrong.len() >= WRONG_EVERYWHERE {
+            wrong.first()
+        } else {
+            None
+        };
+        if let Some((_, at)) = full {
+            return Err(Duration::from_millis((at + MINUTE - now) as u64));
+        }
+        if !is_right {
+            wrong.push((network.to_owned(), now));
+        }
+        Ok(is_right)
+    }
+}
+
 /// Drops the entry with the fewest wrong tries when `list` is full. Not the oldest: then a flood of
 /// made-up names would clear the count on a real account.
 fn make_room<K: Clone + Eq + Hash, V>(
@@ -299,6 +333,31 @@ mod tests {
             wrong(&tries, 9, "a", DAY);
         }
         assert_eq!(tries.lists().here.len(), MOST_ENTRIES);
+    }
+
+    #[test]
+    fn wrong_secrets_never_hold_anyone_up_for_more_than_a_minute() {
+        let wrong = WrongSecrets::default();
+        let start = 100 * MINUTE;
+        let wait = |ms: i64| Err(Duration::from_millis(ms as u64));
+        for _ in 0..WRONG_HERE {
+            assert_eq!(wrong.judge(false, "a", start), Ok(false));
+        }
+        // The right code waits too, or the limit would be none.
+        assert_eq!(wrong.judge(true, "a", start + 1), wait(MINUTE - 1));
+        assert_eq!(wrong.judge(true, "b", start), Ok(true));
+        // Tries that were refused don't make the wait longer.
+        assert_eq!(wrong.judge(false, "a", start + MINUTE - 1), wait(1));
+        assert_eq!(wrong.judge(true, "a", start + MINUTE), Ok(true));
+
+        let start = start + 10 * MINUTE;
+        for n in 0..WRONG_EVERYWHERE {
+            assert_eq!(wrong.judge(false, &n.to_string(), start), Ok(false));
+        }
+        assert_eq!(wrong.judge(true, "new", start), wait(MINUTE));
+        assert_eq!(wrong.judge(true, "new", start + MINUTE), Ok(true));
+        // A clock that is set back.
+        assert_eq!(wrong.judge(true, "new", start - MINUTE), Ok(true));
     }
 
     #[test]

@@ -13,11 +13,15 @@ import type {
   AddedApiKey,
   ApiError,
   ApiKey,
+  CheckedLink,
   Credentials,
   Device,
   FirstAdmin,
   JobState,
+  Join,
   Library,
+  Link,
+  LinkSecret,
   ListActivityParams,
   ListLogsParams,
   LiveEvent,
@@ -25,10 +29,14 @@ import type {
   Me,
   NewAccount,
   NewApiKey,
+  NewInvite,
   NewLibrary,
+  NewLink,
   NewToken,
   PasswordAgain,
   PasswordChange,
+  PasswordReset,
+  PasswordWasReset,
   Server,
   Setting,
   SettingChange,
@@ -107,6 +115,18 @@ export const getRequireNewPasswordUrl = (id: string,) => {
 
 
 
+export type addResetLinkResponse = ResponseOf<{ 201: NewLink; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAddResetLinkUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}/reset-link`
+}
+
+
+
 export type switchAccountOffResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getSwitchAccountOffUrl = (id: string,) => {
@@ -167,6 +187,18 @@ export const getRemoveApiKeyUrl = (id: string,) => {
 
 
 
+export type checkLinkResponse = ResponseOf<{ 200: CheckedLink; 400: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getCheckLinkUrl = () => {
+
+
+
+
+  return `/v1/check-link`
+}
+
+
+
 export type listDevicesResponse = ResponseOf<{ 200: Device[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getListDevicesUrl = () => {
@@ -191,6 +223,18 @@ export const getSignOutDeviceUrl = (id: string,) => {
 
 
 
+export type addInviteResponse = ResponseOf<{ 201: NewLink; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAddInviteUrl = () => {
+
+
+
+
+  return `/v1/invites`
+}
+
+
+
 export type listJobsResponse = ResponseOf<{ 200: JobState[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getListJobsUrl = () => {
@@ -211,6 +255,18 @@ export const getStartJobUrl = (name: string,) => {
 
 
   return `/v1/jobs/${encodeURIComponent(String(name))}/start`
+}
+
+
+
+export type joinResponse = ResponseOf<{ 200: Me; 400: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getJoinUrl = () => {
+
+
+
+
+  return `/v1/join`
 }
 
 
@@ -247,6 +303,30 @@ export const getRemoveLibraryUrl = (id: string,) => {
 
 
   return `/v1/libraries/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type listLinksResponse = ResponseOf<{ 200: Link[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListLinksUrl = () => {
+
+
+
+
+  return `/v1/links`
+}
+
+
+
+export type cancelLinkResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getCancelLinkUrl = (id: string,) => {
+
+
+
+
+  return `/v1/links/${encodeURIComponent(String(id))}`
 }
 
 
@@ -359,7 +439,7 @@ export const getSignOutMyDeviceUrl = (id: string,) => {
 
 
 
-export type changeMyPasswordResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+export type changeMyPasswordResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getChangeMyPasswordUrl = () => {
 
@@ -403,6 +483,18 @@ export const getGetDescriptionUrl = () => {
 
 
   return `/v1/openapi.json`
+}
+
+
+
+export type resetPasswordResponse = ResponseOf<{ 200: PasswordWasReset; 400: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getResetPasswordUrl = () => {
+
+
+
+
+  return `/v1/reset-password`
 }
 
 
@@ -564,11 +656,24 @@ const changeAccount = (id: string,
   });
 
 /**
- * @summary Keep an account off until it has a new password. For admins, after their own password.
+ * @summary Keep an account off until it has a new password, which takes a link from `addResetLink`. For
+admins, after their own password.
  */
 const requireNewPassword = (id: string, options?: CallOptions) =>
   execute<requireNewPasswordResponse>({
     url: getRequireNewPasswordUrl(id),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * It changes nothing about the account until it is used.
+ * @summary Make a link that lets someone set a new password. It works for 24 hours, and ends any older one
+for the same account. For admins, after their own password.
+ */
+const addResetLink = (id: string, options?: CallOptions) =>
+  execute<addResetLinkResponse>({
+    url: getAddResetLinkUrl(id),
     method: 'POST',
     options: { fetch: fetchFn, ...options },
   });
@@ -626,6 +731,18 @@ const removeApiKey = (id: string, options?: CallOptions) =>
   });
 
 /**
+ * @summary Look at an invite or a reset link, without using it up.
+ */
+const checkLink = (linkSecret: LinkSecret, options?: CallOptions) =>
+  execute<checkLinkResponse>({
+    url: getCheckLinkUrl(),
+    method: 'POST',
+    body: linkSecret,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Everyone's devices. For admins.
  */
 const listDevices = ( options?: CallOptions) =>
@@ -647,6 +764,19 @@ const signOutDevice = (id: string, options?: CallOptions) =>
   });
 
 /**
+ * @summary Make an invite: a link that lets one person make their own account, always a regular one. It
+works for 7 days. For admins, after their own password.
+ */
+const addInvite = (newInvite: NewInvite, options?: CallOptions) =>
+  execute<addInviteResponse>({
+    url: getAddInviteUrl(),
+    method: 'POST',
+    body: newInvite,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary The scheduled jobs. For admins, and their API keys.
  */
 const listJobs = ( options?: CallOptions) =>
@@ -664,6 +794,18 @@ const startJob = (name: string, options?: CallOptions) =>
     url: getStartJobUrl(name),
     method: 'POST',
     responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Make your account with an invite, which uses it up, and sign this browser in with a cookie.
+ */
+const join = (joinBody: Join, options?: CallOptions) =>
+  execute<joinResponse>({
+    url: getJoinUrl(),
+    method: 'POST',
+    body: joinBody,
+    contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -695,6 +837,28 @@ const addLibrary = (newLibrary: NewLibrary, options?: CallOptions) =>
 const removeLibrary = (id: string, options?: CallOptions) =>
   execute<removeLibraryResponse>({
     url: getRemoveLibraryUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * One that ended goes from the list 30 days after the time in `ends_at`.
+ * @summary Invites and reset links, open and ended. For admins, after their own password.
+ */
+const listLinks = ( options?: CallOptions) =>
+  execute<listLinksResponse>({
+    url: getListLinksUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Cancel an invite or a reset link. For admins, after their own password.
+ */
+const cancelLink = (id: string, options?: CallOptions) =>
+  execute<cancelLinkResponse>({
+    url: getCancelLinkUrl(id),
     method: 'DELETE',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
@@ -851,6 +1015,19 @@ const getDescription = ( options?: CallOptions) =>
   });
 
 /**
+ * @summary Set a new password with a reset link, which uses it up. It signs out all the account's devices,
+and signs nobody in.
+ */
+const resetPassword = (passwordReset: PasswordReset, options?: CallOptions) =>
+  execute<resetPasswordResponse>({
+    url: getResetPasswordUrl(),
+    method: 'POST',
+    body: passwordReset,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * It stops the way it always does, so films stop too, and is back after a few seconds.
  * @summary Restart the server, so that changed settings count. For admins, after their own password.
  */
@@ -952,5 +1129,5 @@ const createToken = (credentials: Credentials, options?: CallOptions) =>
     contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
 };

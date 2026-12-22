@@ -426,7 +426,7 @@
     },
     "/v1/accounts/{id}/require-password": {
       "post": {
-        "summary": "Keep an account off until it has a new password. For admins, after their own password.",
+        "summary": "Keep an account off until it has a new password, which takes a link from `addResetLink`. For\nadmins, after their own password.",
         "operationId": "requireNewPassword",
         "parameters": [
           {
@@ -481,6 +481,95 @@
           },
           "409": {
             "description": "This is the last working admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}/reset-link": {
+      "post": {
+        "summary": "Make a link that lets someone set a new password. It works for 24 hours, and ends any older one\nfor the same account. For admins, after their own password.",
+        "description": "It changes nothing about the account until it is used.",
+        "operationId": "addResetLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The new link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewLink"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such account",
             "content": {
               "application/json": {
                 "schema": {
@@ -968,6 +1057,127 @@
         }
       }
     },
+    "/v1/check-link": {
+      "post": {
+        "summary": "Look at an invite or a reset link, without using it up.",
+        "operationId": "checkLink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkSecret"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What it is, and whether it still works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckedLink"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong links. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/v1/devices": {
       "get": {
         "summary": "Everyone's devices. For admins.",
@@ -1089,6 +1299,114 @@
           },
           "413": {
             "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/invites": {
+      "post": {
+        "summary": "Make an invite: a link that lets one person make their own account, always a regular one. It\nworks for 7 days. For admins, after their own password.",
+        "operationId": "addInvite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewInvite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new invite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewLink"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
             "content": {
               "application/json": {
                 "schema": {
@@ -1280,6 +1598,137 @@
             }
           }
         }
+      }
+    },
+    "/v1/join": {
+      "post": {
+        "summary": "Make your account with an invite, which uses it up, and sign this browser in with a cookie.",
+        "operationId": "join",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Join"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Joined, and signed in. The cookie comes along",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such invite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The invite has ended (`link_ended`), or someone has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong links. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
       }
     },
     "/v1/libraries": {
@@ -1499,6 +1948,169 @@
           },
           "404": {
             "description": "No such library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/links": {
+      "get": {
+        "summary": "Invites and reset links, open and ended. For admins, after their own password.",
+        "description": "One that ended goes from the list 30 days after the time in `ends_at`.",
+        "operationId": "listLinks",
+        "responses": {
+          "200": {
+            "description": "The links, the newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Link"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/links/{id}": {
+      "delete": {
+        "summary": "Cancel an invite or a reset link. For admins, after their own password.",
+        "operationId": "cancelLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled: nobody used it, and nobody can"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It was used already, or ended in another way",
             "content": {
               "application/json": {
                 "schema": {
@@ -2346,6 +2958,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account became an admin at the same moment, and needs a stronger password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The request is too large",
             "content": {
@@ -2599,6 +3221,137 @@
           },
           "413": {
             "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/v1/reset-password": {
+      "post": {
+        "summary": "Set a new password with a reset link, which uses it up. It signs out all the account's devices,\nand signs nobody in.",
+        "operationId": "resetPassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new password counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordWasReset"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such reset link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The link has ended (`link_ended`), or the account changed at the same moment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong links. Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -3580,7 +4333,7 @@
               "string",
               "null"
             ],
-            "description": "Who did it. None for a refused sign-in, and for a command on the server's machine."
+            "description": "Who did it. None for a refused sign-in, for a reset link that was used, and for a command on\nthe server's machine."
           },
           "by_name": {
             "type": [
@@ -3597,7 +4350,7 @@
               "string",
               "null"
             ],
-            "description": "The account or library it is about. None for a setting, for the server itself, and for a\nrefused sign-in with a name nobody has."
+            "description": "The account, library or unused invite it is about. None for a setting, for the server\nitself, and for a refused sign-in with a name nobody has."
           },
           "subject_name": {
             "type": [
@@ -3632,7 +4385,13 @@
           "api_key_added",
           "api_key_removed",
           "setting_changed",
-          "server_restarted"
+          "server_restarted",
+          "invite_added",
+          "invite_cancelled",
+          "invite_used",
+          "reset_link_added",
+          "reset_link_cancelled",
+          "reset_link_used"
         ]
       },
       "ActivityPage": {
@@ -3731,6 +4490,29 @@
           }
         }
       },
+      "CheckedLink": {
+        "type": "object",
+        "description": "What whoever holds a link may know about it.",
+        "required": [
+          "kind",
+          "state"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LinkKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose password a reset link sets. None for an invite, and once the link has ended."
+          },
+          "state": {
+            "$ref": "#/components/schemas/LinkState"
+          }
+        }
+      },
       "Credentials": {
         "type": "object",
         "required": [
@@ -3805,6 +4587,7 @@
           "not_found",
           "method_not_allowed",
           "conflict",
+          "link_ended",
           "payload_too_large",
           "unsupported_media_type",
           "unprocessable_entity",
@@ -3878,6 +4661,34 @@
           }
         }
       },
+      "Join": {
+        "type": "object",
+        "required": [
+          "secret",
+          "name",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Nobody else may have it, whatever its upper and lower case.",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "At least 8 characters, and hard to guess.",
+            "maxLength": 256
+          },
+          "secret": {
+            "type": "string",
+            "description": "What comes after the `#` in the invite.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
       "Library": {
         "type": "object",
         "required": [
@@ -3892,6 +4703,113 @@
             "type": "string"
           }
         }
+      },
+      "Link": {
+        "type": "object",
+        "description": "An invite or a reset link, without its secret.",
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "made_by",
+          "made_at",
+          "ends_at",
+          "libraries"
+        ],
+        "properties": {
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose password a reset link sets, or who joined with an invite. None: nobody joined yet."
+          },
+          "account_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "None: nobody joined yet, or that account was removed."
+          },
+          "ends_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since 1970."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LinkKind"
+          },
+          "libraries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs of the libraries whoever joins will reach. Always empty for a reset link."
+          },
+          "made_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since 1970."
+          },
+          "made_by": {
+            "type": "string",
+            "description": "The account of the admin who made it."
+          },
+          "made_by_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "None: that account was removed."
+          },
+          "rating_cap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For whoever joins. Always none for a reset link.",
+            "maximum": 18,
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/LinkState"
+          }
+        }
+      },
+      "LinkKind": {
+        "type": "string",
+        "enum": [
+          "invite",
+          "reset"
+        ]
+      },
+      "LinkSecret": {
+        "type": "object",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "secret": {
+            "type": "string",
+            "description": "What comes after the `#` in the link.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "used",
+          "expired",
+          "cancelled",
+          "replaced"
+        ]
       },
       "LiveEvent": {
         "oneOf": [
@@ -4080,6 +4998,29 @@
         },
         "additionalProperties": false
       },
+      "NewInvite": {
+        "type": "object",
+        "description": "What whoever joins may do.",
+        "properties": {
+          "libraries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs of the libraries they reach."
+          },
+          "rating_cap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 18,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "NewLibrary": {
         "type": "object",
         "required": [
@@ -4093,6 +5034,33 @@
           }
         },
         "additionalProperties": false
+      },
+      "NewLink": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Link"
+          },
+          {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The whole link, at the server's `http.public_address`. None: that isn't set. Then put the\naddress you use yourself in front of `path`, and say that the link only works at home. Not\n`localhost`: that is another machine for everyone else. It is shown only now."
+              },
+              "path": {
+                "type": "string",
+                "description": "What comes after a server's address, such as `/join#rf_i_...`. It is shown only now."
+              }
+            }
+          }
+        ],
+        "description": "A link that was made just now."
       },
       "NewToken": {
         "allOf": [
@@ -4147,6 +5115,42 @@
           }
         },
         "additionalProperties": false
+      },
+      "PasswordReset": {
+        "type": "object",
+        "required": [
+          "secret",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "At least 15 characters for an admin and 8 for everyone else, and hard to guess.",
+            "maxLength": 256
+          },
+          "secret": {
+            "type": "string",
+            "description": "What comes after the `#` in the reset link.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasswordWasReset": {
+        "type": "object",
+        "required": [
+          "off"
+        ],
+        "properties": {
+          "off": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            },
+            "description": "Why the account is still off. Empty: they can sign in now."
+          }
+        }
       },
       "Place": {
         "type": "string",

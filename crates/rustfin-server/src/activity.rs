@@ -47,10 +47,16 @@ pub enum What {
     ApiKeyRemoved,
     SettingChanged,
     ServerRestarted,
+    InviteAdded,
+    InviteCancelled,
+    InviteUsed,
+    ResetLinkAdded,
+    ResetLinkCancelled,
+    ResetLinkUsed,
 }
 
 /// An ID and a name. The name is kept because the account or library can be removed later. Empty
-/// text is none: a setting has no ID.
+/// text is none: a setting has no ID, an invite no name.
 pub type Named<'a> = (&'a str, &'a str);
 
 pub struct Entry<'a> {
@@ -87,12 +93,13 @@ struct Activity {
     /// Milliseconds since 1970.
     at: i64,
     what: What,
-    /// The account or library it is about. None for a setting, for the server itself, and for a
-    /// refused sign-in with a name nobody has.
+    /// The account, library or unused invite it is about. None for a setting, for the server
+    /// itself, and for a refused sign-in with a name nobody has.
     subject_id: Option<String>,
     /// What it was called then.
     subject_name: Option<String>,
-    /// Who did it. None for a refused sign-in, and for a command on the server's machine.
+    /// Who did it. None for a refused sign-in, for a reset link that was used, and for a command on
+    /// the server's machine.
     by_id: Option<String>,
     by_name: Option<String>,
     address: Option<String>,

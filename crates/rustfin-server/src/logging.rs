@@ -171,6 +171,7 @@ mod tests {
 
     use axum::{Router, body::Body, http::Request, routing::get};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
     use tower::ServiceExt;
 
     use super::*;
@@ -271,6 +272,41 @@ mod tests {
             server.ask_with(what, body, &headers).await;
         }
 
+        // Links: their secret where it belongs and where it doesn't, refused and used for real.
+        let sam = server.add(&admin, "sam", "regular").await;
+        let reset_link = format!("POST /v1/accounts/{sam}/reset-link");
+        let (invite, reset) = ("rf_i_MARKED-invite", "rf_r_MARKED-reset");
+        for (make, secret) in [("POST /v1/invites", invite), (&*reset_link, reset)] {
+            let made = server.ask(&admin, make, json!({})).await;
+            sqlx::query("UPDATE links SET token_hash = ? WHERE id = ?")
+                .bind(&Sha256::digest(secret)[..])
+                .bind(made.body["id"].as_str())
+                .execute(&server.app.db)
+                .await
+                .unwrap();
+        }
+        let password = "MARKED lamps by the harbour";
+        let join = json!({"secret": invite, "name": "robin", "password": password});
+        let set = json!({"secret": reset, "password": password});
+        for (what, body, status) in [
+            ("POST /v1/invites", json!({"libraries": [invite]}), 422),
+            ("POST /v1/check-link", json!({"secret": PASSWORD}), 404),
+            ("POST /v1/check-link", json!({"secret": invite}), 200),
+            ("POST /v1/check-link", json!({reset: reset}), 422),
+            ("POST /v1/join", json!({"secret": invite}), 422),
+            ("POST /v1/join", join.clone(), 200),
+            ("POST /v1/join", join, 409),
+            ("POST /v1/reset-password", set.clone(), 200),
+            ("POST /v1/reset-password", set, 409),
+            ("GET /v1/links", Value::Null, 200),
+            ("GET /v1/activity", Value::Null, 200),
+            (&*format!("DELETE /v1/links/{invite}"), Value::Null, 404),
+        ] {
+            let answer = server.ask(&admin, what, body).await;
+            assert_eq!(answer.status, status, "{what}: {}", answer.body);
+            assert!(!answer.body.to_string().contains("rf_"), "{what}");
+        }
+
         // Setting up, on a server that still waits for it.
         let server = crate::testing::TestServer::not_set_up(&Default::default()).await;
         let sent = json!({"code": PASSWORD, "name": PASSWORD, "password": PASSWORD});
@@ -338,6 +374,9 @@ mod tests {
                 "/v1/server",
                 "/v1/me/password",
                 "/v1/setup",
+                "/v1/join",
+                "/v1/reset-password",
+                "/v1/links/{id}",
                 "192.168.77.5 sends a proxy's headers",
             ] {
                 assert!(printed.contains(expected), "no {expected} in: {printed}");

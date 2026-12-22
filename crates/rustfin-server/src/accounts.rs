@@ -147,7 +147,7 @@ impl<'a> Change<'a> {
         Ok(self.db.commit().await?)
     }
 
-    async fn account(&mut self, id: &str) -> Result<Account, Failure> {
+    pub async fn account(&mut self, id: &str) -> Result<Account, Failure> {
         find(&mut self.db, id).await?.ok_or_else(no_account)
     }
 }
@@ -162,13 +162,19 @@ async fn has_working_admin(db: &mut SqliteConnection) -> sqlx::Result<bool> {
 }
 
 /// The one way to a new password. It signs out every other device, and its stamp ends the wait after
-/// wrong tries.
+/// wrong tries. Looks at the role again: it can have changed since the password was judged.
 pub async fn set_password(
     db: &mut SqliteConnection,
     id: &str,
     new: &NewPassword,
     keep_session: Option<&str>,
-) -> sqlx::Result<()> {
+) -> Result<(), Failure> {
+    let role = sqlx::query_scalar("SELECT role FROM accounts WHERE id = ?");
+    if !good_enough(new.meets, role.bind(id).fetch_one(&mut *db).await?) {
+        return Err(Failure::from(ErrorCode::Conflict).message(
+            "This account became an admin just now. Try again with a password of at least 15 characters.",
+        ));
+    }
     sqlx::query(
         "UPDATE accounts SET password_hash = ?, password_stamp = ?, password_meets = ? WHERE id = ?",
     )
@@ -278,7 +284,11 @@ pub fn clean_name(name: &str) -> Result<String, Failure> {
     Ok(name)
 }
 
-fn check_rights(role: Role, rating_cap: Option<u8>, libraries: &[String]) -> Result<(), Failure> {
+pub fn check_rights(
+    role: Role,
+    rating_cap: Option<u8>,
+    libraries: &[String],
+) -> Result<(), Failure> {
     if rating_cap.is_some_and(|cap| cap > HIGHEST_CAP) {
         return Err(wrong_input("A rating cap is an age from 0 to 18."));
     }
@@ -293,7 +303,7 @@ fn check_rights(role: Role, rating_cap: Option<u8>, libraries: &[String]) -> Res
     Ok(())
 }
 
-fn name_taken(error: sqlx::Error) -> Failure {
+pub fn name_taken(error: sqlx::Error) -> Failure {
     let taken = error.as_database_error();
     if taken.is_some_and(|error| error.is_unique_violation()) {
         return Failure::from(ErrorCode::Conflict).message("Someone already has this name.");
@@ -301,7 +311,11 @@ fn name_taken(error: sqlx::Error) -> Failure {
     error.into()
 }
 
-async fn set_libraries(
+pub fn no_such_library() -> Failure {
+    wrong_input("One of these libraries doesn't exist.")
+}
+
+pub async fn set_libraries(
     db: &mut SqliteConnection,
     account: &str,
     libraries: &[String],
@@ -321,7 +335,7 @@ async fn set_libraries(
         .execute(&mut *db)
         .await?;
         if added.rows_affected() == 0 {
-            return Err(wrong_input("One of these libraries doesn't exist."));
+            return Err(no_such_library());
         }
     }
     Ok(())
@@ -582,7 +596,8 @@ async fn switch_on(
     set_reason(&app, &by, &id, Reason::SwitchedOff, false, what).await
 }
 
-/// Keep an account off until it has a new password. For admins, after their own password.
+/// Keep an account off until it has a new password, which takes a link from `addResetLink`. For
+/// admins, after their own password.
 #[utoipa::path(
     post,
     path = "/accounts/{id}/require-password",

@@ -408,6 +408,7 @@ struct PasswordChange {
     request_body = PasswordChange,
     responses(
         (status = 204, description = "Changed"),
+        (status = 409, description = "The account became an admin at the same moment, and needs a stronger password", body = ApiError),
         (status = 429, description = "Too many wrong passwords. Retry-After says how many seconds to wait", body = ApiError),
         GuardErrors,
         InputErrors,

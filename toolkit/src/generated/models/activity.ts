@@ -16,7 +16,8 @@ export interface Activity {
   /** Milliseconds since 1970. */
   at: number;
   /**
-     * Who did it. None for a refused sign-in, and for a command on the server's machine.
+     * Who did it. None for a refused sign-in, for a reset link that was used, and for a command on
+     * the server's machine.
      * @nullable
      */
   by_id?: string | null;
@@ -24,8 +25,8 @@ export interface Activity {
   by_name?: string | null;
   id: number;
   /**
-     * The account or library it is about. None for a setting, for the server itself, and for a
-     * refused sign-in with a name nobody has.
+     * The account, library or unused invite it is about. None for a setting, for the server
+     * itself, and for a refused sign-in with a name nobody has.
      * @nullable
      */
   subject_id?: string | null;

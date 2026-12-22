@@ -69,10 +69,11 @@ docker build -t rustfin docker
   | `src/accounts.rs` | Accounts, libraries, and every change to who may do what |
   | `src/sign_in.rs` | Signing in and out, one's own password |
   | `src/sessions.rs` | Tokens and the cookie, the guards for routes, signed-in devices |
+  | `src/links.rs` | Invites and reset links, joining, and setting a new password with a link |
   | `src/api_keys.rs` | API keys |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
   | `src/passwords.rs` | Hashing, Jellyfin's old format, which rule a password meets |
-  | `src/tries.rs` | How long to wait after wrong passwords |
+  | `src/tries.rs` | How long to wait after wrong passwords, setup codes and links |
   | `src/activity.rs` | Who did what, when and from where, and its route |
   | `src/setup.rs` | Claiming a new server: the setup code, who may use it, the first admin, `rustfin setup-code` |
   | `src/recover.rs` | `rustfin recover-admin` |
@@ -124,7 +125,7 @@ docker build -t rustfin docker
 
    | First argument | Who gets in |
    |---|---|
-   | `ConfirmedAdmin` | An admin who typed their own password on this device in the last 15 minutes. For accounts, rights, API keys, backups and security settings |
+   | `ConfirmedAdmin` | An admin who typed their own password on this device in the last 15 minutes. For accounts, rights, links, API keys, backups and security settings |
    | `Admin` | Any admin |
    | `Confirmed` | Everyone who is signed in and typed their own password on this device in the last 15 minutes |
    | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
@@ -142,10 +143,12 @@ docker build -t rustfin docker
 
 Access is a role, a rating cap, libraries, a password, a reason an account is off, or an API key.
 
-- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup` doesn't, because nobody is signed in yet: it does the same in one write of its own. `start` looks again at who is asking, and `save` refuses to lose the last working admin and writes the activity line.
+- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup`, `/v1/join` and `/v1/reset-password` don't, because nobody is signed in there: each does the same in one write of its own. `start` looks again at who is asking, and `save` refuses to lose the last working admin and writes the activity line.
 - Never write the `access_record` table: triggers in the migration keep it equal to the tables, in the same write. A new kind of access needs a column in the view `access_now` and in the table, triggers on the table it lives in, and a line in the test `the_access_record_follows_every_change`.
 - A new password goes through `accounts::set_password` only. It signs out the other devices and changes the stamp, which also ends the wait after wrong passwords.
 - An account is off while it has a row in `account_off`. Add or clear only your own reason. Adding one signs the account out.
+- Triggers in the migration end links: a new password, a newer reset link, and whatever takes away an admin's role or switches them off. A route doesn't have to do it. A new way to lose an account or a role needs a trigger there and a line in the test `changes_end_the_links_they_have_to`.
+- Only `links.rs` marks a link as used, in the same write as what it was for. Never on opening it: previews open links too.
 - The first admin ends setup: a trigger does it in the same write, also for `recover-admin`. Nothing may open setup again.
 - Don't keep access in memory. A command can change the database while the server runs, and the next request has to know.
 - Take the time from `App::clock`, so tests can move it.

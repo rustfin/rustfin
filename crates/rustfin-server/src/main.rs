@@ -10,6 +10,7 @@ mod db;
 mod edit_settings;
 mod http;
 mod jobs;
+mod links;
 mod live;
 mod logging;
 mod logs;
