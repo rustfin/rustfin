@@ -65,7 +65,10 @@ pub async fn open(folder: &Path) -> Result<SqlitePool> {
 pub async fn open_existing(folder: &Path) -> Result<SqlitePool> {
     let path = folder.join(FILE);
     let nothing_here = || format!("no server found in {}", folder.display());
-    ensure!(path.exists(), nothing_here());
+    // An error here means it can't be looked at, by the wrong user for example.
+    let exists = path.try_exists();
+    let exists = exists.with_context(|| format!("can't read {}", folder.display()))?;
+    ensure!(exists, nothing_here());
     let db = connect(&path).await?;
     let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
         .fetch_one(&db)

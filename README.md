@@ -46,7 +46,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `http.address` | `::` | Address to listen on. `::` is every address, IPv6 and IPv4 (only IPv4 on a machine without IPv6). `0.0.0.0` is every IPv4 address |
 | `http.port` | `8420` | Port to listen on |
 | `http.trusted_proxies` | none | Your reverse proxies: a list of addresses or ranges. Only these are believed about who is asking. **List every proxy you use.** Visitors from outside can count as home if they come through an unlisted proxy that adds no forwarding header, such as `X-Forwarded-For`: the server then only sees the proxy's own address |
-| `http.public_address` | none | The `https://` address people use from outside. Needed when a reverse proxy changes the `Host` header, or changes from the web app are refused |
+| `http.public_address` | none | The `https://` address people use from outside. A visit to it counts as HTTPS, unless a trusted proxy says otherwise. Needed when a reverse proxy changes the `Host` header, or changes from the web app are refused |
 | `http.home_networks` | none | More networks that count as home: a list of addresses or ranges, such as `100.64.0.0/10` for Tailscale |
 | `http.allowed_websites` | none | Other websites that may call `/v1` from a browser: a list of exact addresses, such as `https://app.example.com` |
 | `folders.config` | `~/.config/rustfin` | Database and settings. Must be on a local disk |

@@ -15,7 +15,7 @@ use axum::{
         HeaderValue, Method, StatusCode,
         header::{
             AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
-            HeaderName, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+            HeaderName, REFERRER_POLICY, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS,
         },
     },
     middleware::{self, Next},
@@ -101,7 +101,7 @@ pub async fn serve(
 /// `websites` are the ones that may read answers from `/v1`.
 pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
     // Outside the limits, so a listed website can read their errors too. Never with credentials: a
-    // website needs a token of its own. Nothing to expose: browsers show Content-Type anyway.
+    // website needs a token of its own.
     let cors = CorsLayer::new()
         .allow_origin(websites)
         .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
@@ -110,7 +110,9 @@ pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
             AUTHORIZATION,
             CONTENT_TYPE,
             HeaderName::from_static("last-event-id"),
-        ]);
+        ])
+        // Browsers hide it otherwise, and then an app can't say how long to wait.
+        .expose_headers([RETRY_AFTER]);
     let v1 = with_limits(api::router(app)).layer(cors);
     let others = Router::new()
         .route("/health", get(health))
@@ -306,6 +308,7 @@ pub mod tests {
     async fn only_a_listed_website_can_read_answers_and_only_from_v1() {
         let app = app();
         let allowed = async |method: Method, path: &str, origin: &'static str| {
+            let is_preflight = method == Method::OPTIONS;
             let mut request = from_home(path);
             *request.method_mut() = method;
             let headers = request.headers_mut();
@@ -314,6 +317,10 @@ pub mod tests {
             let response = app.clone().oneshot(request).await.unwrap();
             let headers = response.headers();
             assert!(!headers.contains_key("access-control-allow-credentials"));
+            // Not in the answer a browser asks for beforehand.
+            if !is_preflight {
+                assert_eq!(headers["access-control-expose-headers"], "retry-after");
+            }
             headers.get("access-control-allow-origin").cloned()
         };
         let listed = "https://app.example.com";

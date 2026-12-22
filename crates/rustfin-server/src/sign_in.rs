@@ -334,8 +334,8 @@ async fn sign_out(
     visitor: Visitor,
     State(app): State<App>,
 ) -> Result<impl IntoResponse, Failure> {
-    sessions::sign_out(&app, &by).await?;
-    Ok((StatusCode::NO_CONTENT, sessions::no_cookie(visitor.https)))
+    let status = sessions::sign_out_device(&app, &by, &by.session, None).await?;
+    Ok((status, sessions::no_cookie(visitor.https)))
 }
 
 /// Who is signed in.

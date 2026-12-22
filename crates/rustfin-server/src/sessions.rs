@@ -358,7 +358,7 @@ async fn devices(app: &App, by: &SignedIn, account: Option<&str>) -> Result<Vec<
 }
 
 /// `account`: only if it is that one's.
-async fn sign_out_device(
+pub async fn sign_out_device(
     app: &App,
     by: &SignedIn,
     id: &str,
@@ -382,13 +382,6 @@ async fn sign_out_device(
         .await?;
     change.save(What::SignOut, (&owner, &name)).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Signs out the device that asks.
-pub async fn sign_out(app: &App, by: &SignedIn) -> Result<(), Failure> {
-    sign_out_device(app, by, &by.session, None)
-        .await
-        .map(|_| ())
 }
 
 /// The devices you are signed in on.

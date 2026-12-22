@@ -73,6 +73,7 @@ docker build -t rustfin docker
   | `src/activity.rs` | Who did what, when and from where |
   | `src/recover.rs` | `rustfin recover-admin` |
   | `src/clock.rs` | The time, which tests can move |
+  | `src/testing.rs` | For tests of routes: a server with a real database, a first admin and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
   | `src/live.rs` | `/v1/live`, the live updates |
   | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1` and `/health` |

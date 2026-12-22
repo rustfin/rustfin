@@ -14,7 +14,8 @@ export type LiveHandlers = {
 };
 
 /**
- * Listens until the returned function is called. Any failure is tried again, with growing waits.
+ * Listens until the returned function is called. A failure is tried again, with growing waits,
+ * except when nobody is signed in any more.
  * In a browser the connection closes while the page is hidden, because without HTTP/2 a browser
  * allows only six per server, over all its tabs.
  */
