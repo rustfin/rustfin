@@ -296,9 +296,16 @@ impl Choice {
         keeper: &Keeper,
         live: Option<Record>,
         backup: &Manifest,
+        is_replaced: bool,
         new: &mut SqliteConnection,
     ) -> sqlx::Result<Self> {
-        let own = [live, keeper.own()].into_iter().flatten();
+        // The replaced data was this machine's own until the last restore, so its record is too. Without
+        // it, going back after the backup of another server would switch everyone off.
+        let replaced = match is_replaced {
+            true => Some(Record::of(new).await?),
+            false => None,
+        };
+        let own = [replaced, live, keeper.own()].into_iter().flatten();
         let own = own.filter(|record| record.server == backup.server);
         let own = own.map(|record| (record, RecordFrom::ThisMachine));
         let copy = keeper.copy_of(&backup.server);
@@ -339,6 +346,7 @@ impl Choice {
 #[derive(Deserialize, Serialize)]
 struct Ready {
     backup: Manifest,
+    is_replaced: bool,
     confirmed: Option<i64>,
     at: i64,
     by: Option<(String, String)>,
@@ -389,6 +397,7 @@ struct Pending {
     change: i64,
     was_set_up: bool,
     backup: Manifest,
+    is_replaced: bool,
     _lock: File,
 }
 
@@ -510,7 +519,8 @@ impl Restores {
             was_set_up = is_set_up(&mut live).await?;
         }
         let mut change = new.begin().await?;
-        let choice = Choice::make(&self.keeper, record, &backup, &mut change).await?;
+        let choice =
+            Choice::make(&self.keeper, record, &backup, name == REPLACED, &mut change).await?;
         let (gone, gone_names) = gone(&choice.record, live, &mut change).await?;
         // Tried out, to know who can sign in afterwards. It is done for real at the next start.
         apply(
@@ -542,6 +552,7 @@ impl Restores {
             change: choice.change,
             was_set_up,
             backup,
+            is_replaced: name == REPLACED,
             _lock: lock,
         })
     }
@@ -572,6 +583,7 @@ impl Restores {
         let is_confirmed = pending.plan.asks && nothing_revoked;
         let ready = Ready {
             backup: pending.backup,
+            is_replaced: pending.is_replaced,
             confirmed: is_confirmed.then_some(pending.change),
             at: clock::now(),
             by,
@@ -696,8 +708,6 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     if config.join(DATABASE).exists() {
         match db::open(config).await {
             Ok(db) => {
-                // Also brings back what a power cut took from the database but not from the record.
-                keeper.save(&db).await?;
                 let mut old = db.begin().await?;
                 live = Some(Record::of(&mut old).await?);
                 swap.old = Some(Manifest::of(&mut old, ready.at).await?);
@@ -712,7 +722,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     step("read the live data");
     let new = db::open_copy(&work.join(DATABASE)).await?;
     let mut change = new.begin().await?;
-    let choice = Choice::make(&keeper, live, &ready.backup, &mut change).await?;
+    let choice = Choice::make(&keeper, live, &ready.backup, ready.is_replaced, &mut change).await?;
     let case = choice.case(ready.confirmed);
     apply(&mut change, &choice.record, case, ready.backup.change).await?;
     // Once, also when this is done again after a crash.
@@ -911,7 +921,11 @@ const CANT_USE: &str = "This backup can't be restored: it is damaged, or not a b
 pub async fn prepare_for(app: &App, name: String) -> Result<Json<Plan>, Failure> {
     let folders = &app.restores.settings.folders;
     app.restores.expire(app.clock.now()).await;
-    if name != REPLACED && backup::find(folders, &name).is_err() {
+    let is_there = match &*name {
+        REPLACED => folders.config.join(REPLACED).join(MANIFEST).exists(),
+        name => backup::find(folders, name).is_ok(),
+    };
+    if !is_there {
         return Err(backup::no_backup());
     }
     // Its own task, so a visitor who leaves can't stop it halfway.
@@ -1743,6 +1757,12 @@ mod tests {
             .body;
         let sent = json!({"id": plan["id"], "nothing_revoked": true});
         with_code(&server, "POST /v1/setup/restore/start", sent).await;
+        // Until the server stops, nobody can set it up.
+        let first = json!({"name": "kim", "password": ADMIN_PASSWORD});
+        assert_eq!(
+            with_code(&server, "POST /v1/setup", first).await.status,
+            409
+        );
         old.add(&full.admin, "robin", "regular").await;
         old.app.record.copy(&old.app.db).await.unwrap();
         for file in fs::read_dir(old.backups()).unwrap() {
@@ -1870,6 +1890,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(line(&mut change, "x").await.off, [Reason::NeedsPassword]);
+
+        // And a person never takes the place of a household.
+        let mut record = Record::of(&mut change).await.unwrap();
+        let sam = &full.ids["sam"];
+        let swapped = record.accounts.iter_mut().find(|l| l.account_id == *sam);
+        swapped.unwrap().role = "household".to_owned();
+        let number = record.change;
+        apply(&mut change, &record, Case::Own, number)
+            .await
+            .unwrap();
+        let off = line(&mut change, sam).await.off;
+        assert!(off.contains(&Reason::RestoreReview));
+    }
+
+    #[tokio::test]
+    async fn going_back_from_another_servers_backup_switches_nobody_off() {
+        let mut full = Full::new().await;
+        let other = Full::new().await;
+        let backup = other.server.back_up().await;
+        let from = other.server.backups().join(&backup);
+        fs::copy(from, full.server.backups().join("other.zip")).unwrap();
+        let sent = json!({"backup": REPLACED});
+        let nothing = full.server.ask(&full.admin, "POST /v1/restore", sent);
+        assert_eq!(nothing.await.status, 404);
+
+        let (plan, _) = full.restore("other.zip", Value::Null).await;
+        assert_eq!(plan["record_from"], "nowhere");
+        // Everyone here now, though the other server never had them.
+        assert_eq!(plan["gone_names"], json!(["alex", "home", "sam"]));
+        full.server.recover("alex").await;
+        full.admin = full.server.admin().await;
+        let (plan, _) = full.restore(REPLACED, Value::Null).await;
+        assert_eq!(plan["record_from"], "this_machine");
+        let all_on = json!({"alex": [], "home": [], "sam": []});
+        assert_eq!(off(&full.server).await, all_on);
+        assert_eq!(status(&full.server, &full.sams_key).await, 200);
     }
 
     #[tokio::test]

@@ -104,6 +104,28 @@ smoke6 outside outside
 NETWORKS
 [ "$failed" = 0 ]
 
+echo "== a backup, and a restore that starts again in place"
+docker run -d --name smoke -v smoke-config:/config "$image" >/dev/null
+healthy "before the backup"
+recover() { docker exec -i smoke rustfin recover-admin "$1" <<<"seven green lamps by the harbour"; }
+accounts() { docker cp smoke:/config/access-record.json - | tar -xO | jq '.accounts | length'; }
+recover alex
+backup=$(docker exec smoke rustfin backup | grep -oE '[^/]+\.zip$')
+recover sam
+[ "$(accounts)" = 2 ]
+docker exec -i smoke rustfin restore "$backup" <<<yes
+for _ in $(seq 60); do
+  grep -q "the backup is restored" <<<"$(docker logs smoke 2>&1)" && docker exec smoke rustfin health 2>/dev/null && break
+  sleep 1
+done
+docker logs smoke 2>&1 | grep "the backup is restored"
+healthy "after the restore"
+[ "$(docker inspect -f '{{.RestartCount}}' smoke)" = 0 ]
+docker cp smoke:/config "$dir/restored" >/dev/null
+[ "$(sqlite3 "$dir/restored/rustfin.db" 'SELECT group_concat(name) FROM accounts')" = alex ]
+stops_cleanly
+docker rm smoke >/dev/null
+
 echo "== as a careful owner: another user, read-only program files and media, no extra rights"
 mkdir "$dir/config" "$dir/media" && sudo chown 12345:23456 "$dir/config"
 docker run -d --name smoke --user 12345:23456 --read-only --cap-drop ALL --security-opt no-new-privileges \

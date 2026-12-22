@@ -755,7 +755,8 @@ mod tests {
             .unwrap()
             .map(|f| f.unwrap().path())
             .collect();
-        let endless = vec![b' '; 2 * 1024 * 1024];
+        // Right in all but their size.
+        let endless = |data: &[u8]| [data, &vec![b' '; 2 * 1024 * 1024]].concat();
         let with = |index: usize, file: (&'static str, &[u8])| {
             let mut files = whole
                 .map(|(name, data)| (name.to_owned(), data.to_vec()))
@@ -774,8 +775,8 @@ mod tests {
             ("full path", with(2, ("/tmp/rustfin.db", &database))),
             ("one more", more),
             ("many", many),
-            ("large manifest", with(0, (MANIFEST, &endless))),
-            ("large settings", with(1, (SETTINGS, &endless))),
+            ("large manifest", with(0, (MANIFEST, &endless(&manifest)))),
+            ("large settings", with(1, (SETTINGS, &endless(&settings)))),
             ("no JSON", with(1, (SETTINGS, b"{"))),
             ("a setting of the machine", with(1, (SETTINGS, machine))),
             ("no database", with(2, (DATABASE, b"hello"))),

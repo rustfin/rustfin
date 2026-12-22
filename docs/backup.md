@@ -1,0 +1,109 @@
+# Backup and restore
+
+A backup is one file with your server's accounts, libraries, activity and other data, and the settings that aren't about the machine. This guide is about making one, keeping it safe, and putting it back.
+
+With Docker, put `docker exec <container>` in front of each command below, and `docker exec -i <container>` in front of `rustfin restore`. Without Docker, run them on the server's machine, as the server's user and with the same settings.
+
+## Who can read the backups folder
+
+**Treat the backups folder like your passwords.**
+
+- Whoever can **read** it can guess PINs and weak passwords at full speed: the backup holds them as hashes, and a PIN of 4 digits has only 10,000 possibilities. It also holds names, and the addresses people signed in from.
+- Whoever can **change** it can make themselves admin at the next restore.
+
+The server makes every backup readable by its own user only. A network share or a cloud drive can have other rules, so check who gets in there.
+
+## Where backups go
+
+They go to `backups` in the config folder, unless you set `folders.backups`. That is the same disk as your data, so both are lost when the disk breaks. The server warns about that (`GET /v1/warnings`). Better is a folder on another disk or machine.
+
+In Docker, attach that folder and name it:
+
+```bash
+docker run ... -v /path/on/another/disk:/backups -e RUSTFIN_FOLDERS__BACKUPS=/backups ...
+```
+
+The folder has to be there and writable when the server starts.
+
+## Make one
+
+```bash
+rustfin backup                  # also while the server runs
+rustfin backup list
+rustfin backup remove <name>
+```
+
+An admin can do the same through `/v1/backups`. The server doesn't make backups by itself yet.
+
+**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries, people's own settings, activity, when jobs last ran, and the settings `http.allowed_websites`, `log.format` and `log.level`.
+
+**Never in a backup:** signed-in devices, and invites and reset links. Keys and certificates won't be either, once the server has them.
+
+## The access record
+
+A backup is old the moment it is made. If you remove someone and then restore an older backup, they must not get back in. So the server keeps a small list of who may do what **now**: `access-record.json` in the config folder, and a copy beside the backups called `access-record-<server ID>.json`. It has no names and no passwords. **When you move or copy your backups, take the copy along.**
+
+- The server answers "done" to a change of someone's access only after the list in the config folder is written.
+- If the copy can't be written, the change still counts. The server tries again every minute, and a warning says since when the copy is behind.
+- A copy that knows of more changes than the server is never overwritten. The warning then shows both dates. It means that this server's data is old, for example because it is the machine you replaced. Restoring the newest backup fixes it.
+
+## Restore
+
+```bash
+rustfin restore <name>
+```
+
+It first checks the backup and says what it would do: the date, who will be gone, and whether an admin will be able to sign in. Nothing changes until you answer, and after 15 minutes without an answer it stops. The backup has to be in the backups folder.
+
+After your yes, a running server stops answering, starts again with the restored data and is back within seconds. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
+
+Admins can also restore through `/v1/restore`, and a new server can through `/v1/setup/restore`, with the setup code. The page for that comes later.
+
+### What everyone may do afterwards
+
+Everyone is signed out, and all invites and reset links have ended. Each person gets only what **both** the backup and the access record allow: the lower rating cap, the libraries in both, admin only if both say so. What you gave someone after the backup is not in it, so give it again.
+
+| Since the backup | After the restore |
+|---|---|
+| Someone was removed | Back in the list, but off until an admin allows them |
+| Someone joined | Gone |
+| Someone has another password | Off until they set a new one with a reset link |
+| A PIN is new or was changed or removed | No PIN works. The profile asks for the password until there is a new PIN |
+| An API key was removed | Stays removed |
+| An API key was made | Not in the backup, so it doesn't work |
+
+Which list counts depends on what the server finds:
+
+1. **This machine's own list is the newest.** It is used without a question.
+2. **The copy or the backup itself is newer**, as on a new machine. You see its date and are asked whether anyone was removed, or anything taken away, after that. If you say nothing was, that list is used. All API keys stop working, so make new ones.
+3. **There is no list for this server, or you don't say yes to the question.** Then every account is off until an admin allows it, all API keys stop working and no old PIN works. Admins need a new password too.
+
+### When no admin can sign in
+
+The command says so before and after the restore. Once the server is back, run:
+
+```bash
+rustfin recover-admin <name>
+```
+
+Then look at `GET /v1/restored-accounts`. It lists who waits for an admin, who needs a new password and who needs a new PIN. `POST /v1/accounts/{id}/allow` lets one person in, and `POST /v1/restored-accounts/allow` lets in everyone except those who were removed after the backup was made. Other admins also need a link from `POST /v1/accounts/{id}/reset-link`.
+
+### Undo a wrong restore
+
+What was replaced is kept in `replaced` in the config folder until the next restore:
+
+```bash
+rustfin restore replaced
+```
+
+That is a restore too: everyone is signed out again, and what was taken away in the meantime stays away. The data of a server that was never set up is not kept.
+
+### What stays with the machine
+
+The address and port, the folders, `http.public_address`, `http.trusted_proxies`, `http.home_networks` and `ffmpeg_path` stay as they are. On a new machine, set them there.
+
+### Which backups work
+
+A backup from an older Rustfin is brought up to date. One from a newer Rustfin is refused: update the server first. A backup of another server works too, and this server then takes that server's place. The server refuses a file that is damaged, or whose database isn't built exactly like one of ours. That protects the machine, but it can't tell who changed the accounts inside: see the first part of this guide.
+
+Unpacked, the database in a backup can have up to 8 GiB.
