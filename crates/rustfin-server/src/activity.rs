@@ -55,9 +55,13 @@ pub enum What {
     ResetLinkUsed,
     PinSet,
     PinRemoved,
+    /// About the title.
+    PlaybackStarted,
+    /// By an admin. About the person who was watching.
+    PlaybackStopped,
 }
 
-/// An ID and a name. The name is kept because the account or library can be removed later. Empty
+/// An ID and a name. The name is kept because the account, library or title can be removed later. Empty
 /// text is none: a setting has no ID, an invite no name.
 pub type Named<'a> = (&'a str, &'a str);
 
@@ -95,7 +99,7 @@ struct Activity {
     /// Milliseconds since 1970.
     at: i64,
     what: What,
-    /// The account, library or unused invite it is about. None for a setting, for the server
+    /// The account, library, title or unused invite it is about. None for a setting, for the server
     /// itself, and for a refused sign-in with a name nobody has.
     subject_id: Option<String>,
     /// What it was called then.

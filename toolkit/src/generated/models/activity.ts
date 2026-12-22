@@ -25,7 +25,7 @@ export interface Activity {
   by_name?: string | null;
   id: number;
   /**
-     * The account, library or unused invite it is about. None for a setting, for the server
+     * The account, library, title or unused invite it is about. None for a setting, for the server
      * itself, and for a refused sign-in with a name nobody has.
      * @nullable
      */

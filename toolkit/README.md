@@ -37,6 +37,7 @@ setTimeout(stop, 60_000);
 - `openProfile` and `leaveProfile` give the device a new `token`. The client goes on with it by itself, but save it: the old one stopped working. After a cookie sign-in it is `null`, and the browser has the new cookie.
 - The client sends the number of the last person the server named, so an old screen never acts for someone else. When the server refuses that, or a profile closed by itself, it calls `onProfileChanged` from `createClient`: call `getMe` and show who is there now. A saved token needs `getMe` first, too.
 - A grown-up's profile closes after 4 hours without use. Pass `background` to every call the app makes by itself, such as `client.listLibraries(background)`, or it never does.
+- **To play a title**, call `startPlayback`, put the server's address in front of the `address` it returns, and give that to a player, TV or Chromecast. When the player stops, `getPlayback` says why. After `silence` or `time_limit` call `renewPass` for a new address. After anything else, wait for the person.
 - Save the token as you would a password. `createToken` returns it only once, and `signIn` is for Rustfin's own web app, which gets a cookie instead.
 - A `password_needed` error means: let the person type their own password, send it with `confirmPassword`, and try again.
 - A website on another address than the server must be in the server's `http.allowed_websites` setting.

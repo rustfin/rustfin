@@ -15,7 +15,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
 
-use crate::{clock, links, sessions};
+use crate::{clock, links, playback, sessions};
 
 const FILE: &str = "rustfin.db";
 
@@ -122,6 +122,7 @@ pub async fn change(db: &SqlitePool) -> sqlx::Result<Transaction<'static, Sqlite
 pub async fn upkeep(db: SqlitePool) -> Result<()> {
     sessions::remove_ended(&db, clock::now()).await?;
     links::remove_ended(&db, clock::now()).await?;
+    playback::remove_ended(&db, clock::now()).await?;
     // 0x10000 checks every table. Without it, only those this one connection has used are looked at.
     sqlx::query("PRAGMA optimize = 0x10002")
         .execute(&db)

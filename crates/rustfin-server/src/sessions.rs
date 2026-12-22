@@ -490,6 +490,43 @@ pub async fn find(
     }))
 }
 
+/// For a video pass, by the public ID of the sign-in or API key: its switch number, which a key has none
+/// of. None: it has ended.
+pub async fn switch_number(
+    db: &mut SqliteConnection,
+    id: &str,
+    now: i64,
+) -> sqlx::Result<Option<Option<i64>>> {
+    sqlx::query_scalar(
+        "SELECT switch_number FROM sessions WHERE id = ?1 AND used_at > ?2 AND created_at > ?3
+         UNION ALL SELECT NULL FROM api_keys WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(now - UNUSED)
+    .bind(now - LONGEST)
+    .fetch_optional(db)
+    .await
+}
+
+/// Playing counts as use of the profile it was started from, so that doesn't close during a film. Only on
+/// a household's device: no other has a profile that closes.
+pub async fn save_watching(
+    db: &mut SqliteConnection,
+    id: &str,
+    switch_number: Option<i64>,
+    now: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions SET used_at = ? WHERE id = ? AND switch_number = ? AND watching_id IS NOT NULL",
+    )
+    .bind(now)
+    .bind(id)
+    .bind(switch_number)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub async fn remove_ended(db: &SqlitePool, now: i64) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE used_at <= ? OR created_at <= ?")
         .bind(now - UNUSED)
@@ -773,7 +810,7 @@ mod tests {
         "POST /v1/reset-password",
     ];
     /// Everyone who is signed in may call these. Everything else is for admins.
-    const FOR_EVERYONE: [&str; 14] = [
+    const FOR_EVERYONE: [&str; 20] = [
         "GET /v1/live",
         "GET /v1/me",
         "POST /v1/me/password",
@@ -788,6 +825,12 @@ mod tests {
         "GET /v1/me/api-keys",
         "POST /v1/me/api-keys",
         "DELETE /v1/me/api-keys/{id}",
+        "POST /v1/me/playback",
+        "GET /v1/me/playback/{id}",
+        "DELETE /v1/me/playback/{id}",
+        "POST /v1/me/playback/{id}/pass",
+        "GET /v1/me/device/abilities",
+        "PUT /v1/me/device/abilities",
     ];
     /// These ask for the password again, although they are for everyone.
     const AFTER_PASSWORD: [&str; 4] = [
@@ -805,7 +848,7 @@ mod tests {
     /// These work without the switch number, and for a household also while nobody is picked.
     const FROM_ANY_SCREEN: [&str; 2] = ["GET /v1/me", "POST /v1/sign-out"];
     /// An API key may call these, and nothing else.
-    const FOR_KEYS: [&str; 7] = [
+    const FOR_KEYS: [&str; 13] = [
         "GET /v1/live",
         "GET /v1/me",
         "GET /v1/libraries",
@@ -813,9 +856,15 @@ mod tests {
         "PATCH /v1/me/settings",
         "GET /v1/jobs",
         "POST /v1/jobs/{name}/start",
+        "POST /v1/me/playback",
+        "GET /v1/me/playback/{id}",
+        "DELETE /v1/me/playback/{id}",
+        "POST /v1/me/playback/{id}/pass",
+        "GET /v1/playback",
+        "DELETE /v1/playback/{id}",
     ];
     /// An admin may call these without typing their password again.
-    const WITHOUT_PASSWORD: [&str; 9] = [
+    const WITHOUT_PASSWORD: [&str; 11] = [
         "GET /v1/accounts",
         "GET /v1/devices",
         "DELETE /v1/devices/{id}",
@@ -825,6 +874,8 @@ mod tests {
         "GET /v1/settings",
         "GET /v1/jobs",
         "POST /v1/jobs/{name}/start",
+        "GET /v1/playback",
+        "DELETE /v1/playback/{id}",
     ];
 
     #[tokio::test]

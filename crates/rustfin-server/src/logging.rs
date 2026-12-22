@@ -307,6 +307,36 @@ mod tests {
             assert!(!answer.body.to_string().contains("rf_"), "{what}");
         }
 
+        // A video pass, in the address where it belongs and in others, working and stopped.
+        let library = server.add_library(&admin, "Films").await;
+        server.add_title(&library, "film", None, b"film").await;
+        let new = json!({"title_id": "film"});
+        let made = server.ask(&admin, "POST /v1/me/playback", new).await;
+        let id = made.body["id"].as_str().unwrap();
+        let pass = "rf_v_MARKED-pass";
+        sqlx::query("UPDATE playbacks SET pass_hash = ? WHERE id = ?")
+            .bind(&Sha256::digest(pass)[..])
+            .bind(id)
+            .execute(&server.app.db)
+            .await
+            .unwrap();
+        for (what, body, status) in [
+            (&*format!("GET /s/{pass}/video"), Value::Null, 200),
+            (&*format!("GET /s/{pass}/{pass}?{pass}"), Value::Null, 404),
+            (&*format!("GET /v1/me/playback/{pass}"), Value::Null, 404),
+            (
+                &*format!("POST /v1/me/playback/{pass}/pass"),
+                Value::Null,
+                404,
+            ),
+            ("POST /v1/me/playback", json!({"title_id": pass}), 404),
+            (&*format!("DELETE /v1/playback/{id}"), Value::Null, 204),
+            (&*format!("GET /s/{pass}/video"), Value::Null, 404),
+        ] {
+            let answer = server.ask(&admin, what, body).await;
+            assert_eq!(answer.status, status, "{what}: {}", answer.body);
+        }
+
         // Setting up, on a server that still waits for it.
         let server = crate::testing::TestServer::not_set_up(&Default::default()).await;
         let sent = json!({"code": PASSWORD, "name": PASSWORD, "password": PASSWORD});
@@ -370,6 +400,8 @@ mod tests {
                 "logging.rs:",
                 "/panic/{text}",
                 "/s/{pass}/{file}",
+                "/s/{pass}/video",
+                "/v1/me/playback/{id}/pass",
                 "unmatched",
                 "/v1/server",
                 "/v1/me/password",

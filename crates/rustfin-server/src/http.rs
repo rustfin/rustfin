@@ -14,8 +14,9 @@ use axum::{
     http::{
         HeaderValue, Method, StatusCode,
         header::{
-            AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
-            HeaderName, REFERRER_POLICY, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS,
+            ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE,
+            CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, REFERRER_POLICY, RETRY_AFTER,
+            X_CONTENT_TYPE_OPTIONS,
         },
     },
     middleware::{self, Next},
@@ -27,13 +28,15 @@ use serde_json::json;
 use socket2::{Domain, Socket, Type};
 use sqlx::SqlitePool;
 use tower_http::{
-    catch_panic::CatchPanicLayer, cors::CorsLayer, limit::RequestBodyLimitLayer,
+    catch_panic::CatchPanicLayer,
+    cors::{self, AllowHeaders, CorsLayer},
+    limit::RequestBodyLimitLayer,
     timeout::TimeoutLayer,
 };
 
 use crate::{
     api::{self, ApiError, App},
-    sessions,
+    playback, sessions,
     settings::Http,
     web,
 };
@@ -105,7 +108,13 @@ pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
     // website needs a token of its own.
     let cors = CorsLayer::new()
         .allow_origin(websites)
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::PUT,
+            Method::DELETE,
+        ])
         // `last-event-id` is how a live updates client says where it was cut off.
         .allow_headers([
             AUTHORIZATION,
@@ -116,14 +125,23 @@ pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
         ])
         // Browsers hide it otherwise, and then an app can't say how long to wait.
         .expose_headers([RETRY_AFTER]);
+    // Any website, because a Chromecast asks from its own. It gets nothing without a pass in the
+    // address, and no answer depends on a header it is allowed to send.
+    let videos_cors = CorsLayer::new()
+        .allow_origin(cors::Any)
+        .allow_methods([Method::GET, Method::HEAD])
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers([ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE]);
+    let videos = with_limits(playback::files(app.clone())).layer(videos_cors);
     let v1 = with_limits(api::router(app)).layer(cors);
     let others = Router::new()
         .route("/health", get(health))
         .with_state(db)
-        // `nest` leaves this one address out, and it must not become a page.
+        // `nest` leaves these two addresses out, and they must not become a page.
         .route("/v1/", any(async || StatusCode::NOT_FOUND))
+        .route("/s/", any(async || StatusCode::NOT_FOUND))
         .fallback(get(web::file));
-    with_limits(others).nest("/v1", v1)
+    with_limits(others).nest("/v1", v1).nest("/s", videos)
 }
 
 /// Puts what every request goes through around `routes`. The last layer is the outermost.
@@ -351,6 +369,15 @@ pub mod tests {
             }
         }
         assert_eq!(allowed(Method::GET, "/health", listed).await, None);
+        let preflight = Request::options("/v1/server")
+            .header("origin", listed)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(preflight).await.unwrap();
+        assert_eq!(
+            response.headers()["access-control-allow-methods"],
+            "GET,POST,PATCH,PUT,DELETE"
+        );
 
         let mut big = from_home("/v1/server");
         big.headers_mut()
@@ -375,6 +402,8 @@ pub mod tests {
             "/v1/openapi.json",
             "/v1/nowhere",
             "/v1/",
+            "/s/",
+            "/s/nowhere",
             "/health",
             "/_app/nowhere.js",
         ] {

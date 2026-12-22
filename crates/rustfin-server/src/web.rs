@@ -38,7 +38,7 @@ const HEADERS: [(HeaderName, HeaderValue); 3] = [
 #[allow_missing = true]
 struct Files;
 
-/// Answers every address that is neither `/v1` nor `/health`. One without a file gets the start
+/// Answers every address outside `/v1`, `/s` and `/health`. One without a file gets the start
 /// page: the app itself knows its pages, and says so when there is none.
 pub async fn file(uri: Uri, headers: HeaderMap) -> Response {
     let asked = uri.path().trim_start_matches('/');
