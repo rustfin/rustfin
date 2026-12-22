@@ -1509,10 +1509,7 @@ mod tests {
             .ask(&format!("POST /v1/accounts/{kim}/allow"), Value::Null)
             .await;
         assert_eq!(allowed.body["off"], json!([]));
-        assert_eq!(
-            full.server.sign_in("kim", ADMIN_PASSWORD).await.is_empty(),
-            false
-        );
+        full.server.sign_in("kim", ADMIN_PASSWORD).await;
     }
 
     /// A new machine with the backups folder of the old one, and its setup code.

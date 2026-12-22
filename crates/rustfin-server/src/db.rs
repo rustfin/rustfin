@@ -116,13 +116,16 @@ pub fn knows(version: i64) -> bool {
 
 /// An empty database in memory with only these changes to its structure, to compare another one with.
 pub async fn empty_with(versions: &[i64]) -> Result<SqlitePool> {
-    let known = MIGRATIONS.iter().filter(|m| versions.contains(&m.version));
-    let db = SqlitePoolOptions::new().max_connections(1);
-    let db = db.connect("sqlite::memory:").await?;
-    Migrator::with_migrations(known.cloned().collect())
-        .run(&db)
-        .await?;
+    let one = SqlitePoolOptions::new().max_connections(1);
+    let db = one.connect("sqlite::memory:").await?;
+    change_structure(&db, versions).await?;
     Ok(db)
+}
+
+pub async fn change_structure(db: &SqlitePool, versions: &[i64]) -> Result<()> {
+    let wanted = MIGRATIONS.iter().filter(|m| versions.contains(&m.version));
+    let wanted = Migrator::with_migrations(wanted.cloned().collect());
+    Ok(wanted.run(db).await?)
 }
 
 /// Brings a checked copy up to date.

@@ -757,13 +757,17 @@ mod tests {
             .collect();
         let endless = vec![b' '; 2 * 1024 * 1024];
         let with = |index: usize, file: (&'static str, &[u8])| {
-            let mut files = whole.map(|(name, data)| (name, data.to_vec())).to_vec();
-            files[index] = (file.0, file.1.to_vec());
+            let mut files = whole
+                .map(|(name, data)| (name.to_owned(), data.to_vec()))
+                .to_vec();
+            files[index] = (file.0.to_owned(), file.1.to_vec());
             files
         };
         let mut more = with(0, whole[0]);
-        more.push(("../../evil", b"evil".to_vec()));
-        let many: Vec<_> = (0..5000).map(|_| (MANIFEST, manifest.clone())).collect();
+        more.push(("../../evil".to_owned(), b"evil".to_vec()));
+        let many = (0..5000)
+            .map(|n| (n.to_string(), manifest.clone()))
+            .collect();
         let machine = br#"{"ffmpeg_path": "/bin/sh"}"#;
         for (what, files) in [
             ("climbs out", with(2, ("../rustfin.db", &database))),
@@ -777,7 +781,10 @@ mod tests {
             ("no database", with(2, (DATABASE, b"hello"))),
             ("empty", Vec::new()),
         ] {
-            let files: Vec<_> = files.iter().map(|(name, data)| (*name, &**data)).collect();
+            let files: Vec<_> = files
+                .iter()
+                .map(|(name, data)| (&**name, &**data))
+                .collect();
             archive(&at("bad.zip"), &files);
             let (status, message) = try_restore(&server, "bad.zip").await;
             assert_eq!(status, 409, "{what}");
@@ -838,13 +845,10 @@ mod tests {
     #[tokio::test]
     async fn a_database_that_is_not_built_like_ours_is_refused() {
         let server = TestServer::new().await;
+        // It adds tables of SQLite's own, which must not come along.
+        db::upkeep(server.app.db.clone()).await.unwrap();
         let good = server.back_up().await;
-        assert_eq!(
-            with_database(&server, &good, &["ANALYZE; DROP TABLE sqlite_stat1"])
-                .await
-                .0,
-            200
-        );
+        assert_eq!(with_database(&server, &good, &[]).await.0, 200);
         for changes in [
             "CREATE TRIGGER t AFTER INSERT ON sessions BEGIN UPDATE accounts SET role = 'admin'; END",
             "CREATE VIEW v AS SELECT * FROM accounts",
@@ -928,7 +932,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join(DATABASE);
         let versions = vec![1, 2, 3, 4, 5];
-        let old = db::empty_with(&versions).await.unwrap();
+        fs::write(&path, "").unwrap();
+        let old = db::open_copy(&path).await.unwrap();
+        db::change_structure(&old, &versions).await.unwrap();
         let id = server_id(&server.app.db).await.unwrap();
         let hash: (String, String) =
             sqlx::query_as("SELECT password_hash, password_stamp FROM accounts")
@@ -960,11 +966,7 @@ mod tests {
             .execute(&old)
             .await
             .unwrap();
-        sqlx::query("VACUUM INTO ?")
-            .bind(path.to_str())
-            .execute(&old)
-            .await
-            .unwrap();
+        old.close().await;
         let manifest = Manifest {
             format: FORMAT,
             server: id,
