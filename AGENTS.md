@@ -24,6 +24,14 @@ cargo audit             # RustSec advisories against Cargo.lock (cargo install -
 
 CI (`.github/workflows/ci.yml`) runs all of these except `cargo run` and `cargo build` (clippy and test already compile everything) on every pull request, on every push to `main`, and weekly. Its jobs are `check`, `audit` and `deny`.
 
+`.github/workflows/build.yml` builds the Linux program and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
+
+```bash
+cargo build --release
+install -D target/release/rustfin docker/dist/rustfin-amd64   # rustfin-arm64 on ARM
+docker build -t rustfin docker
+```
+
 ## Layout
 
 - `crates/` — the Rust workspace members. `crates/rustfin-server` builds the `rustfin` binary:
@@ -39,6 +47,7 @@ CI (`.github/workflows/ci.yml`) runs all of these except `cargo run` and `cargo 
   | `migrations/` | Built into the program. Never edit one that was released: add a new one |
   | `tests/` | Start the real program on a temporary folder |
 
+- `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
 - `docs/decisions/` — one numbered record per decision, listed in its README.
 - `docs/flows/`: TLA+ models and charts of the account, restore, link, profile and video pass rules. The spec wins where a model differs.
@@ -72,7 +81,7 @@ Which dependency licenses each part may use (the maintainer's rule, 2026-12-17):
 
 ## Deploy
 
-Nothing deploys yet. There is no release and no hosted service.
+Nothing deploys yet. There is no release and no hosted service. The private `edge` image follows `main`.
 
 ### Rollback
 
