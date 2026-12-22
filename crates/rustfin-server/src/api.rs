@@ -20,6 +20,7 @@ use axum::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::SqlitePool;
+use tokio::sync::watch;
 use utoipa::{
     IntoResponses, Modify, OpenApi, ToSchema,
     openapi::{
@@ -30,12 +31,15 @@ use utoipa::{
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    accounts,
+    account_settings, accounts, activity, api_keys,
     clock::Clock,
+    edit_settings::{self, Running},
+    jobs::{self, JobList},
     live::{self, Live},
+    logs,
     passwords::Passwords,
     sessions,
-    settings::Http,
+    settings::Settings,
     setup::{self, Setup},
     sign_in,
     tries::Tries,
@@ -47,25 +51,35 @@ use crate::{
 pub struct App {
     pub db: SqlitePool,
     pub clock: Clock,
+    pub jobs: JobList,
     pub live: Live,
+    pub log_folder: Arc<FilePath>,
     pub passwords: Passwords,
     pub public_address: Option<Arc<str>>,
+    /// True once an admin wants the server to stop and start again.
+    pub restart: watch::Sender<bool>,
+    pub settings: Arc<Running>,
     pub setup: Arc<Setup>,
     pub tries: Arc<Tries>,
     pub visitors: Arc<Visitors>,
 }
 
 impl App {
-    pub fn new(settings: &Http, config_folder: &FilePath, db: SqlitePool) -> Self {
+    pub fn new(settings: &Settings, db: SqlitePool) -> Self {
+        let http = &settings.http;
         Self {
             db,
             clock: Clock::default(),
+            jobs: JobList::default(),
             live: Live::new(),
+            log_folder: settings.folders.logs().into(),
             passwords: Passwords::new(),
-            public_address: settings.public_address.as_deref().map(Into::into),
-            setup: Arc::new(Setup::new(config_folder)),
+            public_address: http.public_address.as_deref().map(Into::into),
+            restart: watch::Sender::new(false),
+            settings: Arc::new(Running::new(settings)),
+            setup: Arc::new(Setup::new(&settings.folders.config)),
             tries: Arc::default(),
-            visitors: Arc::new(Visitors::new(settings)),
+            visitors: Arc::new(Visitors::new(http)),
         }
     }
 }
@@ -93,7 +107,7 @@ impl Modify for SignInWithToken {
         let token = HttpBuilder::new()
             .scheme(HttpAuthScheme::Bearer)
             .description(Some(
-                "A token from `createToken`. Rustfin's own web app signs in with a cookie instead.",
+                "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead.",
             ))
             .build();
         let components = description.components.get_or_insert_default();
@@ -111,6 +125,12 @@ fn routes() -> OpenApiRouter<App> {
         .merge(sign_in::routes())
         .merge(sessions::routes())
         .merge(accounts::routes())
+        .merge(api_keys::routes())
+        .merge(account_settings::routes())
+        .merge(activity::routes())
+        .merge(jobs::routes())
+        .merge(logs::routes())
+        .merge(edit_settings::routes())
 }
 
 pub fn router(app: App) -> Router {
@@ -368,6 +388,15 @@ impl IntoResponses for InputErrors {
             (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Not sent as JSON"),
             (StatusCode::UNPROCESSABLE_ENTITY, "Not the JSON this needs"),
         ])
+    }
+}
+
+/// What axum's `Query` can answer. A route that takes one names it in its `responses`.
+pub enum QueryErrors {}
+
+impl IntoResponses for QueryErrors {
+    fn responses() -> BTreeMap<String, RefOr<utoipa::openapi::Response>> {
+        errors([(StatusCode::BAD_REQUEST, "Something after the ? is wrong")])
     }
 }
 

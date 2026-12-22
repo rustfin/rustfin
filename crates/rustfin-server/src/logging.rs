@@ -1,21 +1,31 @@
 //! The log, and what keeps secrets out of it.
 
 use std::{
+    fs::{self, File, OpenOptions},
     io::{self, IsTerminal, Write},
-    sync::LazyLock,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
 };
 
+use anyhow::{Context, Result};
 use regex::Regex;
-use tracing_subscriber::EnvFilter;
+use time::OffsetDateTime;
+use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::settings::{Log, LogFormat, LogLevel};
+use crate::{
+    clock::now,
+    settings::{Log, LogFormat, LogLevel},
+};
 
 /// Holds a password, token or key. It prints as `[REDACTED]` and can't be written as text or JSON.
 /// Reading it takes `expose_secret`, which `clippy.toml` allows only where a line says why.
 pub type Secret = secrecy::SecretString;
 
-/// Sends the log to stderr, and panics to the log.
-pub fn init(settings: &Log) {
+const DAYS_KEPT: usize = 7;
+
+/// Sends the log to stderr and to a file in `folder`, and panics to the log.
+pub fn init(settings: &Log, folder: &Path) -> Result<()> {
     let own_level = match settings.level {
         LogLevel::Error => "error",
         LogLevel::Warn => "warn",
@@ -25,15 +35,27 @@ pub fn init(settings: &Log) {
     };
     // Other crates stay at warn: at lower levels some of them write whole addresses and headers.
     let filter = EnvFilter::new(format!("warn,rustfin={own_level}"));
-    let log = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let console = tracing_subscriber::fmt::layer()
         .with_writer(|| Redacted(io::stderr()))
         // It would say on stderr that stderr can't be written to. That panics, which ends the server.
         .log_internal_errors(false);
-    match settings.format {
-        LogFormat::Text => log.with_ansi(io::stderr().is_terminal()).init(),
-        LogFormat::Json => log.json().init(),
-    }
+    let console = match settings.format {
+        LogFormat::Text => console.with_ansi(io::stderr().is_terminal()).boxed(),
+        LogFormat::Json => console.json().boxed(),
+    };
+    let file = DailyFile::open(folder, now())
+        .with_context(|| format!("can't write the log in {}", folder.display()))?;
+    // Always JSON, whatever the console gets: `logs.rs` reads it back.
+    let file = tracing_subscriber::fmt::layer()
+        .with_writer(Mutex::new(Redacted(file)))
+        // A line that can't be written, on a full disk for example, is still on the console.
+        .log_internal_errors(false)
+        .json();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(console)
+        .with(file)
+        .init();
     std::panic::set_hook(Box::new(|panic| {
         let location = panic.location().map(ToString::to_string);
         tracing::error!(
@@ -41,6 +63,7 @@ pub fn init(settings: &Log) {
             "panic (its message is left out: it can hold private data)"
         );
     }));
+    Ok(())
 }
 
 /// Shortens every Rustfin token (`rf_k_abc…`) to its prefix, wherever it is in the text.
@@ -66,15 +89,115 @@ impl<W: Write> Write for Redacted<W> {
     }
 }
 
+/// The log file of one day, in UTC, which goes on in the next day's by itself.
+struct DailyFile {
+    folder: PathBuf,
+    day: String,
+    file: File,
+}
+
+impl DailyFile {
+    fn open(folder: &Path, now: i64) -> io::Result<Self> {
+        let day = day(now);
+        let mut options = OpenOptions::new();
+        options.create(true).append(true).mode(0o600);
+        let file = options.open(day_file(folder, &day))?;
+        for old in days(folder)?.iter().skip(DAYS_KEPT) {
+            // One that can't be removed is no reason to have no log. The next day tries again.
+            let _ = fs::remove_file(day_file(folder, old));
+        }
+        Ok(Self {
+            folder: folder.to_owned(),
+            day,
+            file,
+        })
+    }
+
+    fn write_at(&mut self, now: i64, line: &[u8]) -> io::Result<()> {
+        if day(now) != self.day {
+            *self = Self::open(&self.folder, now)?;
+        }
+        self.file.write_all(line)
+    }
+}
+
+impl Write for DailyFile {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        self.write_at(now(), line)?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Such as `2026-12-21`.
+fn day(now: i64) -> String {
+    let time = OffsetDateTime::from_unix_timestamp(now / 1000);
+    time.unwrap_or(OffsetDateTime::UNIX_EPOCH)
+        .date()
+        .to_string()
+}
+
+pub fn day_file(folder: &Path, day: &str) -> PathBuf {
+    folder.join(format!("rustfin.{day}.log"))
+}
+
+pub fn is_day(text: &str) -> bool {
+    let form = "0000-00-00".bytes();
+    let fits = |(byte, form): (u8, u8)| byte == form || (form == b'0' && byte.is_ascii_digit());
+    text.len() == form.len() && text.bytes().zip(form).all(fits)
+}
+
+/// The days there are log files for, the newest first. Other files in the folder are not ours.
+pub fn days(folder: &Path) -> io::Result<Vec<String>> {
+    let mut days = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let name = entry?.file_name();
+        let day = name.to_str().and_then(|name| {
+            let day = name.strip_prefix("rustfin.")?.strip_suffix(".log")?;
+            Some(day).filter(|day| is_day(day))
+        });
+        days.extend(day.map(ToOwned::to_owned));
+    }
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(days)
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
 
     use axum::{Router, body::Body, http::Request, routing::get};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tower::ServiceExt;
 
     use super::*;
+    use crate::clock::DAY;
+
+    #[test]
+    fn a_file_a_day_and_only_the_newest_seven() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("rustfin.my-notes.log"), "").unwrap();
+        let mut file = DailyFile::open(folder.path(), 0).unwrap();
+        for n in 0..10 {
+            file.write_at(n * DAY, b"one\n").unwrap();
+            // A start on the same day goes on in the same file.
+            file = DailyFile::open(folder.path(), n * DAY).unwrap();
+            file.write_at(n * DAY + DAY - 1, b"two\n").unwrap();
+        }
+        let days = days(folder.path()).unwrap();
+        assert_eq!(
+            (days.len(), &*days[0], &*days[6]),
+            (7, "1970-01-10", "1970-01-04")
+        );
+        for day in days {
+            let text = fs::read_to_string(day_file(folder.path(), &day)).unwrap();
+            assert_eq!(text, "one\ntwo\n");
+        }
+        assert!(folder.path().join("rustfin.my-notes.log").exists());
+    }
 
     const TOKEN: &str = "rf_k_MARKED-token_1";
     // Has no prefix, so only the first line of defense can stop it.
@@ -89,10 +212,12 @@ mod tests {
             Ok("json") => LogFormat::Json,
             _ => LogFormat::Text,
         };
-        init(&Log {
+        let server = crate::testing::TestServer::new().await;
+        let log = Log {
             format,
             level: LogLevel::Trace,
-        });
+        };
+        init(&log, &server.app.log_folder).unwrap();
 
         let secret = Secret::from(PASSWORD);
         tracing::info!(?secret, "a secret in a field");
@@ -111,7 +236,6 @@ mod tests {
                 .route("/s/{pass}/{file}", get(async || "ok")),
         );
         // Signing in, right and wrong, with the secret in every field.
-        let server = crate::testing::TestServer::new().await;
         let admin = server.admin().await;
         for (what, body) in [
             (
@@ -131,6 +255,12 @@ mod tests {
             (
                 "POST /v1/accounts",
                 json!({"name": PASSWORD, "role": "regular", "password": PASSWORD}),
+            ),
+            ("POST /v1/me/api-keys", json!({"name": PASSWORD})),
+            ("PATCH /v1/settings/log.level", json!({"value": PASSWORD})),
+            (
+                "PATCH /v1/me/settings",
+                json!({"name": PASSWORD, "x": TOKEN}),
             ),
         ] {
             server.ask(&admin, what, body.clone()).await;
@@ -168,6 +298,19 @@ mod tests {
                 .body(Body::empty())
                 .unwrap();
             app.clone().oneshot(request).await.unwrap();
+        }
+
+        // Where else the log can be read. What is printed here is checked with the rest.
+        let answer = server.ask(&admin, "GET /v1/logs", Value::Null).await;
+        println!("the route: {}", answer.body);
+        for file in std::fs::read_dir(&*server.app.log_folder).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            println!("the file: {text}");
+            for expected in ["[REDACTED]", "bad key rf_k_…", "/panic/{text}"] {
+                assert!(text.contains(expected), "no {expected} in the file");
+                let route = answer.body.to_string();
+                assert!(route.contains(expected), "no {expected} from the route");
+            }
         }
     }
 

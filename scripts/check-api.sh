@@ -32,13 +32,13 @@ post accounts "{\"name\": \"sam\", \"role\": \"regular\", \"password\": \"$passw
 regular=$(token sam "$password")
 
 # Schemathesis reads event streams differently than we describe them: a test in live.rs checks those.
-# The other calls left out would sign the tester out.
+# The other calls left out would sign the tester out, or restart the server.
 check() {
   echo "== $1"
   shift
   uvx schemathesis@4.36.4 --config-file scripts/schemathesis.toml run api/openapi.json --url "http://127.0.0.1:$port" --checks all \
     --exclude-path /v1/live --exclude-operation-id signOut --exclude-operation-id signOutMyDevice \
-    --exclude-operation-id signOutDevice "$@"
+    --exclude-operation-id signOutDevice --exclude-operation-id restart "$@"
 }
 check "signed out"
 check "a regular user" -H "Authorization: Bearer $regular"

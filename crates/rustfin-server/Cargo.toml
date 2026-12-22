@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 argon2 = "0.6"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
 axum-extra = { version = "0.12", default-features = false, features = ["cookie"] }
 axum-server = "0.9"
 clap = { version = "4", features = ["derive", "env"] }
@@ -22,7 +22,7 @@ config = { version = "0.15", default-features = false, features = ["toml"] }
 data-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
-ipnet = "2"
+ipnet = { version = "2", features = ["serde"] }
 libc = "0.2"
 pbkdf2 = { version = "0.13", default-features = false, features = ["sha2"] }
 regex = { version = "1", default-features = false, features = ["std"] }
@@ -35,8 +35,9 @@ sha2 = "0.11"
 socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["json", "macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 subtle = "2"
-time = { version = "0.3", default-features = false }
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+toml_edit = "0.25"
 tower-http = { version = "0.7", features = ["catch-panic", "cors", "csrf", "limit", "timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

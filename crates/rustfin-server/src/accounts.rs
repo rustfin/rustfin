@@ -15,7 +15,7 @@ use crate::{
     db,
     logging::Secret,
     passwords::{NewPassword, good_enough},
-    sessions::{self, Admin, ConfirmedAdmin, SignedIn},
+    sessions::{self, Admin, ConfirmedAdmin, OrKey, SignedIn},
 };
 
 const LONGEST_NAME: usize = 64;
@@ -266,8 +266,11 @@ pub fn name_key(name: &str) -> String {
 }
 
 pub fn clean_name(name: &str) -> Result<String, Failure> {
+    // Also as it was sent: the description promises that limit.
+    let sent = name.chars().count();
     let name: String = name.trim().nfc().collect();
-    if name.is_empty() || name.chars().count() > LONGEST_NAME || name.contains(char::is_control) {
+    let length = name.chars().count().max(sent);
+    if name.is_empty() || length > LONGEST_NAME || name.contains(char::is_control) {
         return Err(wrong_input(
             "Use a name of 1 to 64 characters, all on one line.",
         ));
@@ -616,7 +619,7 @@ struct Library {
     responses((status = 200, description = "The libraries, by name", body = Vec<Library>), GuardErrors, CommonErrors)
 )]
 async fn list_libraries(
-    by: SignedIn,
+    OrKey(by): OrKey<SignedIn>,
     State(app): State<App>,
 ) -> Result<Json<Vec<Library>>, Failure> {
     let libraries = sqlx::query_as(
@@ -823,6 +826,21 @@ mod tests {
             });
             assert_eq!(found, line, "{what}");
         }
+
+        let keys = async || -> String {
+            let keys = sqlx::query_scalar("SELECT group_concat(api_keys) FROM access_record");
+            keys.fetch_one(&server.app.db).await.unwrap()
+        };
+        let (_, key) = server.add_key(&admin).await;
+        let (added, _) = record(&server).await;
+        assert_eq!(
+            (added, keys().await),
+            (last + 1, format!("[],{}", json!([key])))
+        );
+        let remove = format!("DELETE /v1/me/api-keys/{key}");
+        assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 204);
+        let (removed, _) = record(&server).await;
+        assert_eq!((removed, keys().await), (added + 1, "[],[]".into()));
     }
 
     #[tokio::test]
@@ -979,6 +997,10 @@ mod tests {
         for (new, status) in [
             (json!({"name": " ", "role": "regular"}), 422),
             (json!({"name": long, "role": "regular"}), 422),
+            (
+                json!({"name": format!(" {}", "x".repeat(64)), "role": "regular"}),
+                422,
+            ),
             (json!({"name": "a\nb", "role": "regular"}), 422),
             (json!({"name": " ALEX", "role": "regular"}), 409),
             (

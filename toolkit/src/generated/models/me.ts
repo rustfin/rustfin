@@ -12,6 +12,9 @@ import type { Account } from './account';
  */
 export interface Me {
   account: Account;
-  /** This device's ID in the list of devices. */
-  device_id: string;
+  /**
+     * This device's ID in the list of devices. None for an API key.
+     * @nullable
+     */
+  device_id?: string | null;
 }

@@ -236,16 +236,14 @@ pub mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::testing::settings;
 
     /// Everything but a working database, with one website that may call.
     pub fn app() -> Router {
         let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
         let website = HeaderValue::from_static("https://app.example.com");
-        router(
-            db.clone(),
-            App::new(&Http::default(), Path::new("/"), db),
-            vec![website],
-        )
+        let settings = settings(Path::new("/nowhere"), &Http::default());
+        router(db.clone(), App::new(&settings, db), vec![website])
     }
 
     /// A request as it comes from a neighbor at home.
@@ -270,11 +268,8 @@ pub mod tests {
     async fn health_follows_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(dir.path()).await.unwrap();
-        let app = router(
-            db.clone(),
-            App::new(&Http::default(), dir.path(), db.clone()),
-            Vec::new(),
-        );
+        let settings = settings(dir.path(), &Http::default());
+        let app = router(db.clone(), App::new(&settings, db.clone()), Vec::new());
         let answer = ask(app.clone(), get_request("/health")).await;
         assert_eq!(answer, (200, r#"{"status":"ok"}"#.into()));
         db.close().await;

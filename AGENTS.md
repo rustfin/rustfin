@@ -61,16 +61,19 @@ docker build -t rustfin docker
   | In `crates/rustfin-server/` | What it does |
   |---|---|
   | `src/main.rs` | Commands, and the order of start and stop |
-  | `src/settings.rs` | Settings file, `RUSTFIN_` variables, folders. A new setting also goes in `KEYS` |
+  | `src/settings.rs` | Settings file, `RUSTFIN_` variables, folders |
+  | `src/edit_settings.rs` | Settings through `/v1`: showing them, changing the file, restarting |
   | `src/db.rs` | Opens the database, runs migrations, daily upkeep |
   | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
   | `src/accounts.rs` | Accounts, libraries, and every change to who may do what |
   | `src/sign_in.rs` | Signing in and out, one's own password |
   | `src/sessions.rs` | Tokens and the cookie, the guards for routes, signed-in devices |
+  | `src/api_keys.rs` | API keys |
+  | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
   | `src/passwords.rs` | Hashing, Jellyfin's old format, which rule a password meets |
   | `src/tries.rs` | How long to wait after wrong passwords |
-  | `src/activity.rs` | Who did what, when and from where |
+  | `src/activity.rs` | Who did what, when and from where, and its route |
   | `src/setup.rs` | Claiming a new server: the setup code, who may use it, the first admin, `rustfin setup-code` |
   | `src/recover.rs` | `rustfin recover-admin` |
   | `src/clock.rs` | The time, which tests can move |
@@ -78,8 +81,9 @@ docker build -t rustfin docker
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
   | `src/live.rs` | `/v1/live`, the live updates |
   | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1` and `/health` |
-  | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table |
-  | `src/logging.rs` | The log, and what keeps secrets out of it |
+  | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table, and their routes |
+  | `src/logging.rs` | The log on the console and in files, and what keeps secrets out of it |
+  | `src/logs.rs` | Reading the log files, for admins |
   | `migrations/` | Built into the program. Never edit one that was released: add a new one |
   | `tests/` | Start the real program on a temporary folder |
 
@@ -112,16 +116,18 @@ docker build -t rustfin docker
 ## Adding a `/v1` route
 
 1. Write the handler with `#[utoipa::path]` above it and an `operation_id`, and name it in `routes()` in `api.rs`. That adds it to the server and to the description.
-2. Guard it: the first argument of the handler is one of the guards below. Add the matching errors, `GuardErrors`. The test `every_route_is_guarded` in `sessions.rs` fails for a route that anyone but an admin with a fresh password can call, unless you add it to one of its three lists.
+2. Guard it: the first argument of the handler is one of the guards below. Add the matching errors, `GuardErrors`. The test `every_route_is_guarded` in `sessions.rs` fails for a route that anyone but an admin with a fresh password can call, unless you add it to one of its lists.
 
    | First argument | Who gets in |
    |---|---|
    | `ConfirmedAdmin` | An admin who typed their own password on this device in the last 15 minutes. For accounts, rights, API keys, backups and security settings |
    | `Admin` | Any admin |
+   | `Confirmed` | Everyone who is signed in and typed their own password on this device in the last 15 minutes |
    | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
+   | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. All other guards refuse a key. Never for accounts, rights, links, API keys, backups or server settings |
    | none, and `security(())` | Anyone |
 
-3. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`. Take the ID in an address with `Id`.
+3. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`. Take the ID in an address with `Id`, and what comes after `?` with axum's `Query`, with `QueryErrors`.
 4. Fail with `Failure`, which becomes an `ApiError`, the only error form. Its message is fixed text a person can act on.
 5. Ask where a call comes from with `Visitor`. Never read a forwarding header yourself. Treat `NotSure` as not home, except in setup for the 15 minutes after `rustfin setup-code`.
 6. An enum whose variants have fields needs `rename_all` on each variant: `utoipa` ignores `rename_all_fields`.
@@ -130,7 +136,7 @@ docker build -t rustfin docker
 
 ## Changing access
 
-Access is a role, a rating cap, libraries, a password, or a reason an account is off.
+Access is a role, a rating cap, libraries, a password, a reason an account is off, or an API key.
 
 - A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup` doesn't, because nobody is signed in yet: it does the same in one write of its own. `start` looks again at who is asking, and `save` refuses to lose the last working admin and writes the activity line.
 - Never write the `access_record` table: triggers in the migration keep it equal to the tables, in the same write. A new kind of access needs a column in the view `access_now` and in the table, triggers on the table it lives in, and a line in the test `the_access_record_follows_every_change`.
@@ -139,6 +145,12 @@ Access is a role, a rating cap, libraries, a password, or a reason an account is
 - The first admin ends setup: a trigger does it in the same write, also for `recover-admin`. Nothing may open setup again.
 - Don't keep access in memory. A command can change the database while the server runs, and the next request has to know.
 - Take the time from `App::clock`, so tests can move it.
+
+## Adding a setting, a kind of activity or a job
+
+- **A setting:** a field in `settings.rs`, a line in `KEYS` there, and a row in the table in `README.md`. In `KEYS`, `None` keeps it off `/v1`: for a path, a program, and whatever can cut an admin off. Otherwise say what it takes. It counts from the next start, and `/v1` says so.
+- **A kind of activity:** a name in `What` in `activity.rs`, given to `Change::save`. Never rename one: old lines have it.
+- **A job:** `jobs.start` in `main.rs`. Admins then see it and can start it. Never rename one either, or it forgets when it last ran.
 
 ## Adding a screen
 
@@ -155,6 +167,8 @@ Access is a role, a rating cap, libraries, a password, or a reason an account is
 
 - Hold a password, token or key in `logging::Secret`. It prints as `[REDACTED]`, and `clippy.toml` bans `expose_secret` except where an `#[expect]` says why.
 - Never log a web address, query or header: log the route's pattern. The only visitor's address in the log is that of someone who connects directly with a proxy's headers and isn't in `http.trusted_proxies`: the owner needs it to fill in that setting. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. The setup code goes to the console with `setup::say`, never through `tracing`. Add every new path to the log to the test in `logging.rs`.
+- The console and the log files get the same lines. The files are always JSON, one line each, because `logs.rs` reads them back.
+- Never log or answer with an error about the settings: it can repeat a secret from the wrong line. `rustfin health` prints it on the machine.
 
 ## Process
 

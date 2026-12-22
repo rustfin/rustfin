@@ -31,7 +31,8 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Database | [sqlx](https://crates.io/crates/sqlx) (`sqlite-bundled`, `sqlite-unlock-notify`, `runtime-tokio`, `migrate`, `macros`) | 0.9.1, MIT/Apache-2.0, 2026-11-18; SQLite 3.54.1 inside | run | SQLite's backup API: sqlx has no wrapper |
 | Settings | [config](https://crates.io/crates/config) (`toml`) | 0.15.27, MIT/Apache-2.0, 2026-09-30 | run | `figment`: last release 2024-05-17 |
 | Command line | [clap](https://crates.io/crates/clap) (`derive`, `env`) | 4.6.10, MIT/Apache-2.0, 2026-11-24 | run | |
-| Logs | [tracing](https://crates.io/crates/tracing), tracing-subscriber (`json`), tracing-appender | 0.1.45 / 0.3.24 / 0.2.6, MIT, 2026-12-14 and -15 | JSON run; daily file compiled | |
+| Logs | [tracing](https://crates.io/crates/tracing), tracing-subscriber (`json`) | 0.1.45 / 0.3.24, MIT, 2026-12-14 and -15 | run | tracing-appender 0.2.6: a restart on the same day deletes one file too many, it picks old files by creation time, and it reports its errors on stderr while it holds its lock |
+| Changing the settings file | [toml_edit](https://crates.io/crates/toml_edit) | 0.25.22, MIT/Apache-2.0 | run | `toml`: loses comments |
 | Secret wrapper | [secrecy](https://crates.io/crates/secrecy) (`serde`) | 0.10.3, Apache-2.0/MIT, 2024-10-09 | run | |
 | Password hashing | [argon2](https://crates.io/crates/argon2) | 0.6.0, MIT/Apache-2.0, 2026-08-27 | run | |
 | Jellyfin password check | [pbkdf2](https://crates.io/crates/pbkdf2), sha2, subtle | 0.13.0 MIT/Apache-2.0, 2026-04-21; 0.11.3 MIT/Apache-2.0, 2026-11-30; 2.6.1 BSD-3-Clause, 2024-06-24 | run | |
@@ -48,7 +49,7 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, `json`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | compiled | |
 | Backup archive | [zip](https://crates.io/crates/zip) (`deflate` only) | 9.10.0, MIT, 2026-12-18 | compiled | |
 
-Written ourselves, because no crate fits: jobs, wrong-try limits, visitor address behind proxies, sessions, security headers. `tower-sessions` stores a bag of values behind a cookie; we need devices, profiles and header tokens. `tower_governor` picks its key before the body is read, so it cannot count per account.
+Written ourselves, because no crate fits: jobs, the daily log file, wrong-try limits, visitor address behind proxies, sessions, security headers. `tower-sessions` stores a bag of values behind a cookie; we need devices, profiles and header tokens. `tower_governor` picks its key before the body is read, so it cannot count per account.
 
 ### Toolkit and web app
 

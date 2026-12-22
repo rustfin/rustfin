@@ -21,7 +21,7 @@ use utoipa::ToSchema;
 
 use crate::{
     api::{App, CommonErrors, Failure, GuardErrors},
-    sessions::{self, SignedIn},
+    sessions::{self, OrKey, SignedIn},
 };
 
 /// How many events a slow app can be behind before it is told to reload.
@@ -119,7 +119,10 @@ impl Live {
         CommonErrors,
     )
 )]
-pub async fn open(by: SignedIn, State(app): State<App>) -> Result<impl IntoResponse, Failure> {
+pub async fn open(
+    OrKey(by): OrKey<SignedIn>,
+    State(app): State<App>,
+) -> Result<impl IntoResponse, Failure> {
     let listener = Listener {
         channel: app.live.subscribe(),
         look_again: app.live.look_again.subscribe(),
@@ -304,6 +307,15 @@ mod tests {
             send(&server, LiveEvent::Reload);
             assert!(next(&mut robins).await.unwrap().contains("reload"));
         }
+
+        // An API key, once it is removed.
+        let robin = server.sign_in("robin", PASSWORD).await;
+        let (key, id) = server.add_key(&robin).await;
+        let mut stream = connect(&server, &key).await;
+        let remove = format!("DELETE /v1/me/api-keys/{id}");
+        assert_eq!(server.ask(&robin, &remove, Value::Null).await.status, 204);
+        send(&server, LiveEvent::Reload);
+        assert_eq!(next(&mut stream).await, None);
 
         // Without any change: the sign-in is too old.
         let token = server.sign_in("robin", PASSWORD).await;

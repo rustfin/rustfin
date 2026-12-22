@@ -21,7 +21,7 @@ use crate::{
     db,
     logging::Secret,
     passwords::{NewPassword, Right},
-    sessions::{self, SignedIn},
+    sessions::{self, OrKey, SignedIn},
     tries::{self, Whose},
     visitor::Visitor,
 };
@@ -53,15 +53,15 @@ struct Credentials {
 #[derive(Serialize, ToSchema)]
 pub struct Me {
     account: Account,
-    /// This device's ID in the list of devices.
-    device_id: String,
+    /// This device's ID in the list of devices. None for an API key.
+    device_id: Option<String>,
 }
 
 impl From<SignedIn> for Me {
     fn from(by: SignedIn) -> Self {
         Self {
+            device_id: (!by.is_key()).then_some(by.session),
             account: by.account,
-            device_id: by.session,
         }
     }
 }
@@ -193,7 +193,7 @@ async fn save_sign_in(
     Checked { login, right }: Checked,
 ) -> Result<(Secret, Me), Failure> {
     let now = app.clock.now();
-    let (token, token_hash) = sessions::new_token();
+    let (token, token_hash) = sessions::new_token("rf_s_");
     let session = db::random_id();
     let mut change = db::change(&app.db).await?;
     let saved = sqlx::query(
@@ -240,7 +240,7 @@ async fn save_sign_in(
     change.commit().await?;
     let me = Me {
         account,
-        device_id: session,
+        device_id: Some(session),
     };
     Ok((token, me))
 }
@@ -369,7 +369,7 @@ async fn sign_out(
     operation_id = "getMe",
     responses((status = 200, description = "You", body = Me), GuardErrors, CommonErrors)
 )]
-async fn me(by: SignedIn) -> Json<Me> {
+async fn me(OrKey(by): OrKey<SignedIn>) -> Json<Me> {
     Json(by.into())
 }
 
