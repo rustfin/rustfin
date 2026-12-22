@@ -48,6 +48,8 @@ cargo run -- recover-admin alex        # let an admin back in, or make the first
 
 An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 
+Everyone else joins with an invite. An admin makes one through `/v1/invites`, with the libraries and the rating cap it gives. It makes one regular account and works for 7 days. For a forgotten password an admin makes a reset link through `/v1/accounts/{id}/reset-link`, which works for 24 hours. Both are shown once, and work until they are used or cancelled. The pages they open come later. Set `http.public_address` if people should be able to use them from outside.
+
 An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates and, for an admin, listing and starting jobs. Everything else needs a sign-in.
 
 Settings are optional. They go in `rustfin.toml` in the config folder, or in the file named with `--config` or `RUSTFIN_CONFIG`. A variable overrides the file: `RUSTFIN_` and the setting's name, with two underscores for the dot, such as `RUSTFIN_HTTP__PORT=9000`. A list in a variable has commas between its items.
@@ -57,7 +59,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `http.address` | `::` | Address to listen on. `::` is every address, IPv6 and IPv4 (only IPv4 on a machine without IPv6). `0.0.0.0` is every IPv4 address |
 | `http.port` | `8420` | Port to listen on |
 | `http.trusted_proxies` | none | Your reverse proxies: a list of addresses or ranges. Only these are believed about who is asking. **List every proxy you use.** Visitors from outside can count as home if they come through an unlisted proxy that adds no forwarding header, such as `X-Forwarded-For`: the server then only sees the proxy's own address |
-| `http.public_address` | none | The `https://` address people use from outside. A visit to it counts as HTTPS, unless a trusted proxy says otherwise. Needed when a reverse proxy changes the `Host` header, or changes from the web app are refused |
+| `http.public_address` | none | The `https://` address people use from outside. A visit to it counts as HTTPS, unless a trusted proxy says otherwise. Invites and reset links start with it. Needed when a reverse proxy changes the `Host` header, or changes from the web app are refused |
 | `http.home_networks` | none | More networks that count as home: a list of addresses or ranges, such as `100.64.0.0/10` for Tailscale |
 | `http.allowed_websites` | none | Other websites that may call `/v1` from a browser: a list of exact addresses, such as `https://app.example.com` |
 | `folders.config` | `~/.config/rustfin` | Database, settings and logs. Must be on a local disk |

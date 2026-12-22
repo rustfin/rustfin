@@ -28,6 +28,7 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Profile back to picker | 4 hours unused | A child should not find a grown-up's profile open | judgement |
 | Setup code | 16 characters (80 bits) | Too long to guess | judgement |
 | Wrong setup codes | 10 a minute per network, 60 a minute in total | The length is what protects; this keeps a flood small. A refused try isn't counted, so each wait is a minute at most, and `rustfin recover-admin` has no limit | judgement |
+| Wrong links | The same limit for wrong invites and reset links. The right one never waits | 32 random bytes can't be guessed, and nobody should keep people out by sending wrong ones through the same proxy | judgement |
 | Setup opened by `rustfin setup-code` | 15 minutes, only for "not sure" | Long enough to walk to the browser. Never for a visitor known to be outside | judgement |
 | Restore confirm step | 15 minutes, then setup reopens | An abandoned restore must not hold setup | judgement |
 | Links | Invite 7 days, reset 24 hours | A week to accept; a reset is more sensitive | 24 h: NIST's limit for an emailed code. 7 days: judgement |

@@ -20,7 +20,7 @@ use crate::{
     clock::{DAY, HOUR},
     db,
     logging::Secret,
-    passwords::{NewPassword, good_enough},
+    passwords::NewPassword,
     sessions::{self, ConfirmedAdmin},
     sign_in::{self, Me},
     tries,
@@ -593,10 +593,6 @@ async fn save_reset(
 ) -> Result<Vec<Reason>, Failure> {
     let mut change = db::change(&app.db).await?;
     let (link, account) = find_reset(app, visitor, &mut change, secret).await?;
-    if !good_enough(password.meets, account.role) {
-        return Err(Failure::from(ErrorCode::Conflict)
-            .message("This account became an admin just now. Try again with a password of at least 15 characters."));
-    }
     use_up(&mut change, &link, &account.id).await?;
     accounts::set_password(&mut change, &account.id, password, None).await?;
     let entry = Entry {

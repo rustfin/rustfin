@@ -162,13 +162,19 @@ async fn has_working_admin(db: &mut SqliteConnection) -> sqlx::Result<bool> {
 }
 
 /// The one way to a new password. It signs out every other device, and its stamp ends the wait after
-/// wrong tries.
+/// wrong tries. Looks at the role again: it can have changed since the password was judged.
 pub async fn set_password(
     db: &mut SqliteConnection,
     id: &str,
     new: &NewPassword,
     keep_session: Option<&str>,
-) -> sqlx::Result<()> {
+) -> Result<(), Failure> {
+    let role = sqlx::query_scalar("SELECT role FROM accounts WHERE id = ?");
+    if !good_enough(new.meets, role.bind(id).fetch_one(&mut *db).await?) {
+        return Err(Failure::from(ErrorCode::Conflict).message(
+            "This account became an admin just now. Try again with a password of at least 15 characters.",
+        ));
+    }
     sqlx::query(
         "UPDATE accounts SET password_hash = ?, password_stamp = ?, password_meets = ? WHERE id = ?",
     )
