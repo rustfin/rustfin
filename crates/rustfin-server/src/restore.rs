@@ -546,7 +546,7 @@ impl Restores {
         // The record also has people who went with an earlier restore, so it only counts when this machine
         // doesn't know better.
         let knows_all = was_set_up && choice.from == RecordFrom::ThisMachine;
-        let lines = Some(&choice.record.accounts).filter(|_| !knows_all);
+        let lines = (!knows_all).then_some(&choice.record.accounts);
         let (gone, gone_names) = gone(lines.into_iter().flatten(), live, &mut change).await?;
         change.rollback().await?;
         new.close().await;
