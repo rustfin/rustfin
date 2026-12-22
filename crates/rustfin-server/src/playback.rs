@@ -72,7 +72,7 @@ enum Ending {
     ProfileSwitched,
     /// The person may not watch this title any more, or it is gone.
     AccessLost,
-    /// The person, or the household that signed the device in, was switched off or removed.
+    /// The person was switched off or removed, or the household that signed the device in was switched off.
     SwitchedOff,
     /// The person stopped it.
     Stopped,

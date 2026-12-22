@@ -5960,6 +5960,70 @@
           }
         }
       },
+      "ClipAudio": {
+        "type": "object",
+        "required": [
+          "codec",
+          "channels"
+        ],
+        "properties": {
+          "channels": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string",
+            "description": "Such as `eac3`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClipVideo": {
+        "type": "object",
+        "required": [
+          "codec",
+          "width",
+          "height",
+          "bit_depth"
+        ],
+        "properties": {
+          "bit_depth": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string",
+            "description": "Such as `hevc`."
+          },
+          "hdr": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which kind, such as `hdr10`. None: it is SDR."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as `Main 10`."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "Credentials": {
         "type": "object",
         "required": [
@@ -6036,11 +6100,9 @@
       },
       "DeviceAbilities": {
         "type": "object",
-        "description": "What really played on this device, for each way a web page can play a file. A name is a codec, such as\n`hevc10` or `eac3`. True: it played. False: it was tried and didn't. Each list has at most 100 names of\n1 to 64 characters.",
+        "description": "What a device found out by playing a short clip of each kind, and not what its browser says it can.",
         "required": [
-          "native",
-          "remux",
-          "webcodecs",
+          "tried",
           "hdr_screen"
         ],
         "properties": {
@@ -6048,35 +6110,13 @@
             "type": "boolean",
             "description": "The screen shows HDR."
           },
-          "native": {
-            "type": "object",
-            "description": "The browser plays the file as it is. Here the container belongs to the name: `hevc10@mkv`.",
-            "additionalProperties": {
-              "type": "boolean"
+          "tried": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriedClip"
             },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "remux": {
-            "type": "object",
-            "description": "The page puts the same video and sound in another container for the browser.",
-            "additionalProperties": {
-              "type": "boolean"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "webcodecs": {
-            "type": "object",
-            "description": "The page decodes it by itself, with WebCodecs.",
-            "additionalProperties": {
-              "type": "boolean"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
+            "description": "At most 200. What isn't in it wasn't tried.",
+            "maxItems": 200
           }
         },
         "additionalProperties": false
@@ -6937,6 +6977,15 @@
           "not_sure"
         ]
       },
+      "PlayWay": {
+        "type": "string",
+        "description": "How a web page can play a file.",
+        "enum": [
+          "native",
+          "remux",
+          "webcodecs"
+        ]
+      },
       "PlaybackEnding": {
         "type": "string",
         "description": "Why a pass doesn't work any more.",
@@ -7145,6 +7194,57 @@
           }
         ],
         "description": "Who is watching now."
+      },
+      "TriedClip": {
+        "type": "object",
+        "description": "One clip, and whether it really played. Leave out what it didn't have. Every name is written as FFmpeg\ndoes, in 1 to 64 characters.",
+        "required": [
+          "way",
+          "played"
+        ],
+        "properties": {
+          "audio": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClipAudio"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "container": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as `matroska` or `mp4`: that of the file, before the page changed anything."
+          },
+          "played": {
+            "type": "boolean"
+          },
+          "subtitles": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The format, such as `ass` or `subrip`."
+          },
+          "video": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClipVideo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "way": {
+            "$ref": "#/components/schemas/PlayWay"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

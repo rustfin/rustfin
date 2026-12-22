@@ -6,7 +6,9 @@
  * OpenAPI spec version: 1
  */
 
-/**
- * The page decodes it by itself, with WebCodecs.
- */
-export type DeviceAbilitiesWebcodecs = {[key: string]: boolean};
+export interface ClipAudio {
+  /** @minimum 0 */
+  channels: number;
+  /** Such as `eac3`. */
+  codec: string;
+}

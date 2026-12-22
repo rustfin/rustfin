@@ -5,22 +5,17 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
-import type { DeviceAbilitiesNative } from './deviceAbilitiesNative';
-import type { DeviceAbilitiesRemux } from './deviceAbilitiesRemux';
-import type { DeviceAbilitiesWebcodecs } from './deviceAbilitiesWebcodecs';
+import type { TriedClip } from './triedClip';
 
 /**
- * What really played on this device, for each way a web page can play a file. A name is a codec, such as
- * `hevc10` or `eac3`. True: it played. False: it was tried and didn't. Each list has at most 100 names of
- * 1 to 64 characters.
+ * What a device found out by playing a short clip of each kind, and not what its browser says it can.
  */
 export interface DeviceAbilities {
   /** The screen shows HDR. */
   hdr_screen: boolean;
-  /** The browser plays the file as it is. Here the container belongs to the name: `hevc10@mkv`. */
-  native: DeviceAbilitiesNative;
-  /** The page puts the same video and sound in another container for the browser. */
-  remux: DeviceAbilitiesRemux;
-  /** The page decodes it by itself, with WebCodecs. */
-  webcodecs: DeviceAbilitiesWebcodecs;
+  /**
+     * At most 200. What isn't in it wasn't tried.
+     * @maxItems 200
+     */
+  tried: TriedClip[];
 }
