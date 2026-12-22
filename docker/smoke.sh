@@ -6,6 +6,8 @@ dir=$(mktemp -d)
 clean_up() {
   docker rm -f smoke >/dev/null 2>&1 || true
   docker volume rm -f smoke-config >/dev/null 2>&1 || true
+  docker network rm smoke6 >/dev/null 2>&1 || true
+  sudo ip netns del visitor 2>/dev/null || true
   sudo rm -rf "$dir" # Some files in it belong to the containers' users.
 }
 trap clean_up EXIT
@@ -28,6 +30,18 @@ web_app() {
   curl -fsS -o /dev/null "$address$script"
 }
 
+code_in() { grep -oE '([0-9A-Z]{4}-){3}[0-9A-Z]{4}'; }
+console() { docker logs smoke 2>/dev/null; } # Without stderr, which is the log.
+
+# Usage: comes_from <what> <expected> <address> [command to run curl with]
+comes_from() {
+  what=$1 expected=$2 address=$3
+  shift 3
+  said=$("$@" curl -gfsS "http://$address:8420/v1/setup" | jq -r '.refused // "home"')
+  echo "$what: $said"
+  [ "$said" = "$expected" ] || { echo "expected $expected" >&2; failed=1; }
+}
+
 stops_cleanly() {
   docker stop -t 10 smoke >/dev/null
   code=$(docker inspect -f '{{.State.ExitCode}}' smoke)
@@ -40,12 +54,55 @@ for run in first second; do
   healthy "defaults"
   [ "$(docker exec smoke id -u)" = 1000 ]
   web_app
+  console >"$dir/$run-console"
+  if grep "inside the container" "$dir/$run-console"; then echo "the volume was not seen" >&2; exit 1; fi
   stops_cleanly
   docker cp smoke:/config "$dir/$run" >/dev/null
   docker rm smoke >/dev/null
 done
 server_id() { sqlite3 "$dir/$1/rustfin.db" 'SELECT id FROM server'; }
 [ -n "$(server_id first)" ] && [ "$(server_id first)" = "$(server_id second)" ]
+code=$(code_in <"$dir/first-console")
+[ "$(code_in <"$dir/second-console")" = "$code" ]
+
+echo "== setup: the code, and whether Docker shows who is asking"
+# A machine of its own, as far as Docker can tell, with addresses that are not at home.
+sudo ip netns add visitor
+sudo ip link add smoke-visitor type veth peer name eth0 netns visitor
+sudo ip addr add 203.0.113.1/24 dev smoke-visitor
+sudo ip addr add 2001:db8:5::1/64 dev smoke-visitor nodad
+sudo ip link set smoke-visitor up
+visitor=(sudo ip netns exec visitor)
+"${visitor[@]}" ip addr add 203.0.113.2/24 dev eth0
+"${visitor[@]}" ip addr add 2001:db8:5::2/64 dev eth0 nodad
+"${visitor[@]}" ip link set eth0 up
+runner=$(ip -j route get 192.0.2.1 | jq -r '.[0].prefsrc')
+docker network create --ipv6 smoke6 >/dev/null
+failed=0
+# An IPv6 visitor can only be told from others where the network has IPv6 too.
+while read -r network ipv6 opened; do
+  docker run -d --name smoke --network "$network" -p 8420:8420 "$image" >/dev/null
+  healthy "$network"
+  said=$(console)
+  grep "is inside the container" <<<"$said"
+  code=$(code_in <<<"$said")
+  echo "-- network $network"
+  comes_from "IPv4, this machine's own address" home "$runner"
+  comes_from "IPv4, another machine" outside 203.0.113.1 "${visitor[@]}"
+  comes_from "IPv4, this machine's localhost" not_sure 127.0.0.1
+  comes_from "IPv6, this machine's localhost" not_sure "[::1]"
+  comes_from "IPv6, another machine" "$ipv6" "[2001:db8:5::1]" "${visitor[@]}"
+  [ "$(docker exec smoke rustfin setup-code | code_in)" = "$code" ]
+  echo "-- after rustfin setup-code"
+  comes_from "IPv4, another machine" outside 203.0.113.1 "${visitor[@]}"
+  comes_from "IPv4, this machine's localhost" home 127.0.0.1
+  comes_from "IPv6, another machine" "$opened" "[2001:db8:5::1]" "${visitor[@]}"
+  docker rm -f smoke >/dev/null
+done <<'NETWORKS'
+bridge not_sure home
+smoke6 outside outside
+NETWORKS
+[ "$failed" = 0 ]
 
 echo "== as a careful owner: another user, read-only program files and media, no extra rights"
 mkdir "$dir/config" "$dir/media" && sudo chown 12345:23456 "$dir/config"
