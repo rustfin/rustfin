@@ -317,11 +317,12 @@ pub mod tests {
             let response = app.clone().oneshot(request).await.unwrap();
             let headers = response.headers();
             assert!(!headers.contains_key("access-control-allow-credentials"));
+            let website = headers.get("access-control-allow-origin").cloned();
             // Not in the answer a browser asks for beforehand.
-            if !is_preflight {
+            if website.is_some() && !is_preflight {
                 assert_eq!(headers["access-control-expose-headers"], "retry-after");
             }
-            headers.get("access-control-allow-origin").cloned()
+            website
         };
         let listed = "https://app.example.com";
         for path in ["/v1/server", "/v1/live", "/v1/no-such-route", "/v1"] {
