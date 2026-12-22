@@ -1,4 +1,5 @@
-//! Accounts, of people and of households, and libraries: who there is, what each may do, and every change to that.
+//! Accounts, of people and of households, and libraries: who there is, what each may do, and every
+//! change to that.
 
 use std::ops::{Deref, DerefMut};
 
@@ -222,7 +223,8 @@ async fn unguarded(db: &mut SqliteConnection) -> sqlx::Result<Vec<(String, Strin
 
 /// The one way to a new password. It signs out every other device, for a household whoever is watching,
 /// and sends households' other devices from this person's profile back to the picker. Its stamp ends the
-/// wait after wrong tries, and it clears the count of wrong PINs. Looks at the role again: it can have changed since the password was judged.
+/// wait after wrong tries, and it clears the count of wrong PINs. Looks at the role again: it can have
+/// changed since the password was judged.
 pub async fn set_password(
     db: &mut SqliteConnection,
     id: &str,
@@ -571,7 +573,7 @@ where
 ///
 /// Whoever gains rights, by a higher cap, no cap or becoming an admin, or gets another household, is
 /// sent back to the picker on every household's device they are watching on. Becoming an admin also takes
-/// away a PIN of fewer than 6 digits. For everyone without a password, see `addAccount`.
+/// away a PIN of fewer than 6 digits. Who needs a password in a household says `addAccount`.
 #[utoipa::path(
     patch,
     path = "/accounts/{id}",

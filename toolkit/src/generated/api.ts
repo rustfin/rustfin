@@ -728,7 +728,7 @@ const removeAccount = (id: string, options?: CallOptions) =>
 /**
  * Whoever gains rights, by a higher cap, no cap or becoming an admin, or gets another household, is
  * sent back to the picker on every household's device they are watching on. Becoming an admin also takes
- * away a PIN of fewer than 6 digits. For everyone without a password, see `addAccount`.
+ * away a PIN of fewer than 6 digits. Who needs a password in a household says `addAccount`.
  * @summary Change someone's name, rights or household. For admins, after their own password.
  */
 const changeAccount = (id: string,

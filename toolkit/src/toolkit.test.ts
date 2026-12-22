@@ -207,16 +207,26 @@ test("the client goes on with every answer that says who is there", async () => 
   expect(names).toContain("openProfile");
 
   let number = 1;
+  let refuse = () => {};
+  const presses = counter();
   const sent: (string | null)[] = [];
   const standIn = Bun.serve({
     port: 0,
     fetch(request) {
       sent.push(request.headers.get("rustfin-switch-number"));
+      if (request.url.endsWith("/v1/libraries")) {
+        const refusal = Response.json({ error: "profile_changed" }, { status: 403 });
+        return new Promise<Response>((resolve) => {
+          refuse = () => resolve(refusal);
+          presses.count();
+        });
+      }
       return Response.json({ switch_number: number });
     },
   });
   cleanUps.push(() => standIn.stop(true));
-  const client = createClient({ baseUrl: standIn.url.origin });
+  const changes = counter();
+  const client = createClient({ baseUrl: standIn.url.origin, onProfileChanged: changes.count });
   await client.getMe();
   for (const name of names) {
     const before = String(number);
@@ -225,6 +235,20 @@ test("the client goes on with every answer that says who is there", async () => 
     await client.getServer();
     const isFollowed = name !== "createToken";
     expect([name, sent.at(-1)!]).toEqual([name, isFollowed ? String(number) : before]);
+  }
+
+  // Sent before the app knew who is there now, and refused after it.
+  for (const isLate of [true, false]) {
+    const press = client.listLibraries();
+    await presses.reaches(isLate ? 1 : 2);
+    if (isLate) {
+      number += 1;
+      await client.getMe();
+    }
+    refuse();
+    expect((await press).status).toBe(403);
+    await Bun.sleep(0);
+    expect(changes.times).toHaveLength(isLate ? 0 : 1);
   }
 });
 
