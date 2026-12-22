@@ -68,13 +68,15 @@ export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions
 
   // The generated calls only ever pass a path.
   const calls = getOperations(send as typeof fetch);
+  // These sign a browser in, with a cookie. A client with a token stays whoever that token is for.
+  const signsIn: typeof follow = (call) => (token ? call : follow(call));
   return {
     ...calls,
     // Every call that answers who is there, except `createToken`: that token is for another client.
     getMe: follow(calls.getMe),
-    signIn: follow(calls.signIn),
-    setUp: follow(calls.setUp),
-    join: follow(calls.join),
+    signIn: signsIn(calls.signIn),
+    setUp: signsIn(calls.setUp),
+    join: signsIn(calls.join),
     openProfile: follow(calls.openProfile),
     leaveProfile: follow(calls.leaveProfile),
   };

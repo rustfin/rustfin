@@ -176,7 +176,8 @@ function insideAddress(next: string | null) {
 /** The name of whoever this browser is signed in as, for a page that doesn't go on as them. */
 export async function whoIsHere() {
   try {
-    return (await ask((client) => client.getMe())).account.name;
+    const { household, account } = await ask((client) => client.getMe());
+    return (household ?? account)?.name;
   } catch (problem) {
     if (problem instanceof Problem && problem.code === "unauthorized") return undefined;
     throw problem;

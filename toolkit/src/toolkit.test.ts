@@ -227,14 +227,19 @@ test("the client goes on with every answer that says who is there", async () => 
   cleanUps.push(() => standIn.stop(true));
   const changes = counter();
   const client = createClient({ baseUrl: standIn.url.origin, onProfileChanged: changes.count });
-  await client.getMe();
-  for (const name of names) {
-    const before = String(number);
-    number += 1;
-    await (client as any)[name]({}, {});
-    await client.getServer();
-    const isFollowed = name !== "createToken";
-    expect([name, sent.at(-1)!]).toEqual([name, isFollowed ? String(number) : before]);
+  const withToken = createClient({ baseUrl: standIn.url.origin, token: "rf_s_made_up" });
+  for (const who of [withToken, client]) {
+    await who.getMe();
+    for (const name of names) {
+      await who.getServer();
+      const before = sent.at(-1)!;
+      number += 1;
+      await (who as any)[name]({}, {});
+      await who.getServer();
+      const isForOthers = ["createToken", ...(who === withToken ? ["signIn", "setUp", "join"] : [])];
+      const expected = isForOthers.includes(name) ? before : String(number);
+      expect([name, sent.at(-1)!]).toEqual([name, expected]);
+    }
   }
 
   // Sent before the app knew who is there now, and refused after it.

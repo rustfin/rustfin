@@ -1056,8 +1056,8 @@ const requireNewPassword = (id: string, options?: CallOptions) =>
 
 /**
  * It changes nothing about the account until it is used.
- * @summary Make a link that lets someone set a new password, for themselves or for a household. It works for 24 hours, and ends any older one
-for the same account. For admins, after their own password.
+ * @summary Make a link that lets someone set a new password, for themselves or for a household. It works for
+24 hours, and ends any older one for the same account. For admins, after their own password.
  */
 const addResetLink = (id: string, options?: CallOptions) =>
   execute<addResetLinkResponse>({

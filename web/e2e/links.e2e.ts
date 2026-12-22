@@ -358,6 +358,24 @@ test("who is signed in already reads what joining does, and can leave", async ({
   await expect(page.getByText("You are signed in as robin")).toBeVisible();
 });
 
+test("on a household's device a link names the household, and works for one too", async ({
+  page,
+  app,
+}) => {
+  const home = { name: "home", password: "yellow kettle drum" };
+  const added = await app.addHousehold(home);
+  if (added.status !== 201) throw new Error(added.data.error);
+  await signIn(page, home);
+  await page.goto((await invite(app)).path);
+  await expect(page.getByText("This browser is signed in as home.")).toBeVisible();
+
+  await page.goto((await resetLink(app, added.data.id)).path);
+  await expect(page.getByText("This link sets a new password for home.")).toBeVisible();
+  await field(page, "New password").fill("green ladder song");
+  await button(page, "Save").click();
+  await expect(page.getByText("You can sign in as home with it now.")).toBeVisible();
+});
+
 test("a reset for someone whose account works changes nothing until it is used", async ({
   page,
   app,

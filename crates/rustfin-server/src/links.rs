@@ -349,8 +349,8 @@ async fn add_invite(
     Ok((StatusCode::CREATED, Json(added)))
 }
 
-/// Make a link that lets someone set a new password, for themselves or for a household. It works for 24 hours, and ends any older one
-/// for the same account. For admins, after their own password.
+/// Make a link that lets someone set a new password, for themselves or for a household. It works for
+/// 24 hours, and ends any older one for the same account. For admins, after their own password.
 ///
 /// It changes nothing about the account until it is used.
 #[utoipa::path(
@@ -393,7 +393,8 @@ struct CheckedLink {
     state: LinkState,
     /// Whose password a reset link sets. None for an invite, and once the link has ended.
     name: Option<String>,
-    /// That account's role, which decides how strong the password has to be. None where `name` is.
+    /// Whose rule the new password has to meet. For a household that is a regular user's. None where
+    /// `name` is.
     role: Option<Role>,
 }
 
@@ -427,7 +428,7 @@ async fn check_link(
     Ok(Json(CheckedLink {
         kind: link.kind,
         state: link.state,
-        role: account.as_ref().map(|account| account.role),
+        role: account.as_ref().map(Account::password_rule),
         name: account.map(|account| account.name),
     }))
 }
