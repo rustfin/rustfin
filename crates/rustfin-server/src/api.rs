@@ -107,7 +107,7 @@ impl Modify for SignInWithToken {
         let token = HttpBuilder::new()
             .scheme(HttpAuthScheme::Bearer)
             .description(Some(
-                "A token from `createToken`. Rustfin's own web app signs in with a cookie instead.",
+                "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead.",
             ))
             .build();
         let components = description.components.get_or_insert_default();

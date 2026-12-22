@@ -48,7 +48,7 @@ cargo run -- recover-admin alex        # let an admin back in, or make the first
 
 An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 
-An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key may do what its owner may do at that moment, except anything about accounts, rights, API keys and server settings, or that asks for a password.
+An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates and, for an admin, listing and starting jobs. Everything else needs a sign-in.
 
 Settings are optional. They go in `rustfin.toml` in the config folder, or in the file named with `--config` or `RUSTFIN_CONFIG`. A variable overrides the file: `RUSTFIN_` and the setting's name, with two underscores for the dot, such as `RUSTFIN_HTTP__PORT=9000`. A list in a variable has commas between its items.
 

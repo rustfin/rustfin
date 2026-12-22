@@ -746,8 +746,8 @@ const listMyApiKeys = ( options?: CallOptions) =>
   });
 
 /**
- * It may do what you may do, at any moment, except accounts, rights, API keys, server settings and
- * whatever asks for a password.
+ * It acts as you, but only for: who you are, your libraries, your own settings, live updates and, for
+ * an admin, listing and starting jobs. Everything else needs a sign-in.
  * @summary Make an API key. After your own password.
  */
 const addApiKey = (newApiKey: NewApiKey, options?: CallOptions) =>
