@@ -2175,7 +2175,11 @@ mod tests {
         let films = server.add_library(&admin, "Films").await;
         let shows = server.add_library(&admin, "Shows").await;
         server
-            .change(&admin, &sam, json!({"libraries": [films]}))
+            .change(
+                &admin,
+                &sam,
+                json!({"libraries": [films], "household_id": home}),
+            )
             .await;
         let wrong = server.back_up().await;
         let access = json!({"libraries": [films, shows], "household_id": home});

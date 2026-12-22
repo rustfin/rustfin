@@ -45,8 +45,16 @@ END;
 
 -- After a restore the record can say more than the database, and also has people who aren't in it. What
 -- is removed goes from those lines too, or it would come back for them with the next restore.
+DROP TRIGGER account_changed;
 DROP TRIGGER library_taken;
--- Made again: not when the library itself is removed, or the whole line would become what the database says.
+-- Both made again: not when the household or the library itself is removed, or the whole line would become
+-- what the database says. The two below take care of those.
+CREATE TRIGGER account_changed
+AFTER UPDATE OF role, rating_cap, password_stamp, household_id, pin_stamp ON accounts
+WHEN NEW.household_id IS NOT NULL OR OLD.household_id IS NULL
+    OR EXISTS (SELECT 1 FROM accounts WHERE id = OLD.household_id) BEGIN
+    INSERT INTO access_now (account_id) VALUES (NEW.id);
+END;
 CREATE TRIGGER library_taken AFTER DELETE ON account_libraries
 WHEN EXISTS (SELECT 1 FROM libraries WHERE id = OLD.library_id) BEGIN
     INSERT INTO access_now (account_id) VALUES (OLD.account_id);
