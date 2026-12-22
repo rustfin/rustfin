@@ -6,8 +6,21 @@
  * OpenAPI spec version: 1
  */
 
+export * from './account';
+export * from './accountChange';
 export * from './apiError';
+export * from './credentials';
+export * from './device';
 export * from './errorCode';
+export * from './library';
 export * from './liveEvent';
+export * from './me';
+export * from './newAccount';
+export * from './newLibrary';
+export * from './newToken';
+export * from './passwordAgain';
+export * from './passwordChange';
 export * from './place';
+export * from './reason';
+export * from './role';
 export * from './server';

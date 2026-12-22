@@ -14,11 +14,19 @@ export type ErrorCode = typeof ErrorCode[keyof typeof ErrorCode];
 
 export const ErrorCode = {
   bad_request: 'bad_request',
+  unauthorized: 'unauthorized',
+  forbidden: 'forbidden',
+  account_off: 'account_off',
+  password_needed: 'password_needed',
+  wrong_password: 'wrong_password',
   not_found: 'not_found',
   method_not_allowed: 'method_not_allowed',
+  conflict: 'conflict',
   payload_too_large: 'payload_too_large',
   unsupported_media_type: 'unsupported_media_type',
   unprocessable_entity: 'unprocessable_entity',
+  password_too_weak: 'password_too_weak',
+  too_many_requests: 'too_many_requests',
   internal_server_error: 'internal_server_error',
   service_unavailable: 'service_unavailable',
 } as const;
