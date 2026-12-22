@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 616 1033" width="616" height="1033" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="308" y="25.6">The setup code, from first start to finished setup</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="300.87" y="8" width="306.72" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M300.87,44H607.59" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="454.23" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M253.87,120L253.87,157"/><path class="pele-marker" d="M253.87,164L250.51,156L257.23,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M253.87,208L253.87,285"/><path class="pele-marker" d="M253.87,292L250.51,284L257.23,284Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M192.94,354C192.94,363.25 120.94,363.25 120.94,372.5L120.94,452"/><path class="pele-marker" d="M120.94,459L117.58,451L124.3,451Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M314.81,354C314.81,363.25 456.68,363.25 456.68,372.5L456.68,431"/><path class="pele-marker" d="M456.68,438L453.32,430L460.04,430Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M112.94,521L112.94,730C112.94,758 195.59,758 195.59,786L195.59,792"/><path class="pele-marker" d="M195.59,799L192.23,791L198.95,791Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M183.34,521L183.34,600.5C183.34,606.87 304.32,608.01 304.32,614.38L304.32,619"/><path class="pele-marker" d="M304.32,626L300.96,618L307.68,618Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M456.68,542L456.68,619"/><path class="pele-marker" d="M456.68,626L453.32,618L460.04,618Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M245.87,843L245.87,920"/><path class="pele-marker" d="M245.87,927L242.51,919L249.23,919Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M365.25,730L365.25,773.5C365.25,780.44 296.15,780.44 296.15,787.38L296.15,792"/><path class="pele-marker" d="M296.15,799L292.79,791L299.51,791Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="149.88" y="228.5" width="207.98" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="253.87" y="242.4">first start, the console shows the</tspan><tspan x="253.87" y="260.4">code</tspan></text></g><g class="pele-edge-label" data-id="edge2"><rect x="18.5" y="374.5" width="204.88" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="120.94" y="388.4">you read the console or you run</tspan><tspan x="120.94" y="406.4">rustfin setup-code</tspan></text></g><g class="pele-edge-label" data-id="edge3"><rect x="396.27" y="382" width="120.81" height="21" rx="3" fill="var(--_bg)"/><text x="456.68" y="397.4" text-anchor="middle">the server restarts</text></g><g class="pele-edge-label" data-id="edge4"><rect x="17.11" y="667.5" width="191.65" height="21" rx="3" fill="var(--_bg)"/><text x="112.94" y="682.9" text-anchor="middle">you finish setup with the code</text></g><g class="pele-edge-label" data-id="edge5"><rect x="122.94" y="570" width="120.81" height="21" rx="3" fill="var(--_bg)"/><text x="183.34" y="585.4" text-anchor="middle">the server restarts</text></g><g class="pele-edge-label" data-id="edge6"><rect x="354.24" y="562.5" width="204.88" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="456.68" y="576.4">you read the console or you run</tspan><tspan x="456.68" y="594.4">rustfin setup-code</tspan></text></g><g class="pele-edge-label" data-id="edge7"><rect x="149.27" y="863.5" width="193.21" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="245.87" y="877.4">someone tries the code or the</tspan><tspan x="245.87" y="895.4">command again</tspan></text></g><g class="pele-edge-label" data-id="edge8"><rect x="269.43" y="750.5" width="191.65" height="21" rx="3" fill="var(--_bg)"/><text x="365.25" y="765.9" text-anchor="middle">you finish setup with the code</text></g></g><g class="pele-nodes"><g class="pele-node pele-state tan" data-id="s0" transform="translate(253.87,186)"><rect x="-68.02" y="-22" width="136.05" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Not started yet</text></g><g class="pele-node pele-state tan" data-id="s1" transform="translate(253.87,323)"><rect x="-112.94" y="-31" width="225.87" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Waiting for setup, you have</tspan><tspan x="0" y="16.1">no code yet</tspan></text></g><g class="pele-node pele-state blue" data-id="s2" transform="translate(120.94,490)"><rect x="-112.94" y="-31" width="225.87" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Waiting for setup, you have</tspan><tspan x="0" y="16.1">a working code</tspan></text></g><g class="pele-node pele-state tan" data-id="s3" transform="translate(456.68,490)"><rect x="-112.94" y="-52" width="225.87" height="104" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-25.9">Waiting for setup, you have</tspan><tspan x="0" y="-4.9">no code yet, restarted,</tspan><tspan x="0" y="16.1">console shows the same</tspan><tspan x="0" y="37.1">code</tspan></text></g><g class="pele-node pele-state teal" data-id="s4" transform="translate(245.87,821)"><rect x="-102.28" y="-22" width="204.56" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Set up, the code is dead</text></g><g class="pele-node pele-state blue" data-id="s5" transform="translate(365.25,678)"><rect x="-112.94" y="-52" width="225.87" height="104" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-25.9">Waiting for setup, you have</tspan><tspan x="0" y="-4.9">a working code, restarted,</tspan><tspan x="0" y="16.1">console shows the same</tspan><tspan x="0" y="37.1">code</tspan></text></g><g class="pele-node pele-state teal" data-id="s6" transform="translate(245.87,958)"><rect x="-115.81" y="-31" width="231.62" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Set up for good: 'already set</tspan><tspan x="0" y="16.1">up, sign in'</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(253.87,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state teal" data-id="lg0" transform="translate(350.66,82)"><rect x="-33.79" y="-22" width="67.58" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">done</text></g><g class="pele-node pele-state blue" data-id="lg1" transform="translate(457.8,82)"><rect x="-33.34" y="-22" width="66.69" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">code</text></g><g class="pele-node pele-state tan" data-id="lg2" transform="translate(561.37,82)"><rect x="-30.22" y="-22" width="60.45" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">wait</text></g></g></g></svg>

@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 966 868" width="966" height="868" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="483" y="25.6">Ana is removed, Ben is added, an old backup is restored</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="677.89" y="8" width="222.24" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M677.89,44H900.13" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="789.01" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M630.89,120L630.89,157"/><path class="pele-marker" d="M630.89,164L627.53,156L634.25,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M606.89,208L606.89,216.09C606.89,218.7 162.04,223.9 162.04,226.5L162.04,270"/><path class="pele-marker" d="M162.04,277L158.68,269L165.4,269Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M638.89,208L638.89,221C638.89,249 686.15,249 686.15,277L686.15,598C686.15,626 635.89,626 635.89,654L635.89,660"/><path class="pele-marker" d="M635.89,667L632.53,659L639.25,659Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M197.51,321L197.51,329.09C197.51,332.78 315.17,335.82 315.17,339.5L315.17,383"/><path class="pele-marker" d="M315.17,390L311.81,382L318.53,382Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M150.47,321L150.47,334C150.47,362 64.58,362 64.58,390L64.58,711C64.58,739 140.66,739 140.66,767L140.66,773"/><path class="pele-marker" d="M140.66,780L137.3,772L144.02,772Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M651.89,667L651.89,654C651.89,626 858.1,626 858.1,598L858.1,277C858.1,249 654.89,249 654.89,221L654.89,215"/><path class="pele-marker" d="M654.89,208L658.25,216L651.53,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M624.74,711L624.74,754.5C624.74,757.97 237.41,764.91 237.41,768.38L237.41,773"/><path class="pele-marker" d="M237.41,780L234.05,772L240.77,772Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M409.32,390L409.32,277C409.32,249 622.89,249 622.89,221L622.89,215"/><path class="pele-marker" d="M622.89,208L626.25,216L619.53,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M413.11,452L413.11,461.63C413.11,467.81 416.93,467.81 416.93,474L416.93,529"/><path class="pele-marker" d="M416.93,536L413.57,528L420.29,528Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M205.41,780L205.41,390C205.41,362 181.51,362 181.51,334L181.51,328"/><path class="pele-marker" d="M181.51,321L184.87,329L178.15,329Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M221.41,780L221.41,767C221.41,739 339.53,739 339.53,711L339.53,459"/><path class="pele-marker" d="M339.53,452L342.89,460L336.17,460Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M464.9,598L464.9,641.5C464.9,646.97 605.58,649.9 605.58,655.38L605.58,660"/><path class="pele-marker" d="M605.58,667L602.22,659L608.94,659Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M510.27,536L510.27,526.38C510.27,520.19 583.83,520.19 583.83,514L583.83,474C583.83,470.73 429.11,466.02 429.11,462.75L429.11,459"/><path class="pele-marker" d="M429.11,452L432.47,460L425.75,460Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="95.8" y="228.5" width="132.49" height="21" rx="3" fill="var(--_bg)"/><text x="162.04" y="243.9" text-anchor="middle">admin removes Ana</text></g><g class="pele-edge-label" data-id="edge2"><rect x="631.56" y="410.5" width="109.16" height="21" rx="3" fill="var(--_bg)"/><text x="686.15" y="425.9" text-anchor="middle">admin adds Ben</text></g><g class="pele-edge-label" data-id="edge3"><rect x="231.02" y="341.5" width="168.3" height="21" rx="3" fill="var(--_bg)"/><text x="315.17" y="356.9" text-anchor="middle">the old backup is restored</text></g><g class="pele-edge-label" data-id="edge4"><rect x="10" y="556.5" width="109.16" height="21" rx="3" fill="var(--_bg)"/><text x="64.58" y="571.9" text-anchor="middle">admin adds Ben</text></g><g class="pele-edge-label" data-id="edge5"><rect x="760.73" y="403" width="194.75" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="858.1" y="416.9">admin removes Ben or the old</tspan><tspan x="858.1" y="434.9">backup is restored</tspan></text></g><g class="pele-edge-label" data-id="edge6"><rect x="558.49" y="731.5" width="132.49" height="21" rx="3" fill="var(--_bg)"/><text x="624.74" y="746.9" text-anchor="middle">admin removes Ana</text></g><g class="pele-edge-label" data-id="edge7"><rect x="334.9" y="288.5" width="148.84" height="21" rx="3" fill="var(--_bg)"/><text x="409.32" y="303.9" text-anchor="middle">admin lets Ana back in</text></g><g class="pele-edge-label" data-id="edge8"><rect x="362.34" y="483.5" width="109.16" height="21" rx="3" fill="var(--_bg)"/><text x="416.93" y="498.9" text-anchor="middle">admin adds Ben</text></g><g class="pele-edge-label" data-id="edge9"><rect x="139.16" y="556.5" width="132.49" height="21" rx="3" fill="var(--_bg)"/><text x="205.41" y="571.9" text-anchor="middle">admin removes Ben</text></g><g class="pele-edge-label" data-id="edge10"><rect x="255.38" y="678.5" width="168.3" height="21" rx="3" fill="var(--_bg)"/><text x="339.53" y="693.9" text-anchor="middle">the old backup is restored</text></g><g class="pele-edge-label" data-id="edge11"><rect x="390.48" y="618.5" width="148.84" height="21" rx="3" fill="var(--_bg)"/><text x="464.9" y="633.9" text-anchor="middle">admin lets Ana back in</text></g><g class="pele-edge-label" data-id="edge12"><rect x="491.51" y="476" width="184.64" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="583.83" y="489.9">the old backup is restored or</tspan><tspan x="583.83" y="507.9">admin removes Ben</tspan></text></g></g><g class="pele-nodes"><g class="pele-node pele-state teal" data-id="s0" transform="translate(630.89,186)"><rect x="-41.35" y="-22" width="82.7" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Ana on</text></g><g class="pele-node pele-state orange" data-id="s1" transform="translate(162.04,299)"><rect x="-63.58" y="-22" width="127.15" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Ana removed</text></g><g class="pele-node pele-state teal" data-id="s2" transform="translate(624.74,689)"><rect x="-71.15" y="-22" width="142.3" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Ana on, Ben on</text></g><g class="pele-node pele-state orange" data-id="s3" transform="translate(379.93,421)"><rect x="-97.37" y="-31" width="194.74" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Ana removed, listed as</tspan><tspan x="0" y="16.1">switched off</tspan></text></g><g class="pele-node pele-state orange" data-id="s4" transform="translate(182.04,802)"><rect x="-93.38" y="-22" width="186.75" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Ana removed, Ben on</text></g><g class="pele-node pele-state orange" data-id="s5" transform="translate(464.9,567)"><rect x="-97.37" y="-31" width="194.74" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Ana removed, listed as</tspan><tspan x="0" y="16.1">switched off, Ben on</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(630.89,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state orange" data-id="lg0" transform="translate(741.01,82)"><rect x="-47.12" y="-22" width="94.24" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">removed</text></g><g class="pele-node pele-state teal" data-id="lg1" transform="translate(856.13,82)"><rect x="-28" y="-22" width="56" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">on</text></g></g></g></svg>

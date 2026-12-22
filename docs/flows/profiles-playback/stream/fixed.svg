@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1469 982" width="1469" height="982" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="734.5" y="25.6">One film on Mum's phone, from Play to the end of its video pass</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="778.54" y="8" width="450.78" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M778.54,44H1229.33" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="1003.93" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M731.54,120L731.54,157"/><path class="pele-marker" d="M731.54,164L728.18,156L734.9,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M739.54,208L739.54,216.09C739.54,221.16 825.02,221.43 825.02,226.5L825.02,270"/><path class="pele-marker" d="M825.02,277L821.66,269L828.38,269Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M791.65,339L791.65,347.09C791.65,352.3 711.59,352.3 711.59,357.5L711.59,401"/><path class="pele-marker" d="M711.59,408L708.23,400L714.95,400Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M354.56,875.5L354.56,862.5C354.56,827 66.52,827 66.52,791.5L66.52,277C66.52,257.43 707.54,240.57 707.54,221L707.54,215"/><path class="pele-marker" d="M707.54,208L710.9,216L704.18,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M874.38,339L874.38,352C874.38,380 1177.74,380 1177.74,408L1177.74,731.5"/><path class="pele-marker" d="M1177.74,738.5L1174.38,730.5L1181.1,730.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M741.82,452L741.82,465C741.82,495.63 973.12,495.63 973.12,526.25L973.12,611C973.12,668.25 1080.81,668.25 1080.81,725.5L1080.81,731.5"/><path class="pele-marker" d="M1080.81,738.5L1077.45,730.5L1084.17,730.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M726.71,452L726.71,464.25C726.71,474.02 751.64,480 792.33,480C833.01,480 857.95,495.2 857.95,520L857.95,545C857.95,550.63 810.04,550.63 810.04,556.25L810.04,560"/><path class="pele-marker" d="M810.04,567L806.68,559L813.4,559Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M696.47,452L696.47,465C696.47,516 412.27,516 412.27,567L412.27,722.5"/><path class="pele-marker" d="M412.27,729.5L408.91,721.5L415.63,721.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M681.36,452L681.36,465C681.36,516 248.24,516 248.24,567L248.24,791.5C248.24,827 370.56,827 370.56,862.5L370.56,868.5"/><path class="pele-marker" d="M370.56,875.5L367.2,867.5L373.92,867.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M1096.81,738.5L1096.81,725.5C1096.81,668.25 1091.76,668.25 1091.76,611L1091.76,408C1091.76,380 858.38,380 858.38,352L858.38,346"/><path class="pele-marker" d="M858.38,339L861.74,347L855.02,347Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M1193.74,738.5L1193.74,725.5C1193.74,668.25 1370.14,668.25 1370.14,611L1370.14,232.75C1370.14,229.42 755.54,222.77 755.54,219.44L755.54,215"/><path class="pele-marker" d="M755.54,208L758.9,216L752.18,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M1133.06,782.5L1133.06,850C1133.06,853.47 462.19,860.41 462.19,863.88L462.19,868.5"/><path class="pele-marker" d="M462.19,875.5L458.83,867.5L465.55,867.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M794.04,567L794.04,520C794.04,502.64 778.38,492 752.82,492C727.26,492 711.59,481.74 711.59,465L711.59,459"/><path class="pele-marker" d="M711.59,452L714.95,460L708.23,460Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge13"><path d="M830.04,611C830.04,645 892.32,645 892.32,679L892.32,704C892.32,714.72 1064.81,714.78 1064.81,725.5L1064.81,731.5"/><path class="pele-marker" d="M1064.81,738.5L1061.45,730.5L1068.17,730.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge14"><path d="M782.04,611C782.04,628.36 722.65,639 625.75,639C528.84,639 469.45,654.2 469.45,679L469.45,722.5"/><path class="pele-marker" d="M469.45,729.5L466.09,721.5L472.81,721.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge15"><path d="M814.04,611C814.04,648.13 844.47,648.13 844.47,685.25L844.47,791.5C844.47,827 446.19,827 446.19,862.5L446.19,868.5"/><path class="pele-marker" d="M446.19,875.5L442.83,867.5L449.55,867.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge16"><path d="M798.04,611C798.04,635.8 778.36,651 746.26,651C714.15,651 694.48,661.64 694.48,679L694.48,731.5"/><path class="pele-marker" d="M694.48,738.5L691.12,730.5L697.84,730.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge17"><path d="M347.44,729.5L347.44,277C347.44,249 723.54,249 723.54,221L723.54,215"/><path class="pele-marker" d="M723.54,208L726.9,216L720.18,216Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge18"><path d="M625.62,738.5L625.62,363.75C625.62,359.03 775.65,355.16 775.65,350.44L775.65,346"/><path class="pele-marker" d="M775.65,339L779.01,347L772.29,347Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="764.22" y="228.5" width="121.58" height="21" rx="3" fill="var(--_bg)"/><text x="825.02" y="243.9" text-anchor="middle">Mum presses play</text></g><g class="pele-edge-label" data-id="edge2"><rect x="635.62" y="359.5" width="151.95" height="21" rx="3" fill="var(--_bg)"/><text x="711.59" y="374.9" text-anchor="middle">the server gives a pass</text></g><g class="pele-edge-label" data-id="edge3"><rect x="10" y="578.5" width="113.04" height="21" rx="3" fill="var(--_bg)"/><text x="66.52" y="593.9" text-anchor="middle">may watch again</text></g><g class="pele-edge-label" data-id="edge4"><rect x="1101.76" y="419.5" width="151.95" height="21" rx="3" fill="var(--_bg)"/><text x="1177.74" y="434.9" text-anchor="middle">the server gives a pass</text></g><g class="pele-edge-label" data-id="edge5"><rect x="935.27" y="578.5" width="75.7" height="21" rx="3" fill="var(--_bg)"/><text x="973.12" y="593.9" text-anchor="middle">app closed</text></g><g class="pele-edge-label" data-id="edge6"><rect x="834.88" y="522" width="46.14" height="21" rx="3" fill="var(--_bg)"/><text x="857.95" y="537.4" text-anchor="middle">pause</text></g><g class="pele-edge-label" data-id="edge7"><rect x="365.08" y="578.5" width="94.37" height="21" rx="3" fill="var(--_bg)"/><text x="412.27" y="593.9" text-anchor="middle">admin stops it</text></g><g class="pele-edge-label" data-id="edge8"><rect x="159.04" y="571" width="178.39" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="248.24" y="584.9">signs out, switches or loses</tspan><tspan x="248.24" y="602.9">access</tspan></text></g><g class="pele-edge-label" data-id="edge9"><rect x="1030.97" y="578.5" width="121.58" height="21" rx="3" fill="var(--_bg)"/><text x="1091.76" y="593.9" text-anchor="middle">Mum presses play</text></g><g class="pele-edge-label" data-id="edge10"><rect x="1281.71" y="412" width="176.85" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1370.14" y="425.9">admin stops it or 2 hours of</tspan><tspan x="1370.14" y="443.9">silence</tspan></text></g><g class="pele-edge-label" data-id="edge11"><rect x="1043.86" y="812" width="178.39" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1133.06" y="825.9">signs out, switches or loses</tspan><tspan x="1133.06" y="843.9">access</tspan></text></g><g class="pele-edge-label" data-id="edge12"><rect x="777.2" y="522" width="33.68" height="21" rx="3" fill="var(--_bg)"/><text x="794.04" y="537.4" text-anchor="middle">play</text></g><g class="pele-edge-label" data-id="edge13"><rect x="854.47" y="681" width="75.7" height="21" rx="3" fill="var(--_bg)"/><text x="892.32" y="696.4" text-anchor="middle">app closed</text></g><g class="pele-edge-label" data-id="edge14"><rect x="422.27" y="681" width="94.37" height="21" rx="3" fill="var(--_bg)"/><text x="469.45" y="696.4" text-anchor="middle">admin stops it</text></g><g class="pele-edge-label" data-id="edge15"><rect x="755.27" y="742.5" width="178.39" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="844.47" y="756.4">signs out, switches or loses</tspan><tspan x="844.47" y="774.4">access</tspan></text></g><g class="pele-edge-label" data-id="edge16"><rect x="635.62" y="681" width="117.72" height="21" rx="3" fill="var(--_bg)"/><text x="694.48" y="696.4" text-anchor="middle">2 hours of silence</text></g><g class="pele-edge-label" data-id="edge17"><rect x="333.32" y="419.5" width="28.23" height="21" rx="3" fill="var(--_bg)"/><text x="347.44" y="434.9" text-anchor="middle">OK</text></g><g class="pele-edge-label" data-id="edge18"><rect x="608.78" y="578.5" width="33.68" height="21" rx="3" fill="var(--_bg)"/><text x="625.62" y="593.9" text-anchor="middle">play</text></g></g><g class="pele-nodes"><g class="pele-node pele-state tan" data-id="s0" transform="translate(731.54,186)"><rect x="-56.02" y="-22" width="112.03" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Not playing</text></g><g class="pele-node pele-state tan" data-id="s1" transform="translate(825.02,308)"><rect x="-93.37" y="-31" width="186.74" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Starting, or picking up</tspan><tspan x="0" y="16.1">where she was</tspan></text></g><g class="pele-node pele-state orange" data-id="s2" transform="translate(408.37,906.5)"><rect x="-97.82" y="-31" width="195.63" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">May not watch now: no</tspan><tspan x="0" y="16.1">video</tspan></text></g><g class="pele-node pele-state teal" data-id="s3" transform="translate(711.59,430)"><rect x="-42.23" y="-22" width="84.46" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Playing</text></g><g class="pele-node pele-state teal" data-id="s4" transform="translate(1133.06,760.5)"><rect x="-110.71" y="-22" width="221.42" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">App closed, pass still open</text></g><g class="pele-node pele-state teal" data-id="s5" transform="translate(806.04,589)"><rect x="-43.13" y="-22" width="86.26" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Paused</text></g><g class="pele-node pele-state tan" data-id="s6" transform="translate(412.27,760.5)"><rect x="-95.14" y="-31" width="190.27" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">The player says why it</tspan><tspan x="0" y="16.1">stopped</tspan></text></g><g class="pele-node pele-state tan" data-id="s7" transform="translate(636.34,760.5)"><rect x="-88.94" y="-22" width="177.87" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Paused, pass ended</text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(731.54,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state teal" data-id="lg0" transform="translate(861.23,82)"><rect x="-66.69" y="-22" width="133.38" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">video can flow</text></g><g class="pele-node pele-state tan" data-id="lg1" transform="translate(1014.16,82)"><rect x="-46.24" y="-22" width="92.48" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">no video</text></g><g class="pele-node pele-state orange" data-id="lg2" transform="translate(1156.86,82)"><rect x="-56.46" y="-22" width="112.93" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">not allowed</text></g></g></g></svg>

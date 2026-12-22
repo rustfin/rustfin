@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 1369 1050" width="1369" height="1050" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="684.5" y="25.6">Restoring a backup from the first-run setup page</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="118.72" y="8" width="312.96" height="112" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M118.72,44H431.68" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="275.2" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M478.68,120L478.68,157"/><path class="pele-marker" d="M478.68,164L475.32,156L482.04,156Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M422.63,226C422.63,260.5 111.65,260.5 111.65,295L111.65,729C111.65,769 281.08,769 281.08,809L281.08,815"/><path class="pele-marker" d="M281.08,822L277.72,814L284.44,814Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M534.73,226C534.73,231.45 786.04,239.05 786.04,244.5L786.04,288"/><path class="pele-marker" d="M786.04,295L782.68,287L789.4,287Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M332.23,866L332.23,937"/><path class="pele-marker" d="M332.23,944L328.87,936L335.59,936Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M814.2,339L814.2,351.38C814.2,355.41 1277.4,363.47 1277.4,367.5L1277.4,777.5C1277.4,788.75 1108.5,788.75 1108.5,800L1108.5,806"/><path class="pele-marker" d="M1108.5,813L1105.14,805L1111.86,805Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M782.2,339L782.2,347.09C782.2,352.3 766.82,352.3 766.82,357.5L766.82,416"/><path class="pele-marker" d="M766.82,423L763.46,415L770.18,415Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M766.2,339L766.2,351.38C766.2,355.41 473.94,363.47 473.94,367.5L473.94,649.5"/><path class="pele-marker" d="M473.94,656.5L470.58,648.5L477.3,648.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M798.2,339L798.2,351.38C798.2,355.41 1086.39,363.47 1086.39,367.5L1086.39,639"/><path class="pele-marker" d="M1086.39,646L1083.03,638L1089.75,638Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M812.24,485L812.24,513C812.24,536.13 832.76,536.13 832.76,559.25L832.76,777.5C832.76,788.75 987.53,788.75 987.53,800L987.53,806"/><path class="pele-marker" d="M987.53,813L984.17,805L990.89,805Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M754.26,485L754.26,578C754.26,602.8 717.19,618 656.71,618C596.24,618 559.17,627.69 559.17,643.5L559.17,649.5"/><path class="pele-marker" d="M559.17,656.5L555.81,648.5L562.53,648.5Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M828.24,485L828.24,497.25C828.24,507.02 858.22,513 907.14,513C956.05,513 986.03,528.2 986.03,553L986.03,639"/><path class="pele-marker" d="M986.03,646L982.67,638L989.39,638Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M421.45,656.5L421.45,643.5C421.45,564.25 309.28,564.25 309.28,485L309.28,367.5C309.28,363.47 750.2,355.41 750.2,351.38L750.2,346"/><path class="pele-marker" d="M750.2,339L753.56,347L746.84,347Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M481.94,718.5L481.94,787.5C481.94,798.25 383.39,798.25 383.39,809L383.39,815"/><path class="pele-marker" d="M383.39,822L380.03,814L386.75,814Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge13"><path d="M1052.79,729L1052.79,806"/><path class="pele-marker" d="M1052.79,813L1049.43,805L1056.15,805Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge14"><path d="M543.17,656.5L543.17,643.5C543.17,610.75 559.92,610.75 559.92,578L559.92,553C559.92,525.5 725.91,525.5 725.91,498L725.91,492"/><path class="pele-marker" d="M725.91,485L729.27,493L722.55,493Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="10" y="436" width="203.3" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="111.65" y="449.9">the other browser makes a new</tspan><tspan x="111.65" y="467.9">admin</tspan></text></g><g class="pele-edge-label" data-id="edge2"><rect x="710.06" y="246.5" width="151.96" height="21" rx="3" fill="var(--_bg)"/><text x="786.04" y="261.9" text-anchor="middle">pick a backup and start</text></g><g class="pele-edge-label" data-id="edge3"><rect x="288.94" y="895.5" width="86.58" height="21" rx="3" fill="var(--_bg)"/><text x="332.23" y="910.9" text-anchor="middle">try to restore</text></g><g class="pele-edge-label" data-id="edge4"><rect x="1196.76" y="436" width="161.27" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1277.4" y="449.9">it finishes, access record</tspan><tspan x="1277.4" y="467.9">confirmed</tspan></text></g><g class="pele-edge-label" data-id="edge5"><rect x="681.9" y="359.5" width="169.84" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="766.82" y="373.4">the other browser presses</tspan><tspan x="766.82" y="391.4">Finish</tspan></text></g><g class="pele-edge-label" data-id="edge6"><rect x="412.36" y="443.5" width="123.15" height="21" rx="3" fill="var(--_bg)"/><text x="473.94" y="458.9" text-anchor="middle">the server crashes</text></g><g class="pele-edge-label" data-id="edge7"><rect x="996.03" y="443.5" width="180.73" height="21" rx="3" fill="var(--_bg)"/><text x="1086.39" y="458.9" text-anchor="middle">it finishes, no access record</text></g><g class="pele-edge-label" data-id="edge8"><rect x="752.12" y="669.5" width="161.27" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="832.76" y="683.4">it finishes, access record</tspan><tspan x="832.76" y="701.4">confirmed</tspan></text></g><g class="pele-edge-label" data-id="edge9"><rect x="692.68" y="555" width="123.15" height="21" rx="3" fill="var(--_bg)"/><text x="754.26" y="570.4" text-anchor="middle">the server crashes</text></g><g class="pele-edge-label" data-id="edge10"><rect x="895.66" y="555" width="180.73" height="21" rx="3" fill="var(--_bg)"/><text x="986.03" y="570.4" text-anchor="middle">it finishes, no access record</text></g><g class="pele-edge-label" data-id="edge11"><rect x="233.3" y="443.5" width="151.96" height="21" rx="3" fill="var(--_bg)"/><text x="309.28" y="458.9" text-anchor="middle">pick a backup and start</text></g><g class="pele-edge-label" data-id="edge12"><rect x="380.29" y="749.5" width="203.3" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="481.94" y="763.4">the other browser makes a new</tspan><tspan x="481.94" y="781.4">admin</tspan></text></g><g class="pele-edge-label" data-id="edge13"><rect x="962.03" y="749.5" width="181.52" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1052.79" y="763.4">the owner runs the recovery</tspan><tspan x="1052.79" y="781.4">command</tspan></text></g><g class="pele-edge-label" data-id="edge14"><rect x="483.94" y="555" width="151.96" height="21" rx="3" fill="var(--_bg)"/><text x="559.92" y="570.4" text-anchor="middle">pick a backup and start</text></g></g><g class="pele-nodes"><g class="pele-node pele-state blue" data-id="s0" transform="translate(478.68,195)"><rect x="-108.05" y="-31" width="216.1" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Setup is open: new admin</tspan><tspan x="0" y="16.1">or restore a backup</tspan></text></g><g class="pele-node pele-state teal" data-id="s1" transform="translate(332.23,844)"><rect x="-103.15" y="-22" width="206.3" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Set up with a new admin</text></g><g class="pele-node pele-state orange" data-id="s2" transform="translate(786.04,317)"><rect x="-50.23" y="-22" width="100.46" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Restoring</text></g><g class="pele-node pele-state teal" data-id="s3" transform="translate(1048.01,844)"><rect x="-112.49" y="-31" width="224.98" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Backup restored, sign in as</tspan><tspan x="0" y="16.1">before</tspan></text></g><g class="pele-node pele-state orange" data-id="s4" transform="translate(766.82,454)"><rect x="-92.91" y="-31" width="185.82" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Restoring, the other</tspan><tspan x="0" y="16.1">browser is told to wait</tspan></text></g><g class="pele-node pele-state blue" data-id="s5" transform="translate(481.94,687.5)"><rect x="-112.49" y="-31" width="224.98" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Restore stopped, setup still</tspan><tspan x="0" y="16.1">open, same code</tspan></text></g><g class="pele-node pele-state teal" data-id="s6" transform="translate(332.23,975)"><rect x="-105.38" y="-31" width="210.75" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Set up with a new admin,</tspan><tspan x="0" y="16.1">the restore is refused</tspan></text></g><g class="pele-node pele-state teal" data-id="s7" transform="translate(1052.79,687.5)"><rect x="-109.39" y="-41.5" width="218.78" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">Backup restored, every</tspan><tspan x="0" y="5.6">account off, the page says</tspan><tspan x="0" y="26.6">which command to run</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(478.68,113)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state teal" data-id="lg0" transform="translate(168.51,82)"><rect x="-33.79" y="-22" width="67.58" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">done</text></g><g class="pele-node pele-state orange" data-id="lg1" transform="translate(275.2,82)"><rect x="-32.9" y="-22" width="65.79" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">busy</text></g><g class="pele-node pele-state blue" data-id="lg2" transform="translate(381.89,82)"><rect x="-33.79" y="-22" width="67.58" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">open</text></g></g></g></svg>
