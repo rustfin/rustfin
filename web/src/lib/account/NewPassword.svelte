@@ -4,6 +4,7 @@
   import { tick } from "svelte";
   import { m } from "#messages";
   import { refusalOf } from "../problem.ts";
+  import { once } from "../Row.svelte";
   import { ask, reload } from "../session.svelte.ts";
   import Words from "../Words.svelte";
   import { needAddress } from "./need-address.ts";
@@ -48,14 +49,15 @@
 {#if link}
   <ShownLink {link} {close} />
 {:else}
+  <!-- `once`, because the click that opened the dialog can be half a double click, and lands here. -->
   <div class="ways">
     <p bind:this={text} tabindex="-1">
       {isKeptOut ? m.renew_kept_out({ name: person.name }) : m.renew_link({ name: person.name })}
     </p>
-    <button type="button" onclick={makeLink}>{isBusy ? m.renew_busy() : m.renew_link_button()}</button>
+    <button type="button" onclick={once(makeLink)}>{isBusy ? m.renew_busy() : m.renew_link_button()}</button>
     {#if !isKeptOut}
       <p>{isMe ? m.renew_keep_out_me() : m.renew_keep_out({ name: person.name })}</p>
-      <button class="second" type="button" onclick={keepOut}>{m.renew_keep_out_button()}</button>
+      <button class="second" type="button" onclick={once(keepOut)}>{m.renew_keep_out_button()}</button>
     {/if}
     <p class="problem" role="alert"><Words text={problem} /></p>
     <!-- svelte-ignore a11y_autofocus (the safe answer first: Enter opened this, and may still be held) -->

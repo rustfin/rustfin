@@ -111,11 +111,12 @@ docker build -t rustfin docker
   | `src/lib/session.svelte.ts` | Every call to the server (`ask`), who is signed in, live updates, and which page someone may see |
   | `src/lib/problem.ts` | The words for each refusal, by its code |
   | `src/lib/Form.svelte`, `Field.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte` | What screens are made of |
+  | `src/lib/link-secret.ts`, `OpenedLink.svelte` | The secret of an invite or a reset link, and what its page says when the link doesn't work |
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
   | `src/lib/account/` | The parts of the signed-in page |
   | `src/routes/` | One folder per address. It names a screen, and says who may see it |
   | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
-  | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server. `server.ts` starts one: `server` is shared and set up, a test that changes something starts its own |
+  | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server. `server.ts` starts one: `server` is shared and set up, a test that changes something takes `testAlone`, which starts its own. `Server.proxy()` shows it at an address at home, on plain `http://` |
 
 - `scripts/`: checks that both CI and people run.
 - `docker/` — the image, and the test that runs it the way owners would.
@@ -216,7 +217,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 4. Add each text to `messages/en.json` and show it with `m.the_key()` from `#messages`. Never put words in a `.svelte` file, also not in `alt`, `title`, `placeholder` or `aria-label`.
 5. Take every color, font and size from `theme.css`. No `style="..."`: the page policy blocks it. Use a class or `style:`.
 6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.
-7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. Never show a status or a code.
+7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. A list that needs the password waits for a press, and loads again with `ask(..., true)`, which never opens the dialog: `Invites.svelte` does. Never show a status or a code.
 8. Put fields in `Form` and `Field`: they show what went wrong, how long to wait, and which field to correct. A command in a text goes between backticks.
 9. When a button goes away with what it changed, put the focus on the heading of its section.
 10. Add the screen and its dialogs to the accessibility and narrow phone tests in `e2e/`.
@@ -224,6 +225,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 ## Secrets and logs
 
 - Hold a password, token or key in `logging::Secret`. It prints as `[REDACTED]`, and `clippy.toml` bans `expose_secret` except where an `#[expect]` says why.
+- The secret of a link comes after the `#`. In the web app only `link-secret.ts` reads that part, before the router starts, and hands it out once. Never put it in an address, a message, a title or the browser's storage. A new page for a link goes in its list.
 - Never log a web address, query or header: log the route's pattern. The only visitor's address in the log is that of someone who connects directly with a proxy's headers and isn't in `http.trusted_proxies`: the owner needs it to fill in that setting. Tokens start with `rf_<letter>_`, so the log writer can shorten one that slips through. The setup code goes to the console with `setup::say`, never through `tracing`. Add every new path to the log to the test in `logging.rs`.
 - The console and the log files get the same lines. The files are always JSON, one line each, because `logs.rs` reads them back.
 - Never log or answer with an error about the settings: it can repeat a secret from the wrong line. `rustfin health` prints it on the machine.

@@ -100,7 +100,7 @@
     </ul>
   {:else}
     <div>
-      <button class="second" type="button" onclick={once(show)}>{m.links_show()}</button>
+      <button class="second" type="button" onclick={show}>{m.links_show()}</button>
       <p class="problem" role="alert">{problem || links.problem?.message}</p>
     </div>
   {/if}

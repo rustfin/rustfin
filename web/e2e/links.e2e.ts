@@ -107,7 +107,7 @@ test("an admin copies an invite, and someone joins with exactly what it gives", 
     link(page).evaluate((input: HTMLInputElement) =>
       input.value.slice(input.selectionStart!, input.selectionEnd!),
     );
-  expect(await marked()).toBe(address);
+  await expect.poll(marked).toBe(address);
   await button(page, "Copy link").click();
   await expect(page.getByText("Copied.")).toBeVisible();
   await expect(button(page, "Copy link")).toBeFocused();
@@ -355,6 +355,8 @@ test("a reset for someone whose account works changes nothing until it is used",
   await page.goto("/account");
   await button(page, "New password for robin").click();
   await expect(dialog(page)).toContainText("Nothing changes until it is used");
+  // The safe answer first.
+  await expect(button(page, "Cancel")).toBeFocused();
   await button(page, "Make a reset link").click();
   await expect(link(page)).toBeFocused();
   await expect(link(page)).toHaveValue(new RegExp(`^${HOME}/set-password#rf_r_`));
@@ -498,6 +500,21 @@ test("the list of links waits for a press, and never asks for the password by it
   await expect(dialog(page)).toHaveCount(0);
 });
 
+test("a library that is gone doesn't stand in the way of an invite", async ({ page, app }) => {
+  const [films] = [await app.addLibrary({ name: "Films" }), await app.addLibrary({ name: "Shows" })];
+  if (films.status !== 201) throw new Error(films.data.error);
+  await signIn(page);
+  await page.goto("/account");
+  await button(page, "Make an invite").click();
+  for (const name of ["Films", "Shows"]) await page.getByRole("checkbox", { name }).check();
+  await app.removeLibrary(films.data.id);
+  await button(page, "Make the invite").click();
+  await expect(page.getByText("One of these libraries doesn't exist.")).toBeVisible();
+  await expect(page.getByRole("checkbox")).toHaveCount(1);
+  await button(page, "Make the invite").click();
+  await expect(link(page)).toBeVisible();
+});
+
 test("cancelling a link, once, and never one that was used meanwhile", async ({ page, app }) => {
   const [first, second] = [await invite(app, { rating_cap: 7 }), await invite(app)];
   await signIn(page);
@@ -542,14 +559,31 @@ test("a link is made once, however often the button is pressed", async ({ page, 
     await route.continue();
   });
   await button(page, "New password for robin").click();
+  // The second half of a double click that opened the dialog, and lands on what came up.
+  await page.route("**/v1/accounts/*/require-password", (route) => route.abort());
+  for (const name of ["Make a reset link", "Require a new password"]) {
+    await button(page, name).hover();
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await expect(button(page, name)).toBeVisible();
+    await expect(dialog(page).getByRole("alert")).toBeEmpty();
+  }
   await button(page, "Make a reset link").click();
   await button(page, "One moment...").click();
   await button(page, "One moment...").click();
   answer();
   await expect(link(page)).toBeVisible();
+  // Nor does one close the only sight of the link.
+  await button(page, "Done").hover();
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
+  await expect(link(page)).toBeVisible();
   await button(page, "Done").click();
-  // The list knows about it, though another part of the page made it.
+  // The list knows what the other parts of the page change.
   await expect(row(page, "Reset link for robin")).toHaveCount(1);
+  await button(page, "Remove robin").click();
+  await button(page, "Remove").click();
+  await expect(row(page, "Reset link for someone who was removed")).toContainText("Cancelled.");
   await button(page, "Make an invite").click();
   await button(page, "Make the invite").dblclick();
   await expect(link(page)).toBeVisible();
@@ -573,6 +607,13 @@ test("at localhost no link is made, and nothing ends", async ({ browser, app, ow
   await expect(dialog(page)).toContainText(said);
   await expect(link(page)).toHaveCount(0);
   await expectAccessible(page);
+  // An address that counts from the next start doesn't help yet.
+  const setting = { value: "https://tv.example.com" };
+  expect((await app.changeSetting("http.public_address", setting)).status).toBe(200);
+  const looked = page.waitForResponse("**/v1/settings");
+  await button(page, "Make a reset link").click();
+  await looked;
+  await expect(dialog(page)).toContainText(said);
   const links = await app.listLinks();
   expect(links.data).toMatchObject([{ id: older.id, state: "open" }]);
   await page.context().close();

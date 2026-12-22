@@ -3,6 +3,7 @@
   import type { NewLink } from "@rustfin/toolkit";
   import { onMount } from "svelte";
   import { m } from "#messages";
+  import { once } from "../Row.svelte";
   import { moment } from "../words.ts";
   import Words from "../Words.svelte";
 
@@ -14,6 +15,9 @@
 
   // What had the focus before made room for this.
   onMount(() => field.focus());
+
+  /** A moment later, because Safari puts the cursor in the field after it says that it has the focus. */
+  const mark = () => setTimeout(() => document.activeElement === field && field.select());
 
   function copy({ currentTarget }: MouseEvent & { currentTarget: HTMLButtonElement }) {
     field.focus();
@@ -39,15 +43,15 @@
       value={link.address ?? location.origin + link.path}
       aria-describedby="{id}-once"
       bind:this={field}
-      onfocus={() => field.select()}
-      onclick={() => field.select()}
+      onfocus={mark}
+      onclick={mark}
     />
   </div>
   <p class="hint" id="{id}-once">{m.shown_once()}</p>
   {#if !link.address}<p><Words text={m.shown_at_home()} /></p>{/if}
   <div class="buttons">
     <button type="button" onclick={copy}>{m.shown_copy()}</button>
-    <button class="quiet" type="button" onclick={close}>{m.shown_close()}</button>
+    <button class="quiet" type="button" onclick={once(close)}>{m.shown_close()}</button>
   </div>
   <p role="status">{said}</p>
 </div>
