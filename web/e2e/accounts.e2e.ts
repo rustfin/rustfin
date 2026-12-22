@@ -349,6 +349,35 @@ test("signing in goes to the page that was asked for, and never to another websi
   expect(elsewhere).toEqual([]);
 });
 
+test("a double click acts once", async ({ page, own }) => {
+  await own.claim();
+  await addRobin(own);
+  await own.app();
+  await signIn(page);
+  await page.goto("/account");
+  const sent: string[] = [];
+  page.on("request", (request) => request.method() !== "GET" && sent.push(request.url()));
+  const devices = page.getByRole("button", { name: "Sign out Bun" });
+  await expect(devices).toHaveCount(3);
+
+  // As slow as a double click can be: the first half is done when the second one comes.
+  const secondHalf = async () => {
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+  };
+  await devices.first().click();
+  await expect(devices).toHaveCount(2);
+  await secondHalf();
+  await expect(page.getByText("Signed out", { exact: true })).toBeVisible();
+  await button(page, "Switch off robin").click();
+  await expect(button(page, "Switch on robin")).toBeVisible();
+  await secondHalf();
+  expect(sent.map((url) => url.replace(/.*v1/, "").replace(/[0-9a-f]{32}/, "id"))).toEqual([
+    "/me/devices/id",
+    "/accounts/id/switch-off",
+  ]);
+});
+
 test("a new password names the API keys, and signs out the other devices", async ({
   page,
   own,
@@ -374,12 +403,14 @@ test("a new password names the API keys, and signs out the other devices", async
   await expect(apps).toHaveCount(1);
   await apps.click();
   await expect(apps).toHaveCount(0);
-  await expect(devices.getByRole("listitem")).toHaveCount(2);
+  await expect(devices.getByText("Signed out", { exact: true })).toHaveCount(2);
   await expect(heading).toBeFocused();
   expect((await app.getMe()).status).toBe(401);
 
+  // The form asks for the password itself, so nothing else may.
+  own.letTimePass();
   await button(page, "Change password").click();
-  await expect(page.getByText(/keep working: .*backup script/)).toContainText("hallway display");
+  await expect(field(page, "Current password")).toBeFocused();
   await field(page, "Current password").fill("not the password");
   await field(page, "New password").fill("nine quiet otters after lunch");
   await button(page, "Save").click();
@@ -388,6 +419,8 @@ test("a new password names the API keys, and signs out the other devices", async
   await field(page, "Current password").fill(ALEX.password);
   await button(page, "Save").click();
   await expect(page.getByText("Your password is changed.")).toBeVisible();
+  await expect(page.getByText(/keep working: .*backup script/)).toContainText("hallway display");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(devices.getByRole("listitem")).toHaveCount(1);
   await expect(other.getByText("You were signed out.")).toBeVisible(RECOVERS);
   await other.context().close();

@@ -83,7 +83,10 @@
           aria-label={isSwitchedOff(person)
             ? m.people_switch_on_name({ name: person.name })
             : m.people_switch_off_name({ name: person.name })}
-          onclick={() => flip(person)}
+          onclick={(event) => {
+            // The second half of a double click would undo the first.
+            if (event.detail < 2) void flip(person);
+          }}
         >
           {isSwitchedOff(person) ? m.people_switch_on() : m.people_switch_off()}
         </button>

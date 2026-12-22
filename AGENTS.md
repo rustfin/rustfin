@@ -39,7 +39,7 @@ bun run build           # a debug build of the server shows the new files at onc
 bun run check           # builds, then checks types
 bun run test            # the rules for screens, on the source
 bun run e2e             # three browsers against the real server: run `cargo build` and `bun run build` first
-bun run dev             # shows changes while you type, without a server behind it
+bun run dev             # shows changes while you type; start the server too (`cargo run`, on port 8420)
 bunx --bun playwright install --with-deps   # once, the browsers for e2e
 ```
 

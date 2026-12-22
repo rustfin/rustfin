@@ -1,15 +1,14 @@
-<!-- The form for a new password. It names your API keys, because those go on working. -->
+<!-- The form for a new password. Afterwards it names your API keys, because those go on working. -->
 <script lang="ts">
   import type { Account } from "@rustfin/toolkit";
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
-  import { ask, Loaded, reload } from "../session.svelte.ts";
+  import { ask, reload } from "../session.svelte.ts";
   import { list } from "../words.ts";
 
   let { me, close }: { me: Account; close: (said?: string) => void } = $props();
 
-  const keys = new Loaded(() => ask((client) => client.listMyApiKeys()));
   let current = $state("");
   let fresh = $state("");
 
@@ -17,7 +16,10 @@
     await ask((client) => client.changeMyPassword({ current, new: fresh }));
     // The other devices are gone from the list below.
     reload();
-    close(m.password_changed());
+    // Not before: the server wants the password for this list, and has just seen it.
+    const keys = await ask((client) => client.listMyApiKeys()).catch(() => []);
+    const names = list(keys.map((key) => key.name));
+    close(names ? `${m.password_changed()} ${m.password_keys({ names })}` : m.password_changed());
   }
 </script>
 
@@ -44,19 +46,5 @@
     autocomplete="new-password"
     bind:value={fresh}
   />
-  <div class="hint">
-    <p>{m.password_devices()}</p>
-    {#if keys.data?.length}
-      <p>{m.password_keys({ names: list(keys.data.map((key) => key.name)) })}</p>
-    {:else if keys.problem}
-      <p>{m.password_keys_unknown()}</p>
-    {/if}
-  </div>
+  <p class="hint">{m.password_devices()}</p>
 </Form>
-
-<style>
-  .hint {
-    display: grid;
-    gap: var(--rf-space-s);
-  }
-</style>
