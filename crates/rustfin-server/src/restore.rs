@@ -2174,6 +2174,9 @@ mod tests {
         let home = server.add_household(&admin, "home").await;
         let films = server.add_library(&admin, "Films").await;
         let shows = server.add_library(&admin, "Shows").await;
+        server
+            .change(&admin, &sam, json!({"libraries": [films]}))
+            .await;
         let wrong = server.back_up().await;
         let access = json!({"libraries": [films, shows], "household_id": home});
         server.change(&admin, &sam, access).await;
@@ -2188,6 +2191,22 @@ mod tests {
         let mut db = server.app.db.acquire().await.unwrap();
         let sam = line(&mut db, &sam).await;
         assert_eq!((sam.libraries, sam.household_id), (vec![shows], None));
+    }
+
+    /// Two machines that went their own ways can get to the same number.
+    #[tokio::test]
+    async fn an_equal_number_does_not_hide_that_someone_was_removed() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let robin = server.add(&admin, "robin", "regular").await;
+        let mut change = server.app.db.begin().await.unwrap();
+        let mut record = Record::of(&mut change).await.unwrap();
+        record.accounts.retain(|line| line.account_id != robin);
+        let number = record.change;
+        apply(&mut change, &record, Case::Own, number)
+            .await
+            .unwrap();
+        assert!(line(&mut change, &robin).await.was_removed);
     }
 
     /// The copy beside the backups can be missing. What this machine knew before the mistake still counts.
