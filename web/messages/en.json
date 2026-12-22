@@ -1,0 +1,18 @@
+{
+  "app_name": "Rustfin",
+  "sign_in_title": "Sign in",
+  "sign_in_name": "Name",
+  "sign_in_password": "Password",
+  "sign_in_show_password": "Show password",
+  "sign_in_hide_password": "Hide password",
+  "sign_in_button": "Sign in",
+  "sign_in_busy": "Signing in...",
+  "sign_in_missing": "Type your name and your password.",
+  "sign_in_refused": "That name and password don't match. Try again.",
+  "sign_in_no_answer": "The server doesn't answer. Check your connection and try again.",
+  "error_not_found_title": "Page not found",
+  "error_not_found_text": "There is nothing at this address.",
+  "error_title": "This page didn't load",
+  "error_text": "Check your connection and load the page again.",
+  "error_home": "Go to the start page"
+}

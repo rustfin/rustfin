@@ -1,0 +1,37 @@
+{
+  "name": "@rustfin/web",
+  "description": "The Rustfin web app",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*",
+    "#messages": "./src/paraglide/messages.js"
+  },
+  "scripts": {
+    "dev": "bunx --bun vite dev",
+    "build": "bunx --bun vite build",
+    "check": "bun run build && bunx --bun svelte-check --fail-on-warnings",
+    "test": "bun test src",
+    "e2e": "bunx --bun playwright test"
+  },
+  "dependencies": {
+    "@fontsource/big-shoulders-display": "5.3.1",
+    "@fontsource/spline-sans": "5.3.1",
+    "@noriginmedia/norigin-spatial-navigation-core": "4.2.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@inlang/paraglide-js": "3.5.1",
+    "@inlang/plugin-message-format": "4.6.4",
+    "@playwright/test": "1.66.0",
+    "@sveltejs/adapter-static": "4.0.1",
+    "@sveltejs/kit": "3.5.3",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
+    "@types/bun": "1.4.4",
+    "svelte": "5.63.0",
+    "svelte-check": "4.8.2",
+    "typescript": "6.0.3",
+    "vite": "8.4.5"
+  }
+}
