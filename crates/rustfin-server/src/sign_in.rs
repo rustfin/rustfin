@@ -15,13 +15,13 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    accounts::{self, Account, Change, Reason},
+    accounts::{self, Account, Change, Household, Reason},
     activity::{Entry, What},
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Input, InputErrors},
     db,
     logging::Secret,
     passwords::{NewPassword, Right},
-    sessions::{self, OrKey, SignedIn},
+    sessions::{self, Anyone, Session, SignedIn},
     tries::{self, Whose},
     visitor::Visitor,
 };
@@ -49,19 +49,28 @@ struct Credentials {
     password: Secret,
 }
 
-/// The person who is signed in, on this device.
+/// Who is there, on this device.
 #[derive(Serialize, ToSchema)]
 pub struct Me {
-    account: Account,
+    /// Who is signed in or, on a household's device, who is watching. None: nobody is picked, so the
+    /// device can only list the household's profiles, open one, or sign out.
+    account: Option<Account>,
+    /// The household that signed this device in. None: a person did, so there are no profiles.
+    household: Option<Household>,
+    /// The header `Rustfin-Switch-Number` of every call from a screen that shows this person. It goes up
+    /// whenever that changes. None for an API key.
+    switch_number: Option<i64>,
     /// This device's ID in the list of devices. None for an API key.
     device_id: Option<String>,
 }
 
-impl From<SignedIn> for Me {
-    fn from(by: SignedIn) -> Self {
+impl From<Session> for Me {
+    fn from(session: Session) -> Self {
         Self {
-            device_id: (!by.is_key()).then_some(by.session),
-            account: by.account,
+            device_id: (!session.is_key()).then_some(session.id),
+            account: session.person,
+            household: session.household,
+            switch_number: session.switch_number,
         }
     }
 }
@@ -76,15 +85,16 @@ struct NewToken {
 
 /// What the check of a password needs from the account.
 #[derive(FromRow)]
-struct Login {
+pub struct Login {
     id: String,
     name: String,
     password_hash: Option<String>,
-    password_stamp: Option<String>,
+    pub password_stamp: Option<String>,
 }
 
 /// Checks a password, wherever it was typed, within the limits on wrong tries. None: it is wrong.
-/// Without a `login`, `typed_name` is what the tries are counted for.
+/// Without a `login`, `typed_name` is what the tries are counted for. The right one also gives a PIN that
+/// stopped after wrong tries back.
 async fn check(
     app: &App,
     login: Option<&Login>,
@@ -113,7 +123,13 @@ async fn check(
     let checked = app.passwords.check(typed, stored, name).await;
     match &checked {
         Err(_) => app.tries.not_judged(one),
-        Ok(Some(_)) => app.tries.right(one),
+        Ok(Some(_)) => {
+            app.tries.right(one);
+            sqlx::query("UPDATE accounts SET pin_wrong = 0 WHERE id = ? AND pin_wrong > 0")
+                .bind(login.map(|login| &login.id))
+                .execute(&app.db)
+                .await?;
+        }
         // It was counted as wrong from the start.
         Ok(None) => {}
     }
@@ -193,15 +209,15 @@ async fn save_sign_in(
     Checked { login, right }: Checked,
 ) -> Result<(Secret, Me), Failure> {
     let now = app.clock.now();
-    let (token, token_hash) = sessions::new_token("rf_s_");
-    let session = db::random_id();
+    let (token, token_hash) = sessions::new_token(sessions::SESSION_TOKEN);
     let mut change = db::change(&app.db).await?;
     let saved = sqlx::query(
-        "INSERT INTO sessions (id, account_id, token_hash, device, network, created_at, used_at, confirmed_at)
-         SELECT ?1, id, ?2, ?3, ?4, ?5, ?5, ?5 FROM accounts
+        "INSERT INTO sessions
+             (id, account_id, token_hash, device, network, created_at, used_at, confirmed_at, switch_number)
+         SELECT ?1, id, ?2, ?3, ?4, ?5, ?5, ?5, ?5 FROM accounts
          WHERE id = ?6 AND password_stamp = ?7 AND id NOT IN (SELECT account_id FROM account_off)",
     )
-    .bind(&session)
+    .bind(db::random_id())
     .bind(&token_hash[..])
     .bind(device)
     .bind(tries::network(visitor.address))
@@ -210,14 +226,12 @@ async fn save_sign_in(
     .bind(&login.password_stamp)
     .execute(&mut *change)
     .await?;
-    let account = match accounts::find(&mut change, &login.id).await? {
-        Some(account) if saved.rows_affected() == 1 => account,
-        account => {
-            drop(change);
-            refused(app, visitor, (&login.id, &login.name)).await?;
-            return Err(account.map_or_else(wrong, |account| why_off(&account)));
-        }
-    };
+    if saved.rows_affected() == 0 {
+        let account = accounts::find(&mut change, &login.id).await?;
+        drop(change);
+        refused(app, visitor, (&login.id, &login.name)).await?;
+        return Err(account.map_or_else(wrong, |account| why_off(&account)));
+    }
     // The same password, so the stamp stays: whoever remembers it must not see a change.
     sqlx::query(
         "UPDATE accounts SET password_meets = ?, password_hash = coalesce(?, password_hash)
@@ -237,12 +251,10 @@ async fn save_sign_in(
         address: Some(visitor.address),
     };
     entry.add(&mut change).await?;
+    let session = sessions::find(&mut change, &token_hash, visitor.address, now).await?;
+    let session = session.ok_or_else(sessions::not_signed_in)?;
     change.commit().await?;
-    let me = Me {
-        account,
-        device_id: Some(session),
-    };
-    Ok((token, me))
+    Ok((token, session.into()))
 }
 
 /// Signs in someone whose account was made a moment ago, on the browser that made it.
@@ -291,6 +303,8 @@ fn device_name(headers: &HeaderMap) -> String {
 }
 
 /// Sign in with a cookie. For Rustfin's own web app: other apps use `createToken`.
+///
+/// With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.
 #[utoipa::path(
     post,
     path = "/sign-in",
@@ -318,6 +332,8 @@ async fn sign_in(
 }
 
 /// Sign in with a token, for any app.
+///
+/// With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.
 #[utoipa::path(
     post,
     path = "/tokens",
@@ -346,7 +362,7 @@ async fn create_token(
     Ok(Json(NewToken { token, me }))
 }
 
-/// Sign this device out.
+/// Sign this device out. It works from every screen and every profile, and needs no switch number.
 #[utoipa::path(
     post,
     path = "/sign-out",
@@ -354,40 +370,80 @@ async fn create_token(
     responses((status = 204, description = "Signed out"), GuardErrors, CommonErrors)
 )]
 async fn sign_out(
-    by: SignedIn,
+    Anyone(session): Anyone,
     visitor: Visitor,
     State(app): State<App>,
 ) -> Result<impl IntoResponse, Failure> {
-    let status = sessions::sign_out_device(&app, &by, &by.session, None).await?;
-    Ok((status, sessions::no_cookie(visitor.https)))
+    session.refuse_key()?;
+    let mut change = db::change(&app.db).await?;
+    let signed_in: Option<(String, String)> = sqlx::query_as(
+        "SELECT a.id, a.name FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ?",
+    )
+    .bind(&session.id)
+    .fetch_optional(&mut *change)
+    .await?;
+    // Another click was first.
+    let (id, name) = signed_in.ok_or_else(sessions::not_signed_in)?;
+    sqlx::query("DELETE FROM sessions WHERE id = ?")
+        .bind(&session.id)
+        .execute(&mut *change)
+        .await?;
+    let person = session.person.as_ref();
+    let by = person.map_or((&*id, &*name), |person| (&person.id, &person.name));
+    let entry = Entry {
+        at: app.clock.now(),
+        what: What::SignOut,
+        about: (&id, &name),
+        by: Some(by),
+        address: Some(session.address),
+    };
+    entry.add(&mut change).await?;
+    change.commit().await?;
+    Ok((StatusCode::NO_CONTENT, sessions::no_cookie(visitor.https)))
 }
 
-/// Who is signed in.
+/// Who is there.
+///
+/// It needs no switch number, because it is how an app gets that. Show the person in the answer: a
+/// screen that shows someone else must not go on with the new number.
 #[utoipa::path(
     get,
     path = "/me",
     operation_id = "getMe",
     responses((status = 200, description = "You", body = Me), GuardErrors, CommonErrors)
 )]
-async fn me(OrKey(by): OrKey<SignedIn>) -> Json<Me> {
-    Json(by.into())
+async fn me(Anyone(session): Anyone) -> Json<Me> {
+    Json(session.into())
 }
 
-/// Checks the password of someone who is signed in already.
-async fn check_own(app: &App, by: &SignedIn, typed: &Secret) -> Result<Login, Failure> {
-    let login: Login =
+/// Checks the password of an account on a device that is signed in already. None: it is wrong.
+pub async fn check_here(
+    app: &App,
+    session: &Session,
+    account: &str,
+    typed: &Secret,
+) -> Result<Option<Login>, Failure> {
+    let login: Option<Login> =
         sqlx::query_as("SELECT id, name, password_hash, password_stamp FROM accounts WHERE id = ?")
-            .bind(&by.account.id)
+            .bind(account)
             .fetch_optional(&app.db)
-            .await?
-            .ok_or_else(sessions::not_signed_in)?;
-    let network = tries::network(by.address);
+            .await?;
+    // Removed a moment ago.
+    let Some(login) = login else {
+        return Ok(None);
+    };
+    let network = tries::network(session.address);
     let right = check(app, Some(&login), "", typed, &network, true).await?;
-    if right.is_none() {
-        // Not 401: this device is still signed in.
-        return Err(Failure::from(ErrorCode::WrongPassword).message("That is not your password."));
-    }
-    Ok(login)
+    Ok(right.map(|_| login))
+}
+
+/// Checks the password of whoever is asking.
+async fn check_own(app: &App, by: &SignedIn, typed: &Secret) -> Result<Login, Failure> {
+    let login = check_here(app, &by.session, &by.account.id, typed).await?;
+    // Not 401: this device is still signed in.
+    login.ok_or_else(|| {
+        Failure::from(ErrorCode::WrongPassword).message("That is not your password.")
+    })
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -400,7 +456,8 @@ struct PasswordChange {
     new: Secret,
 }
 
-/// Change your own password. Signs out all your other devices.
+/// Change your own password. Signs out all your other devices, and sends households' other devices that
+/// show you back to the picker.
 #[utoipa::path(
     post,
     path = "/me/password",
@@ -421,11 +478,12 @@ async fn change_password(
     Input(sent): Input<PasswordChange>,
 ) -> Result<StatusCode, Failure> {
     let login = check_own(&app, &by, &sent.current).await?;
-    let Account { id, name, role, .. } = &by.account;
-    let new = app.passwords.make(&sent.new, name, *role).await?;
+    let Account { id, name, .. } = &by.account;
+    let rule = by.account.password_rule();
+    let new = app.passwords.make(&sent.new, name, rule).await?;
     let mut change = Change::start(&app, &by).await?;
     confirm(&mut change, &by, &login, app.clock.now()).await?;
-    accounts::set_password(&mut change, id, &new, Some(&by.session)).await?;
+    accounts::set_password(&mut change, id, &new, Some(&by.session.id)).await?;
     change.save(What::PasswordChanged, (id, name)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -437,7 +495,8 @@ struct PasswordAgain {
     password: Secret,
 }
 
-/// Type your own password again. For the next 15 minutes this device may do what asks for it.
+/// Type your own password again, never the household's. For the next 15 minutes this device may do what
+/// asks for it, or until someone else is watching on it.
 #[utoipa::path(
     post,
     path = "/me/confirm",
@@ -457,8 +516,10 @@ async fn confirm_password(
     Input(sent): Input<PasswordAgain>,
 ) -> Result<StatusCode, Failure> {
     let login = check_own(&app, &by, &sent.password).await?;
-    let mut change = db::change(&app.db).await?;
-    confirm(&mut change, &by, &login, app.clock.now()).await?;
+    let (mut change, now) = (db::change(&app.db).await?, app.clock.now());
+    // Another person's screen can be open here by now.
+    by.again(&mut change, now).await?;
+    confirm(&mut change, &by, &login, now).await?;
     change.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -472,11 +533,11 @@ async fn confirm(
     now: i64,
 ) -> Result<(), Failure> {
     let saved = sqlx::query(
-        "UPDATE sessions SET confirmed_at = ? WHERE id = ? AND account_id IN
-             (SELECT id FROM accounts WHERE id = ? AND password_stamp = ?)",
+        "UPDATE sessions SET confirmed_at = ? WHERE id = ? AND EXISTS
+             (SELECT 1 FROM accounts WHERE id = ? AND password_stamp = ?)",
     )
     .bind(now)
-    .bind(&by.session)
+    .bind(&by.session.id)
     .bind(&login.id)
     .bind(&login.password_stamp)
     .execute(db)

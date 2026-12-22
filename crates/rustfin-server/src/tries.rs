@@ -1,5 +1,5 @@
-//! Wrong passwords, counted per account and network, and wrong setup codes and links: how long to wait
-//! before the next try.
+//! How long to wait before the next try, after wrong passwords, which are counted here per account and
+//! network, after wrong setup codes and links, and after wrong PINs, which the database counts.
 
 use std::{
     collections::HashMap,
@@ -172,12 +172,17 @@ impl Lists {
 
 impl Here {
     fn wait(&self, now: i64) -> i64 {
-        let Some(over) = self.wrong.checked_sub(FREE) else {
-            return 0;
-        };
-        let wait = FIRST_WAIT.saturating_mul(2_i64.saturating_pow(over));
-        self.last + wait.min(LONGEST_WAIT) - now
+        wait(self.wrong, self.last, now)
     }
+}
+
+/// How long to wait after so many wrong tries in a row, the last one at `last`. Zero or less: no more.
+pub fn wait(wrong: u32, last: i64, now: i64) -> i64 {
+    let Some(over) = wrong.checked_sub(FREE) else {
+        return 0;
+    };
+    let wait = FIRST_WAIT.saturating_mul(2_i64.saturating_pow(over));
+    last + wait.min(LONGEST_WAIT) - now
 }
 
 /// The network and time of each wrong setup code, or each wrong link, of the last minute.

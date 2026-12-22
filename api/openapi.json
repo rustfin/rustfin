@@ -12,7 +12,7 @@
   "paths": {
     "/v1/accounts": {
       "get": {
-        "summary": "Everyone who has an account. For admins.",
+        "summary": "Everyone who has an account, households included. For admins.",
         "operationId": "listAccounts",
         "responses": {
           "200": {
@@ -81,7 +81,8 @@
         }
       },
       "post": {
-        "summary": "Add an account. For admins, after their own password.",
+        "summary": "Add a person. `addHousehold` adds a household. For admins, after their own password.",
+        "description": "In a household with a kids' profile, which is anyone with a rating cap, everyone without a cap needs\na password. A change that would leave someone there without one is refused, and `names` says who.",
         "operationId": "addAccount",
         "requestBody": {
           "content": {
@@ -135,7 +136,7 @@
             }
           },
           "409": {
-            "description": "Someone has this name",
+            "description": "Someone has this name, or someone in the household needs a password first",
             "content": {
               "application/json": {
                 "schema": {
@@ -200,6 +201,7 @@
     "/v1/accounts/{id}": {
       "delete": {
         "summary": "Remove an account for good. For admins, after their own password.",
+        "description": "Removing a person sends the household's devices they are watching on back to the picker. Removing a\nhousehold signs out every device it signed in, and its people stay, without a household.",
         "operationId": "removeAccount",
         "parameters": [
           {
@@ -212,8 +214,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Removed"
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StillIn"
+                }
+              }
+            }
           },
           "401": {
             "description": "Not signed in",
@@ -288,7 +297,8 @@
         }
       },
       "patch": {
-        "summary": "Change someone's name or rights. For admins, after their own password.",
+        "summary": "Change someone's name, rights or household. For admins, after their own password.",
+        "description": "Whoever gains rights, by a higher cap, no cap or becoming an admin, or gets another household, is\nsent back to the picker on every household's device they are watching on. Becoming an admin also takes\naway a PIN of fewer than 6 digits. For everyone without a password, see `addAccount`.",
         "operationId": "changeAccount",
         "parameters": [
           {
@@ -362,7 +372,7 @@
             }
           },
           "409": {
-            "description": "The name is taken, the password is too weak for an admin, or this is the last working admin",
+            "description": "The name is taken, the password is too weak for an admin, this is the last working admin, or someone in the household needs a password first",
             "content": {
               "application/json": {
                 "schema": {
@@ -424,9 +434,99 @@
         }
       }
     },
+    "/v1/accounts/{id}/pin": {
+      "delete": {
+        "summary": "Take someone's PIN away. For admins, after their own password.",
+        "description": "The profile then asks for the password, or for nothing: see `openProfile`.",
+        "operationId": "removePin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account as it is now, also when it had no PIN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{id}/require-password": {
       "post": {
         "summary": "Keep an account off until it has a new password, which takes a link from `addResetLink`. For\nadmins, after their own password.",
+        "description": "For the devices it does the same as `switchAccountOff`.",
         "operationId": "requireNewPassword",
         "parameters": [
           {
@@ -444,7 +544,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Account"
+                  "$ref": "#/components/schemas/AccountOff"
                 }
               }
             }
@@ -524,7 +624,7 @@
     },
     "/v1/accounts/{id}/reset-link": {
       "post": {
-        "summary": "Make a link that lets someone set a new password. It works for 24 hours, and ends any older one\nfor the same account. For admins, after their own password.",
+        "summary": "Make a link that lets someone set a new password, for themselves or for a household. It works for 24 hours, and ends any older one\nfor the same account. For admins, after their own password.",
         "description": "It changes nothing about the account until it is used.",
         "operationId": "addResetLink",
         "parameters": [
@@ -614,6 +714,7 @@
     "/v1/accounts/{id}/switch-off": {
       "post": {
         "summary": "Switch an account off, which also signs it out everywhere. For admins, after their own password.",
+        "description": "A household's devices that show the person go back to the picker, and stay signed in. Switching off a\nhousehold signs out every device it signed in, whoever is watching.",
         "operationId": "switchAccountOff",
         "parameters": [
           {
@@ -631,7 +732,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Account"
+                  "$ref": "#/components/schemas/AccountOff"
                 }
               }
             }
@@ -1180,7 +1281,7 @@
     },
     "/v1/devices": {
       "get": {
-        "summary": "Everyone's devices. For admins.",
+        "summary": "Everyone's devices, those of households too. For admins.",
         "operationId": "listDevices",
         "responses": {
           "200": {
@@ -1299,6 +1400,125 @@
           },
           "413": {
             "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/households": {
+      "post": {
+        "summary": "Add a household: a name and a password that sign in a device for several people, who then pick who is\nwatching. It never watches itself. For admins, after their own password.",
+        "description": "It is an account without a role. `changeAccount` puts people in it and changes its name, and it is\nswitched off, switched on, given a reset link and removed like any other account.",
+        "operationId": "addHousehold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewHousehold"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new household",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Someone has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
             "content": {
               "application/json": {
                 "schema": {
@@ -2155,7 +2375,7 @@
     "/v1/live": {
       "get": {
         "summary": "Live updates, as Server-Sent Events.",
-        "description": "After a lost connection, connect again and load again what is on the screen: missed events are\nnot sent again. It ends when you are signed out, and when what you may do changes: connect again\nto find out.",
+        "description": "After a lost connection, connect again and load again what is on the screen: missed events are\nnot sent again. It ends when you are signed out, when what you may do changes, and when someone else\nis watching on this device or nobody is: connect again to find out.",
         "operationId": "openLive",
         "responses": {
           "200": {
@@ -2322,7 +2542,8 @@
     },
     "/v1/me": {
       "get": {
-        "summary": "Who is signed in.",
+        "summary": "Who is there.",
+        "description": "It needs no switch number, because it is how an app gets that. Show the person in the answer: a\nscreen that shows someone else must not go on with the new number.",
         "operationId": "getMe",
         "responses": {
           "200": {
@@ -2649,7 +2870,7 @@
     },
     "/v1/me/confirm": {
       "post": {
-        "summary": "Type your own password again. For the next 15 minutes this device may do what asks for it.",
+        "summary": "Type your own password again, never the household's. For the next 15 minutes this device may do what\nasks for it, or until someone else is watching on it.",
         "operationId": "confirmPassword",
         "requestBody": {
           "content": {
@@ -2760,7 +2981,7 @@
     },
     "/v1/me/devices": {
       "get": {
-        "summary": "The devices you are signed in on.",
+        "summary": "The devices that are signed in with your own password. Not a household's, also when you are watching\non one.",
         "operationId": "listMyDevices",
         "responses": {
           "200": {
@@ -2831,7 +3052,7 @@
     },
     "/v1/me/devices/{id}": {
       "delete": {
-        "summary": "Sign one of your devices out.",
+        "summary": "Sign one of your devices out, of those in `listMyDevices`.",
         "operationId": "signOutMyDevice",
         "parameters": [
           {
@@ -2912,7 +3133,7 @@
     },
     "/v1/me/password": {
       "post": {
-        "summary": "Change your own password. Signs out all your other devices.",
+        "summary": "Change your own password. Signs out all your other devices, and sends households' other devices that\nshow you back to the picker.",
         "operationId": "changeMyPassword",
         "requestBody": {
           "content": {
@@ -3000,6 +3221,118 @@
           },
           "429": {
             "description": "Too many wrong passwords. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/pin": {
+      "post": {
+        "summary": "Set your PIN, or change it. After your own password.",
+        "description": "It opens your profile on a household's device, and always asks from then on. It never signs anyone in,\nand never counts where your password is asked for again.",
+        "operationId": "setMyPin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Set"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "You became an admin at the same moment, and need a longer PIN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
             "content": {
               "application/json": {
                 "schema": {
@@ -3255,9 +3588,349 @@
         ]
       }
     },
+    "/v1/profiles": {
+      "get": {
+        "summary": "The household's profiles that can be opened from here. Only on a device that is signed in with a\nhousehold.",
+        "description": "Everyone in it who is switched on. While a kids' profile is open, only those without a rating cap:\nnobody else can let someone out of it.",
+        "operationId": "listProfiles",
+        "responses": {
+          "200": {
+            "description": "The profiles, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ListedProfile"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles/leave": {
+      "post": {
+        "summary": "Go back to the picker. Only on a device that is signed in with a household.",
+        "description": "From a kids' profile that takes a grown-up: someone in the household who is switched on and has no\nrating cap, with their own PIN or password. The limits on wrong ones are those of `openProfile`.",
+        "operationId": "leaveProfile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Leaving"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Nobody is watching now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Switched"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such grown-up in this household, or they are switched off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong PINs or passwords. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles/{id}/open": {
+      "post": {
+        "summary": "Open a profile on this device. Only on a device that is signed in with a household.",
+        "description": "Every answer of `listProfiles` says what it asks for. An admin's profile always asks, and so does\none with a PIN and, in a household with a kids' profile, everyone's without a rating cap. While a\nkids' profile is open, only a profile without a rating cap opens, with its own PIN or password.\n\nA password that was typed for this counts for what asks for the password again. A PIN doesn't. After\n5 wrong PINs for one profile, on all devices together, the next one waits, but the password doesn't.\nAfter 100 in a row the PIN is off until that person types their password anywhere.",
+        "operationId": "openProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Opening"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It is open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Switched"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such profile in this household, or it is switched off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong PINs or passwords. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/reset-password": {
       "post": {
-        "summary": "Set a new password with a reset link, which uses it up. It signs out all the account's devices,\nand signs nobody in.",
+        "summary": "Set a new password with a reset link, which uses it up. It signs out all the account's devices, for a\nhousehold whoever is watching, and signs nobody in. Households' devices that show the person go back\nto the picker.",
         "operationId": "resetPassword",
         "requestBody": {
           "content": {
@@ -3902,6 +4575,7 @@
     "/v1/sign-in": {
       "post": {
         "summary": "Sign in with a cookie. For Rustfin's own web app: other apps use `createToken`.",
+        "description": "With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.",
         "operationId": "signIn",
         "requestBody": {
           "content": {
@@ -4022,7 +4696,7 @@
     },
     "/v1/sign-out": {
       "post": {
-        "summary": "Sign this device out.",
+        "summary": "Sign this device out. It works from every screen and every profile, and needs no switch number.",
         "operationId": "signOut",
         "responses": {
           "204": {
@@ -4084,6 +4758,7 @@
     "/v1/tokens": {
       "post": {
         "summary": "Sign in with a token, for any app.",
+        "description": "With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.",
         "operationId": "createToken",
         "requestBody": {
           "content": {
@@ -4210,15 +4885,26 @@
         "required": [
           "id",
           "name",
-          "role",
           "libraries",
           "off",
-          "has_password"
+          "has_password",
+          "has_pin"
         ],
         "properties": {
           "has_password": {
             "type": "boolean",
             "description": "Without one, nobody can sign in to it."
+          },
+          "has_pin": {
+            "type": "boolean",
+            "description": "A PIN opens this profile on a household's device, and nothing else."
+          },
+          "household_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The household this person belongs to."
           },
           "id": {
             "type": "string"
@@ -4251,14 +4937,29 @@
             "minimum": 0
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role",
+                "description": "None: it is a household, which only signs in and never watches."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
       "AccountChange": {
         "type": "object",
-        "description": "What to change. Everything left out stays as it is.",
+        "description": "What to change. Everything left out stays as it is. A household only has a name.",
         "properties": {
+          "household_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The household they belong to: an ID. `null` takes them out of it."
+          },
           "libraries": {
             "type": [
               "array",
@@ -4299,6 +5000,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "AccountOff": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Account"
+          },
+          {
+            "$ref": "#/components/schemas/StillIn"
+          }
+        ],
+        "description": "An account that is off now."
       },
       "AccountSettings": {
         "type": "object",
@@ -4391,7 +5103,9 @@
           "invite_used",
           "reset_link_added",
           "reset_link_cancelled",
-          "reset_link_used"
+          "reset_link_used",
+          "pin_set",
+          "pin_removed"
         ]
       },
       "ActivityPage": {
@@ -4449,6 +5163,13 @@
           "message": {
             "type": "string",
             "description": "What a person can do about it, in English."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Whom the message is about, when that isn't clear from what was asked."
           }
         }
       },
@@ -4489,6 +5210,15 @@
             "type": "string"
           }
         }
+      },
+      "Asks": {
+        "type": "string",
+        "description": "What a profile wants before it opens.",
+        "enum": [
+          "nothing",
+          "password",
+          "pin_or_password"
+        ]
       },
       "CheckedLink": {
         "type": "object",
@@ -4534,7 +5264,7 @@
       },
       "Device": {
         "type": "object",
-        "description": "A device someone is signed in on.",
+        "description": "A device that is signed in.",
         "required": [
           "id",
           "name",
@@ -4546,7 +5276,8 @@
         ],
         "properties": {
           "account_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Whose password signed it in: a person's or a household's."
           },
           "account_name": {
             "type": "string"
@@ -4570,6 +5301,19 @@
           "this_one": {
             "type": "boolean",
             "description": "The one this request came from."
+          },
+          "watching_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who was watching when it was last used. None: a household's device that shows the picker."
+          },
+          "watching_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -4583,6 +5327,11 @@
           "account_off",
           "password_needed",
           "wrong_password",
+          "profile_changed",
+          "profile_needed",
+          "secret_needed",
+          "wrong_pin",
+          "pin_off",
           "wrong_code",
           "not_found",
           "method_not_allowed",
@@ -4623,6 +5372,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "Household": {
+        "type": "object",
+        "description": "An account that signs devices in for the people who belong to it.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "JobState": {
         "type": "object",
@@ -4685,6 +5450,38 @@
             "type": "string",
             "description": "What comes after the `#` in the invite.",
             "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "Leaving": {
+        "type": "object",
+        "description": "Leave everything out, except on a kids' profile.",
+        "properties": {
+          "grown_up": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The grown-up of this household who lets someone out: the ID of their profile."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "That person's.",
+            "maxLength": 256
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "That person's.",
+            "maxLength": 8
           }
         },
         "additionalProperties": false
@@ -4811,6 +5608,26 @@
           "replaced"
         ]
       },
+      "ListedProfile": {
+        "type": "object",
+        "description": "Someone who can be picked.",
+        "required": [
+          "id",
+          "name",
+          "asks"
+        ],
+        "properties": {
+          "asks": {
+            "$ref": "#/components/schemas/Asks"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "LiveEvent": {
         "oneOf": [
           {
@@ -4921,13 +5738,18 @@
       },
       "Me": {
         "type": "object",
-        "description": "The person who is signed in, on this device.",
-        "required": [
-          "account"
-        ],
+        "description": "Who is there, on this device.",
         "properties": {
           "account": {
-            "$ref": "#/components/schemas/Account"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Account",
+                "description": "Who is signed in or, on a household's device, who is watching. None: nobody is picked, so the\ndevice can only list the household's profiles, open one, or sign out."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "device_id": {
             "type": [
@@ -4935,6 +5757,25 @@
               "null"
             ],
             "description": "This device's ID in the list of devices. None for an API key."
+          },
+          "household": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Household",
+                "description": "The household that signed this device in. None: a person did, so there are no profiles."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "switch_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The header `Rustfin-Switch-Number` of every call from a screen that shows this person. It goes up\nwhenever that changes. None for an API key."
           }
         }
       },
@@ -4945,6 +5786,13 @@
           "role"
         ],
         "properties": {
+          "household_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The household they belong to: an ID."
+          },
           "libraries": {
             "type": "array",
             "items": {
@@ -4994,6 +5842,28 @@
             "description": "What it is for.",
             "maxLength": 64,
             "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewHousehold": {
+        "type": "object",
+        "required": [
+          "name",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Nobody else may have it, whatever its upper and lower case.",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "At least 8 characters, and hard to guess. Everyone in the household can know it.",
+            "maxLength": 256
           }
         },
         "additionalProperties": false
@@ -5081,6 +5951,30 @@
           }
         ]
       },
+      "Opening": {
+        "type": "object",
+        "description": "What the profile asks for. Leave both out when it asks for nothing.",
+        "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "The password of the profile's own person, never the household's.",
+            "maxLength": 256
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "maxLength": 8
+          }
+        },
+        "additionalProperties": false
+      },
       "PasswordAgain": {
         "type": "object",
         "required": [
@@ -5151,6 +6045,22 @@
             "description": "Why the account is still off. Empty: they can sign in now."
           }
         }
+      },
+      "PinChange": {
+        "type": "object",
+        "required": [
+          "pin"
+        ],
+        "properties": {
+          "pin": {
+            "type": "string",
+            "format": "password",
+            "description": "4 to 8 digits, for an admin at least 6. Not one digit or pair repeated, and not counting up or\ndown.",
+            "maxLength": 8,
+            "minLength": 4
+          }
+        },
+        "additionalProperties": false
       },
       "Place": {
         "type": "string",
@@ -5300,13 +6210,50 @@
             ]
           }
         }
+      },
+      "StillIn": {
+        "type": "object",
+        "description": "Who can still open the profile of someone who was switched off or removed.",
+        "properties": {
+          "still_let_in_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Household",
+                "description": "That person's household, when it works. They may know its password, and then they can still sign\nin with it and open the profiles that don't ask. A new password for the household ends that."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Switched": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Me"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "token": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The old one stopped working: send this one from now on. It is shown only now. None: the new one\ncame as a cookie, because the old one did too."
+              }
+            }
+          }
+        ],
+        "description": "Who is watching now."
       }
     },
     "securitySchemes": {
       "token": {
         "type": "http",
         "scheme": "bearer",
-        "description": "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead."
+        "description": "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead.\n\nOn a device that is signed in with a household, send the header `Rustfin-Switch-Number` with every call but `getMe` and `signOut`: the `switch_number` that came with the person the screen shows. Any other sign-in may send it too. A call with another number than the current one is refused with `profile_changed`, and so is a household's call without one.\n\nSend the header `Rustfin-Background: 1` with a call the app makes by itself. It doesn't count as use, so a profile nobody uses still closes. Live updates never count."
       }
     }
   },

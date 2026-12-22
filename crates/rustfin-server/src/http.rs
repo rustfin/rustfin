@@ -33,6 +33,7 @@ use tower_http::{
 
 use crate::{
     api::{self, ApiError, App},
+    sessions,
     settings::Http,
     web,
 };
@@ -105,11 +106,13 @@ pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(websites)
         .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
-        // The last one is how a live updates client says where it was cut off.
+        // `last-event-id` is how a live updates client says where it was cut off.
         .allow_headers([
             AUTHORIZATION,
             CONTENT_TYPE,
             HeaderName::from_static("last-event-id"),
+            sessions::SWITCH_NUMBER,
+            sessions::BACKGROUND,
         ])
         // Browsers hide it otherwise, and then an app can't say how long to wait.
         .expose_headers([RETRY_AFTER]);

@@ -34,6 +34,7 @@ use crate::{
     account_settings, accounts, activity, api_keys,
     clock::Clock,
     edit_settings::{self, Running},
+    households,
     jobs::{self, JobList},
     links,
     live::{self, Live},
@@ -110,7 +111,7 @@ impl Modify for SignInWithToken {
         let token = HttpBuilder::new()
             .scheme(HttpAuthScheme::Bearer)
             .description(Some(
-                "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead.",
+                "A token from `createToken`, or an API key from `addApiKey`, which only a few calls take. Rustfin's own web app signs in with a cookie instead.\n\nOn a device that is signed in with a household, send the header `Rustfin-Switch-Number` with every call but `getMe` and `signOut`: the `switch_number` that came with the person the screen shows. Any other sign-in may send it too. A call with another number than the current one is refused with `profile_changed`, and so is a household's call without one.\n\nSend the header `Rustfin-Background: 1` with a call the app makes by itself. It doesn't count as use, so a profile nobody uses still closes. Live updates never count.",
             ))
             .build();
         let components = description.components.get_or_insert_default();
@@ -123,11 +124,12 @@ fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
         .routes(routes!(server))
         .routes(routes!(description))
-        .routes(routes!(live::open))
+        .merge(live::routes())
         .merge(setup::routes())
         .merge(sign_in::routes())
         .merge(sessions::routes())
         .merge(accounts::routes())
+        .merge(households::routes())
         .merge(links::routes())
         .merge(api_keys::routes())
         .merge(account_settings::routes())
@@ -168,8 +170,19 @@ pub enum ErrorCode {
     AccountOff,
     /// Let the person type their password for `confirmPassword`, then try again.
     PasswordNeeded,
-    /// Someone who is signed in typed their own password wrong.
+    /// Someone who is signed in typed their own password wrong, or the one of the profile to open.
     WrongPassword,
+    /// The screen this came from may show someone who isn't watching any more, or it didn't send
+    /// `Rustfin-Switch-Number`. Nothing was done: call `getMe`, and show that person's screen.
+    ProfileChanged,
+    /// A household's device on which nobody is picked: open a profile first.
+    ProfileNeeded,
+    /// This takes the PIN or password of the profile.
+    SecretNeeded,
+    /// Not the PIN of the profile.
+    WrongPin,
+    /// The profile has no PIN, or it is off after 100 wrong tries. Ask for the password.
+    PinOff,
     /// Not the setup code.
     WrongCode,
     NotFound,
@@ -214,6 +227,11 @@ impl ErrorCode {
             | Self::AccountOff
             | Self::PasswordNeeded
             | Self::WrongPassword
+            | Self::ProfileChanged
+            | Self::ProfileNeeded
+            | Self::SecretNeeded
+            | Self::WrongPin
+            | Self::PinOff
             | Self::WrongCode => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
@@ -237,12 +255,20 @@ pub struct ApiError {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     message: Option<&'static str>,
+    /// Whom the message is about, when that isn't clear from what was asked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    names: Vec<String>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: Option<&'static str>) -> (StatusCode, Json<Self>) {
-        let error = status.into();
-        (status, Json(Self { error, message }))
+        let error = Self {
+            error: status.into(),
+            message,
+            names: Vec::new(),
+        };
+        (status, Json(error))
     }
 }
 
@@ -251,6 +277,7 @@ impl ApiError {
 pub struct Failure {
     pub error: ErrorCode,
     pub message: Option<&'static str>,
+    pub names: Vec<String>,
     retry_after: Option<Duration>,
 }
 
@@ -259,6 +286,7 @@ impl From<ErrorCode> for Failure {
         Self {
             error,
             message: None,
+            names: Vec::new(),
             retry_after: None,
         }
     }
@@ -280,6 +308,10 @@ impl Failure {
         }
     }
 
+    pub fn names(self, names: Vec<String>) -> Self {
+        Self { names, ..self }
+    }
+
     pub fn retry_after(self, wait: Duration) -> Self {
         Self {
             retry_after: Some(wait),
@@ -290,9 +322,19 @@ impl Failure {
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        let Self { error, message, .. } = self;
-        let mut response = (error.status(), Json(ApiError { error, message })).into_response();
-        if let Some(wait) = self.retry_after {
+        let Self {
+            error,
+            message,
+            names,
+            retry_after,
+        } = self;
+        let answer = ApiError {
+            error,
+            message,
+            names,
+        };
+        let mut response = (error.status(), Json(answer)).into_response();
+        if let Some(wait) = retry_after {
             // Rounded up, so a try after that time is never too early.
             let seconds = wait.as_millis().div_ceil(1000) as u64;
             response

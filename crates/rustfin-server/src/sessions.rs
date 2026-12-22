@@ -1,4 +1,5 @@
-//! Signed-in devices: tokens and the cookie, the guards every route takes, and the list of devices.
+//! Signed-in devices: tokens and the cookie, who signed one in and who is watching, the guards every
+//! route takes, and the list of devices.
 
 use std::{net::IpAddr, ops::Deref};
 
@@ -6,7 +7,7 @@ use axum::{
     Json,
     extract::{FromRequestParts, Request, State},
     http::{
-        HeaderMap, StatusCode,
+        HeaderMap, HeaderValue, StatusCode,
         header::{AUTHORIZATION, COOKIE, HeaderName, ORIGIN},
         request::Parts,
     },
@@ -26,7 +27,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    accounts::{self, Account, Role},
+    accounts::{self, Account, Household},
     activity::What,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id},
     clock::{DAY, HOUR, MINUTE},
@@ -38,8 +39,14 @@ use crate::{
 
 const UNUSED: i64 = 90 * DAY;
 const LONGEST: i64 = 365 * DAY;
+/// So long unused, and a grown-up's profile on a household's device goes back to the picker.
+const PROFILE_UNUSED: i64 = 4 * HOUR;
 const PASSWORD_COUNTS_FOR: i64 = 15 * MINUTE;
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+/// The `switch_number` of the screen a request comes from.
+pub const SWITCH_NUMBER: HeaderName = HeaderName::from_static("rustfin-switch-number");
+/// There, with any value, when the app made the request by itself and nobody pressed anything.
+pub const BACKGROUND: HeaderName = HeaderName::from_static("rustfin-background");
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
@@ -51,6 +58,9 @@ pub fn routes() -> OpenApiRouter<App> {
 
 pub type TokenHash = [u8; 32];
 
+/// The start of a sign-in's token.
+pub const SESSION_TOKEN: &str = "rf_s_";
+
 /// `prefix` says what kind of token it is, in the form the log knows: `rf_<letter>_`.
 pub fn new_token(prefix: &str) -> (Secret, TokenHash) {
     let token = format!("{prefix}{}", BASE64URL_NOPAD.encode(&random::<32>()));
@@ -58,17 +68,45 @@ pub fn new_token(prefix: &str) -> (Secret, TokenHash) {
     (token.into(), hash)
 }
 
-/// Someone who is signed in, as the database had them when the request came. A route that only
-/// needs that takes this. An admin route takes `Admin` or `ConfirmedAdmin`.
+/// A sign-in or an API key, as the database had it when the request came. Two people are behind it: who
+/// signed the device in, and who is watching. They are the same, except on a household's device.
+#[derive(Clone)]
+pub struct Session {
+    /// The public ID of this sign-in, or of the API key.
+    pub id: String,
+    pub token_hash: TokenHash,
+    pub address: IpAddr,
+    /// The household that signed this device in. None: one person did, or it is an API key.
+    pub household: Option<Household>,
+    /// Who is watching. Everything counts as asked by them, and never by the household. None: the
+    /// household's device shows the picker.
+    pub person: Option<Account>,
+    /// None for an API key.
+    pub switch_number: Option<i64>,
+    /// None for an API key: nobody typed a password for it. Zero after a switch.
+    confirmed_at: Option<i64>,
+    /// None: never.
+    used_at: Option<i64>,
+    /// Someone's profile was unused for too long. `person` is none already, but not in the database.
+    is_left: bool,
+}
+
+/// Someone who is signed in, or who is watching on a household's device. A route that only needs that
+/// takes this. An admin route takes `Admin` or `ConfirmedAdmin`.
 #[derive(Clone)]
 pub struct SignedIn {
     pub account: Account,
-    /// The public ID of this sign-in, or of the API key.
-    pub session: String,
-    pub token_hash: TokenHash,
-    pub address: IpAddr,
-    /// None for an API key: nobody typed a password for it.
-    confirmed_at: Option<i64>,
+    pub session: Session,
+}
+
+/// Any sign-in and any API key, also a household's device that shows the picker or got another
+/// person since its screen was loaded. Only for asking who is there, and for signing out.
+pub struct Anyone(pub Session);
+
+/// A device that a household signed in, whoever is watching, and also when nobody is.
+pub struct OnHousehold {
+    pub session: Session,
+    pub household: Household,
 }
 
 /// An admin.
@@ -109,31 +147,72 @@ impl Deref for ConfirmedAdmin {
     }
 }
 
+/// Finds whose request this is. `from_any_screen`: also when it doesn't say who its screen showed, or
+/// shows someone who isn't watching any more.
+async fn load(parts: &mut Parts, app: &App, from_any_screen: bool) -> Result<Session, Response> {
+    let visitor = Visitor::from_request_parts(parts, app)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let session = async {
+        let hash = sent_token(&parts.headers, &visitor).ok_or_else(not_signed_in)?;
+        let now = app.clock.now();
+        let find = async || {
+            let found = find(&mut *app.db.acquire().await?, &hash, visitor.address, now).await?;
+            found.ok_or_else(not_signed_in)
+        };
+        let mut session = find().await?;
+        if session.is_left {
+            // The number: someone can have opened a profile since it was read.
+            sqlx::query(
+                "UPDATE sessions SET watching_id = NULL WHERE id = ? AND switch_number = ?",
+            )
+            .bind(&session.id)
+            .bind(session.switch_number)
+            .execute(&app.db)
+            .await?;
+            session = find().await?;
+        }
+        // First, so a screen that is out of date doesn't keep someone else's profile open.
+        if !from_any_screen {
+            session.check_number(parts.headers.get(SWITCH_NUMBER))?;
+        }
+        if session.is_key() || !parts.headers.contains_key(BACKGROUND) {
+            session.save_use(app, now).await?;
+        }
+        Ok(session)
+    };
+    session.await.map_err(Failure::into_response)
+}
+
+impl FromRequestParts<App> for Anyone {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
+        load(parts, app, true).await.map(Self)
+    }
+}
+
+impl FromRequestParts<App> for OnHousehold {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
+        let session = load(parts, app, false).await?;
+        let Some(household) = session.household.clone() else {
+            let failure = Failure::from(ErrorCode::Forbidden)
+                .message("Only a device that is signed in with a household has profiles.");
+            return Err(failure.into_response());
+        };
+        Ok(Self { session, household })
+    }
+}
+
 impl FromRequestParts<App> for OrKey<SignedIn> {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        let visitor = Visitor::from_request_parts(parts, app)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let answer = async {
-            let hash = sent_token(&parts.headers, &visitor).ok_or_else(not_signed_in)?;
-            let now = app.clock.now();
-            let found = find(&mut *app.db.acquire().await?, &hash, visitor.address, now).await?;
-            let (signed_in, used_at) = found.ok_or_else(not_signed_in)?;
-            if used_at.is_none_or(|used_at| now - used_at >= HOUR) {
-                let query = if signed_in.is_key() {
-                    sqlx::query("UPDATE api_keys SET used_at = ? WHERE token_hash = ?").bind(now)
-                } else {
-                    sqlx::query("UPDATE sessions SET used_at = ?, network = ? WHERE token_hash = ?")
-                        .bind(now)
-                        .bind(tries::network(visitor.address))
-                };
-                query.bind(&hash[..]).execute(&app.db).await?;
-            }
-            Ok(Self(signed_in))
-        };
-        answer.await.map_err(Failure::into_response)
+        let session = load(parts, app, false).await?;
+        let person = session.into_person().map_err(Failure::into_response)?;
+        Ok(Self(person))
     }
 }
 
@@ -142,11 +221,7 @@ impl FromRequestParts<App> for SignedIn {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
         let OrKey(by) = OrKey::<Self>::from_request_parts(parts, app).await?;
-        if by.is_key() {
-            let failure = Failure::from(ErrorCode::Forbidden)
-                .message("An API key can't do this. Sign in to do it.");
-            return Err(failure.into_response());
-        }
+        by.session.refuse_key().map_err(Failure::into_response)?;
         Ok(by)
     }
 }
@@ -189,20 +264,128 @@ impl FromRequestParts<App> for ConfirmedAdmin {
     }
 }
 
-impl SignedIn {
+impl Session {
     pub fn is_key(&self) -> bool {
         self.confirmed_at.is_none()
     }
 
+    pub fn refuse_key(&self) -> Result<(), Failure> {
+        if self.is_key() {
+            return Err(Failure::from(ErrorCode::Forbidden)
+                .message("An API key can't do this. Sign in to do it."));
+        }
+        Ok(())
+    }
+
+    /// A kids' profile is open on a household's device. Worked out every time, and never saved: the
+    /// rating cap can change while the profile is open.
+    pub fn is_locked(&self) -> bool {
+        let cap = self.person.as_ref().and_then(|person| person.rating_cap);
+        self.household.is_some() && cap.is_some()
+    }
+
+    fn into_person(self) -> Result<SignedIn, Failure> {
+        let account = self.person.clone().ok_or_else(|| {
+            Failure::from(ErrorCode::ProfileNeeded).message("Pick who is watching first.")
+        })?;
+        Ok(SignedIn {
+            account,
+            session: self,
+        })
+    }
+
+    /// `sent`: the number of the screen the request came from. Only a household's device has to send it.
+    fn check_number(&self, sent: Option<&HeaderValue>) -> Result<(), Failure> {
+        let is_right = match (sent, self.switch_number) {
+            (None, _) => self.household.is_none(),
+            (Some(sent), Some(number)) => sent.as_bytes() == number.to_string().as_bytes(),
+            (Some(_), None) => false,
+        };
+        if is_right {
+            Ok(())
+        } else {
+            Err(profile_changed())
+        }
+    }
+
+    async fn save_use(&self, app: &App, now: i64) -> sqlx::Result<()> {
+        // A household's more often: a profile must not close 4 hours after a use that wasn't written.
+        let every = if self.household.is_some() {
+            MINUTE
+        } else {
+            HOUR
+        };
+        // Also when it is in the future, after the clock was set back.
+        if self
+            .used_at
+            .is_some_and(|at| (0..every).contains(&(now - at)))
+        {
+            return Ok(());
+        }
+        let query = if self.is_key() {
+            sqlx::query("UPDATE api_keys SET used_at = ? WHERE id = ?").bind(now)
+        } else {
+            sqlx::query("UPDATE sessions SET used_at = ?, network = ? WHERE id = ?")
+                .bind(now)
+                .bind(tries::network(self.address))
+        };
+        query.bind(&self.id).execute(&app.db).await?;
+        Ok(())
+    }
+
+    /// Looks again, and refuses if this sign-in has ended or someone else is watching by now.
+    pub async fn again(&self, db: &mut SqliteConnection, now: i64) -> Result<Self, Failure> {
+        let found = find(db, &self.token_hash, self.address, now).await?;
+        let session = found.ok_or_else(not_signed_in)?;
+        if session.is_left || session.switch_number != self.switch_number {
+            return Err(profile_changed());
+        }
+        Ok(session)
+    }
+
+    /// Opens someone's profile on this household's device, or the picker. Whoever may do that was
+    /// checked in the same write. The device gets a new token with it, because rights can go up.
+    pub async fn switch(
+        &self,
+        db: &mut SqliteConnection,
+        to: Option<&str>,
+        typed_password: bool,
+        now: i64,
+    ) -> Result<(Secret, Self), Failure> {
+        let (token, hash) = new_token(SESSION_TOKEN);
+        sqlx::query(
+            "UPDATE sessions SET watching_id = ?, old_token_hash = token_hash, token_hash = ?, used_at = ?
+             WHERE id = ?",
+        )
+        .bind(to)
+        .bind(&hash[..])
+        .bind(now)
+        .bind(&self.id)
+        .execute(&mut *db)
+        .await?;
+        if typed_password {
+            // Not in the write above: there a trigger clears it.
+            sqlx::query("UPDATE sessions SET confirmed_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(&self.id)
+                .execute(&mut *db)
+                .await?;
+        }
+        let session = find(db, &hash, self.address, now).await?;
+        Ok((token, session.ok_or_else(not_signed_in)?))
+    }
+}
+
+impl SignedIn {
     fn admin(self) -> Result<Admin, Failure> {
-        if self.account.role != Role::Admin {
+        if !self.account.is_admin() {
             return Err(admins_only());
         }
         Ok(Admin(self))
     }
 
     fn typed_password(&self, app: &App) -> Result<(), Failure> {
-        let ago = self.confirmed_at.map(|at| app.clock.now() - at);
+        let ago = self.session.confirmed_at.map(|at| app.clock.now() - at);
         // Also not after the clock was set back: a time in the future says nothing.
         if !ago.is_some_and(|ago| (0..PASSWORD_COUNTS_FOR).contains(&ago)) {
             return Err(Failure::from(ErrorCode::PasswordNeeded)
@@ -211,12 +394,10 @@ impl SignedIn {
         Ok(())
     }
 
-    /// Looks again: the person as they are now, or a refusal if this sign-in has ended.
+    /// Looks again: the person as they are now, or a refusal if this sign-in has ended or someone
+    /// else is watching.
     pub async fn again(&self, db: &mut SqliteConnection, now: i64) -> Result<Self, Failure> {
-        let found = find(db, &self.token_hash, self.address, now).await?;
-        found
-            .map(|(signed_in, _)| signed_in)
-            .ok_or_else(not_signed_in)
+        self.session.again(db, now).await?.into_person()
     }
 }
 
@@ -224,45 +405,88 @@ pub fn not_signed_in() -> Failure {
     Failure::from(ErrorCode::Unauthorized).message("Sign in first.")
 }
 
+fn profile_changed() -> Failure {
+    Failure::from(ErrorCode::ProfileChanged)
+        .message("Someone else may be watching on this device by now. Load this again.")
+}
+
 pub fn admins_only() -> Failure {
     Failure::from(ErrorCode::Forbidden).message("Only an admin can do this.")
 }
 
-/// The sign-in or API key this token belongs to, and when it was last used. None when it has ended
-/// or the account is off.
-async fn find(
+#[derive(FromRow)]
+struct Row {
+    id: String,
+    account_id: String,
+    watching_id: Option<String>,
+    switch_number: Option<i64>,
+    confirmed_at: Option<i64>,
+    used_at: Option<i64>,
+    is_old: bool,
+}
+
+/// The sign-in or API key this token belongs to. None when it has ended or the account that signed in
+/// is off.
+pub async fn find(
     db: &mut SqliteConnection,
     token_hash: &TokenHash,
     address: IpAddr,
     now: i64,
-) -> sqlx::Result<Option<(SignedIn, Option<i64>)>> {
-    let row: Option<(String, String, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT id, account_id, confirmed_at, used_at FROM sessions
-         WHERE token_hash = ?1 AND used_at > ?2 AND created_at > ?3
+) -> Result<Option<Session>, Failure> {
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT id, account_id, watching_id, switch_number, confirmed_at, used_at,
+             token_hash <> ?1 AS is_old
+         FROM sessions
+         WHERE (token_hash = ?1 OR old_token_hash = ?1) AND used_at > ?2 AND created_at > ?3
          UNION ALL
-         SELECT id, account_id, NULL, used_at FROM api_keys WHERE token_hash = ?1",
+         SELECT id, account_id, NULL, NULL, NULL, used_at, FALSE FROM api_keys WHERE token_hash = ?1",
     )
     .bind(&token_hash[..])
     .bind(now - UNUSED)
     .bind(now - LONGEST)
     .fetch_optional(&mut *db)
     .await?;
-    let Some((session, account, confirmed_at, used_at)) = row else {
+    let Some(row) = row else {
         return Ok(None);
     };
-    let account = accounts::find(db, &account).await?;
-    let is_key = confirmed_at.is_none();
-    let account =
-        account.filter(|account| account.off.is_empty() && (account.has_password || !is_key));
-    Ok(account.map(|account| {
-        let signed_in = SignedIn {
-            account,
-            session,
-            token_hash: *token_hash,
-            address,
-            confirmed_at,
+    let is_on = |account: &Account| account.off.is_empty();
+    let is_key = row.confirmed_at.is_none();
+    let signed_in = accounts::find(db, &row.account_id).await?;
+    let signed_in = signed_in.filter(|who| is_on(who) && (who.has_password || !is_key));
+    let Some(signed_in) = signed_in else {
+        return Ok(None);
+    };
+    if row.is_old {
+        return Err(profile_changed());
+    }
+    let (household, mut person) = if signed_in.role.is_some() {
+        (None, Some(signed_in))
+    } else {
+        let watching = match &row.watching_id {
+            Some(id) => accounts::find(db, id).await?.filter(is_on),
+            None => None,
         };
-        (signed_in, used_at)
+        (Some(signed_in.into()), watching)
+    };
+    let is_unused = row.used_at.is_some_and(|at| now - at >= PROFILE_UNUSED);
+    let is_left = household.is_some()
+        && is_unused
+        && person
+            .as_ref()
+            .is_some_and(|person| person.rating_cap.is_none());
+    if is_left {
+        person = None;
+    }
+    Ok(Some(Session {
+        id: row.id,
+        token_hash: *token_hash,
+        address,
+        household,
+        person,
+        switch_number: row.switch_number,
+        confirmed_at: row.confirmed_at,
+        used_at: row.used_at,
+        is_left,
     }))
 }
 
@@ -392,13 +616,17 @@ pub fn device_name(user_agent: Option<&str>) -> String {
     }
 }
 
-/// A device someone is signed in on.
+/// A device that is signed in.
 #[derive(FromRow, Serialize, ToSchema)]
 struct Device {
     id: String,
     name: String,
+    /// Whose password signed it in: a person's or a household's.
     account_id: String,
     account_name: String,
+    /// Who was watching when it was last used. None: a household's device that shows the picker.
+    watching_id: Option<String>,
+    watching_name: Option<String>,
     /// Milliseconds since 1970.
     signed_in_at: i64,
     /// Milliseconds since 1970, up to an hour behind.
@@ -412,12 +640,14 @@ async fn devices(app: &App, by: &SignedIn, account: Option<&str>) -> Result<Vec<
     let now = app.clock.now();
     let devices = sqlx::query_as(
         "SELECT s.id, s.device AS name, a.id AS account_id, a.name AS account_name,
+             w.id AS watching_id, w.name AS watching_name,
              s.created_at AS signed_in_at, s.used_at AS last_used_at, s.id = ? AS this_one
          FROM sessions s JOIN accounts a ON a.id = s.account_id
+             LEFT JOIN accounts w ON w.id = iif(a.is_household, s.watching_id, a.id)
          WHERE s.used_at > ? AND s.created_at > ? AND (?4 IS NULL OR a.id = ?4)
          ORDER BY s.used_at DESC",
     )
-    .bind(&by.session)
+    .bind(&by.session.id)
     .bind(now - UNUSED)
     .bind(now - LONGEST)
     .bind(account)
@@ -453,7 +683,8 @@ pub async fn sign_out_device(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The devices you are signed in on.
+/// The devices that are signed in with your own password. Not a household's, also when you are watching
+/// on one.
 #[utoipa::path(
     get,
     path = "/me/devices",
@@ -464,7 +695,7 @@ async fn my_devices(by: SignedIn, State(app): State<App>) -> Result<Json<Vec<Dev
     devices(&app, &by, Some(&by.account.id)).await.map(Json)
 }
 
-/// Sign one of your devices out.
+/// Sign one of your devices out, of those in `listMyDevices`.
 #[utoipa::path(
     delete,
     path = "/me/devices/{id}",
@@ -485,7 +716,7 @@ async fn sign_out_my_device(
     sign_out_device(&app, &by, &id, Some(&by.account.id)).await
 }
 
-/// Everyone's devices. For admins.
+/// Everyone's devices, those of households too. For admins.
 #[utoipa::path(
     get,
     path = "/devices",
