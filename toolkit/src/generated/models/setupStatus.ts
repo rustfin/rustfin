@@ -24,4 +24,6 @@ export interface SetupStatus {
   /** It can be set up. Once it is, that never changes back. */
   open: boolean;
   refused?: Refused | null;
+  /** Someone is restoring a backup, so nobody can set up until that is done or cancelled. */
+  restoring: boolean;
 }

@@ -21,6 +21,7 @@ use crate::{
     db,
     logging::Secret,
     passwords::NewPassword,
+    restore,
     sessions::{self, ConfirmedAdmin},
     sign_in::{self, Me},
     tries,
@@ -507,6 +508,7 @@ async fn save_join(
     };
     entry.add(&mut change).await?;
     change.commit().await?;
+    app.record.saved(&app.db).await?;
     Ok(id)
 }
 
@@ -540,7 +542,7 @@ struct PasswordWasReset {
         (status = 200, description = "The new password counts", body = PasswordWasReset),
         (status = 403, description = "The request came from another website", body = ApiError),
         (status = 404, description = "No such reset link", body = ApiError),
-        (status = 409, description = "The link has ended (`link_ended`), or the account changed at the same moment", body = ApiError),
+        (status = 409, description = "The link has ended (`link_ended`), the account changed at the same moment, or a restore is about to happen", body = ApiError),
         (status = 429, description = "Too many wrong links. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,
@@ -593,6 +595,7 @@ async fn save_reset(
     password: &NewPassword,
 ) -> Result<Vec<Reason>, Failure> {
     let mut change = db::change(&app.db).await?;
+    restore::refuse_if_decided(&app.restores.settings.folders.config)?;
     let (link, account) = find_reset(app, visitor, &mut change, secret).await?;
     use_up(&mut change, &link, &account.id).await?;
     accounts::set_password(&mut change, &account.id, password, None).await?;
@@ -607,6 +610,7 @@ async fn save_reset(
     entry.add(&mut change).await?;
     let account = accounts::find(&mut change, &account.id).await?;
     change.commit().await?;
+    app.record.saved(&app.db).await?;
     Ok(account.map_or_else(Vec::new, |account| account.off))
 }
 

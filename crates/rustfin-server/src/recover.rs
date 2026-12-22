@@ -10,6 +10,7 @@ use crate::{
     clock, db,
     logging::Secret,
     passwords::Passwords,
+    record::Keeper,
     settings::Settings,
     setup,
 };
@@ -23,12 +24,33 @@ pub async fn recover_admin(settings: Settings, name: String) -> Result<()> {
     let name = accounts::clean_name(&name).map_err(said)?;
     let found = accounts::find_to_recover(&mut *db.acquire().await?, &name).await;
     found.map_err(said)?;
+    // Not open while it asks: a restore can put other data in its place in the meantime.
+    db.close().await;
+    drop(db);
     let password = read_password(&name)?;
     let password = Passwords::new().make(&password, &name, Role::Admin).await;
     let password = password.map_err(said)?;
-    let recovered = accounts::recover_admin(&db, &name, &password, clock::now()).await;
+    let db = db::open_existing(&settings.folders.config).await?;
+    let record = Keeper::new(&settings.folders);
+    // First, because the file can know more than a database that lost changes.
+    record.save(&db).await?;
+    let recovered = accounts::recover_admin(
+        &db,
+        &settings.folders.config,
+        &name,
+        &password,
+        clock::now(),
+    )
+    .await;
     let (name, is_new) = recovered.map_err(said)?;
+    let written = record.save(&db).await;
+    if let Err(error) = record.copy(&db).await {
+        eprintln!(
+            "The copy of the access record can't be written yet ({error:#}). The server tries again."
+        );
+    }
     db.close().await;
+    written.context("the change counts, but its access record can't be written")?;
     setup::forget_code(&settings.folders.config);
     if is_new {
         println!("There was no account called {name}, so there is one now. It is an admin.");

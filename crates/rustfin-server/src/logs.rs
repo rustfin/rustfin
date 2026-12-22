@@ -97,7 +97,7 @@ fn read_line(line: &[u8]) -> Option<LogLine> {
     })
 }
 
-fn cut(text: &str) -> String {
+pub fn cut(text: &str) -> String {
     match text.char_indices().nth(LONGEST_TEXT) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),

@@ -34,6 +34,7 @@ cargo run -- health                    # the same check as a command: exit code 
 curl http://localhost:8420/v1/server   # what an app sees first
 cargo run -- setup-code                # show the setup code again
 cargo run -- recover-admin alex        # let an admin back in, or make the first one
+cargo run -- backup                    # make a backup, see docs/backup.md
 ```
 
 **First start:**
@@ -56,6 +57,8 @@ Several people can share a TV through a household. An admin adds one through `/v
 - A profile without a rating cap closes after 4 hours without use, at most a minute sooner.
 - When you switch off or remove someone, the household's password still lets them in. A new one, through a reset link for the household, signs out every device it signed in.
 
+`rustfin backup` makes a backup and `rustfin restore <name>` puts one back, also while the server runs. Whoever was removed or lost rights after the backup doesn't get them back. The [backup guide](docs/backup.md) says how, what is in a backup, and why nobody else should reach the backups folder.
+
 An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 
 An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates, playing titles and, for an admin, listing and starting jobs, and seeing and stopping what is being played. Everything else needs a sign-in.
@@ -72,10 +75,10 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `http.public_address` | none | The `https://` address people use from outside. A visit to it counts as HTTPS, unless a trusted proxy says otherwise. Invites and reset links start with it. Needed when a reverse proxy changes the `Host` header, or changes from the web app are refused |
 | `http.home_networks` | none | More networks that count as home: a list of addresses or ranges, such as `100.64.0.0/10` for Tailscale |
 | `http.allowed_websites` | none | Other websites that may call `/v1` from a browser: a list of exact addresses, such as `https://app.example.com` |
-| `folders.config` | `~/.config/rustfin` | Database, settings and logs. Must be on a local disk |
+| `folders.config` | `~/.config/rustfin` | Database, settings and logs, and the data that the last restore replaced. Must be on a local disk |
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time |
-| `folders.backups` | `backups` in the config folder | Backups |
+| `folders.backups` | `backups` in the config folder | Backups, and a copy of the list of who may do what. Better on another disk: see the [backup guide](docs/backup.md) |
 | `log.format` | `text` | `text` or `json`, for the console. The log goes to standard error. The setup code goes to standard output, with `json` as a line of the same form |
 | `log.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`, for Rustfin's own lines. Other libraries stay at `warn`, because below it some write private data |
 | `ffmpeg_path` | none | FFmpeg program (also `FFMPEG_PATH`). Not used yet |

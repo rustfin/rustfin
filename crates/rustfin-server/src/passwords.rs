@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use argon2::{Argon2, Params, PasswordHasher, PasswordVerifier, password_hash::phc::PasswordHash};
 use data_encoding::HEXUPPER;
 use secrecy::ExposeSecret;
 use sha2::Sha512;
@@ -172,6 +172,10 @@ fn check(typed: &str, stored: Option<&str>, name: &str) -> Option<Right> {
     // As typed, because Jellyfin didn't normalize.
     let from_jellyfin = jellyfin_matches(typed.as_bytes(), stored);
     let right = from_jellyfin.unwrap_or_else(|| {
+        if !is_like_ours(stored) {
+            tracing::error!("a saved password isn't hashed like ours, so it needs a new one");
+            return false;
+        }
         match Argon2::default().verify_password(normal(typed).as_bytes(), stored) {
             Err(error) if error != argon2::password_hash::Error::PasswordInvalid => {
                 tracing::error!(%error, "a saved password can't be read, so it needs a new one");
@@ -186,8 +190,25 @@ fn check(typed: &str, stored: Option<&str>, name: &str) -> Option<Right> {
     })
 }
 
+/// Whether checking it takes about as much as one of ours. One from a made-up backup can ask for all the
+/// memory, or for years.
+fn is_like_ours(stored: &str) -> bool {
+    let hash = PasswordHash::new(stored).ok();
+    let cost = hash.and_then(|hash| Params::try_from(&hash).ok());
+    cost.is_some_and(|cost| {
+        cost.m_cost() <= 4 * Params::DEFAULT_M_COST
+            && cost.t_cost() <= 4 * Params::DEFAULT_T_COST
+            && cost.p_cost() <= 4 * Params::DEFAULT_P_COST
+    })
+}
+
+/// Whether we would check a password against this hash.
+pub fn can_check(stored: &str) -> bool {
+    from_jellyfin(stored).is_some() || is_like_ours(stored)
+}
+
 /// Reads `$PBKDF2-SHA512$iterations=210000$<salt>$<hash>`, both in hex. None when it is something else.
-fn jellyfin_matches(typed: &[u8], stored: &str) -> Option<bool> {
+fn from_jellyfin(stored: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
     let stored = stored.strip_prefix("$PBKDF2-SHA512$iterations=")?;
     let (rounds, rest) = stored.split_once('$')?;
     let (salt, expected) = rest.split_once('$')?;
@@ -197,6 +218,11 @@ fn jellyfin_matches(typed: &[u8], stored: &str) -> Option<bool> {
         .filter(|n| (1..=MOST_ROUNDS).contains(n))?;
     let salt = HEXUPPER.decode(salt.as_bytes()).ok()?;
     let expected = HEXUPPER.decode(expected.as_bytes()).ok()?;
+    Some((rounds, salt, expected))
+}
+
+fn jellyfin_matches(typed: &[u8], stored: &str) -> Option<bool> {
+    let (rounds, salt, expected) = from_jellyfin(stored)?;
     let found: [u8; 64] = pbkdf2::pbkdf2_hmac_array::<Sha512, 64>(typed, &salt, rounds);
     Some(found.ct_eq(&expected[..]).into())
 }
@@ -360,5 +386,23 @@ mod tests {
         drop(release);
         running.pop().unwrap().await.unwrap().unwrap();
         assert!(passwords.take_turn(|| ()).await.is_ok());
+    }
+
+    /// Whoever types a name on the sign-in page starts the check, so one hash must never cost much more than
+    /// another. The time is the test: the first of these would take years.
+    #[test]
+    fn a_hash_that_asks_for_too_much_is_not_checked() {
+        let ours = hash("blue kettle sails");
+        assert!(check("blue kettle sails", Some(&ours), "sam").is_some());
+        for (ours_has, asks) in [
+            ("t=2", "t=4294967295"),
+            ("m=19456", "m=4000000"),
+            ("p=1", "p=1000"),
+        ] {
+            let costly = ours.replace(ours_has, asks);
+            assert_ne!(costly, ours);
+            assert!(!is_like_ours(&costly), "{asks}");
+            assert!(check("blue kettle sails", Some(&costly), "sam").is_none());
+        }
     }
 }

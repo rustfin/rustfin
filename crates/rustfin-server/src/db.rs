@@ -1,7 +1,8 @@
 //! The database: opening it, bringing it up to date, and its daily upkeep.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
+    ops::Deref,
     os::unix::fs::OpenOptionsExt,
     path::Path,
     time::Duration,
@@ -12,12 +13,18 @@ use data_encoding::HEXLOWER;
 use sqlx::{
     Sqlite, SqlitePool, Transaction,
     migrate::{MigrateError, Migrator},
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
-use crate::{clock, links, playback, sessions};
+use crate::{clock, links, playback, record::lock_file, restore, sessions};
 
 const FILE: &str = "rustfin.db";
+/// Locked by commands while they use the database, and by a restore while it swaps it.
+pub const IN_USE: &str = ".database.lock";
+
+const SQLITE_BUSY: u32 = 5;
+const SQLITE_CORRUPT: u32 = 11;
+const SQLITE_NOTADB: u32 = 26;
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
@@ -38,7 +45,14 @@ pub async fn open(folder: &Path) -> Result<SqlitePool> {
         .mode(0o600)
         .open(&path)
         .with_context(|| cant_open(&path))?;
-    let db = connect(&path).await?;
+    // A command can hold it for longer than SQLite waits, on a slow disk.
+    let mut more_tries = 10;
+    let db = loop {
+        match connect(&path).await {
+            Err(error) if more_tries > 0 && has_code(&error, &[SQLITE_BUSY]) => more_tries -= 1,
+            opened => break opened?,
+        }
+    };
 
     match MIGRATIONS.run(&db).await {
         Err(MigrateError::VersionMissing(version)) => bail!(
@@ -60,15 +74,42 @@ pub async fn open(folder: &Path) -> Result<SqlitePool> {
     Ok(db)
 }
 
+/// The database as a command has it open. As long as it is, no restore puts other data in its place. So
+/// don't keep it while someone is asked a question, or a server that restores waits for the answer.
+#[derive(Debug)]
+pub struct Existing {
+    db: SqlitePool,
+    _in_use: File,
+}
+
+impl Deref for Existing {
+    type Target = SqlitePool;
+
+    fn deref(&self) -> &SqlitePool {
+        &self.db
+    }
+}
+
 /// Opens the database of a server that is there already, for a command. It creates and changes
 /// nothing, also when that server is an older version that is still running.
-pub async fn open_existing(folder: &Path) -> Result<SqlitePool> {
+pub async fn open_existing(folder: &Path) -> Result<Existing> {
     let path = folder.join(FILE);
     let nothing_here = || format!("no server found in {}", folder.display());
     // An error here means it can't be looked at, by the wrong user for example.
     let exists = path.try_exists();
     let exists = exists.with_context(|| format!("can't read {}", folder.display()))?;
-    ensure!(exists, nothing_here());
+    // In the middle of a restore there is none for a moment.
+    ensure!(exists || restore::is_decided(folder), nothing_here());
+    let in_use = lock_file(folder, IN_USE).and_then(|file| {
+        file.lock_shared()?;
+        Ok(file)
+    });
+    let in_use = in_use.with_context(|| format!("can't write to {}", folder.display()))?;
+    ensure!(
+        path.exists(),
+        "a restore was cut off in {}. Start the server, so that it finishes",
+        folder.display()
+    );
     let db = connect(&path).await?;
     let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
         .fetch_one(&db)
@@ -79,10 +120,13 @@ pub async fn open_existing(folder: &Path) -> Result<SqlitePool> {
         "the server in {} is not the same version as this command. Start this version of the server once, then try again.",
         folder.display()
     );
-    Ok(db)
+    Ok(Existing {
+        db,
+        _in_use: in_use,
+    })
 }
 
-async fn connect(path: &Path) -> Result<SqlitePool> {
+pub async fn connect(path: &Path) -> Result<SqlitePool> {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .journal_mode(SqliteJournalMode::Wal)
@@ -92,6 +136,62 @@ async fn connect(path: &Path) -> Result<SqlitePool> {
         .busy_timeout(Duration::from_secs(5));
     let db = SqlitePool::connect_with(options).await;
     db.with_context(|| cant_open(path))
+}
+
+/// Opens a copy that nobody else uses: one file, without the side files that a running server needs. It
+/// can come from anyone, so nothing in it gets to call a function that isn't harmless.
+pub async fn open_copy(path: &Path) -> Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .journal_mode(SqliteJournalMode::Delete)
+        .synchronous(SqliteSynchronous::Full)
+        .foreign_keys(true)
+        .pragma("trusted_schema", "OFF")
+        .pragma("cell_size_check", "ON");
+    let one = SqlitePoolOptions::new().max_connections(1);
+    let db = one.connect_with(options).await;
+    db.with_context(|| cant_open(path))
+}
+
+/// Whether this program has the change to the database's structure with this number.
+pub fn knows(version: i64) -> bool {
+    MIGRATIONS.version_exists(version)
+}
+
+/// An empty database in memory with only these changes to its structure, to compare another one with.
+pub async fn empty_with(versions: &[i64]) -> Result<SqlitePool> {
+    let one = SqlitePoolOptions::new().max_connections(1);
+    let db = one.connect("sqlite::memory:").await?;
+    change_structure(&db, versions).await?;
+    Ok(db)
+}
+
+pub async fn change_structure(db: &SqlitePool, versions: &[i64]) -> Result<()> {
+    let wanted = MIGRATIONS.iter().filter(|m| versions.contains(&m.version));
+    let wanted = Migrator::with_migrations(wanted.cloned().collect());
+    Ok(wanted.run(db).await?)
+}
+
+/// Brings a checked copy up to date.
+pub async fn update_copy(db: &SqlitePool) -> Result<()> {
+    Ok(MIGRATIONS.run(db).await?)
+}
+
+/// Whether the file itself is broken, so no version of the program can read it.
+pub fn is_damaged(error: &anyhow::Error) -> bool {
+    has_code(error, &[SQLITE_CORRUPT, SQLITE_NOTADB])
+}
+
+/// The same for the more exact forms of a code, which have it in their last byte.
+fn has_code(error: &anyhow::Error, wanted: &[u32]) -> bool {
+    let errors = error
+        .chain()
+        .filter_map(|error| error.downcast_ref::<sqlx::Error>());
+    let mut codes = errors.filter_map(|error| error.as_database_error()?.code());
+    codes.any(|code| {
+        code.parse()
+            .is_ok_and(|code: u32| wanted.contains(&(code & 0xff)))
+    })
 }
 
 fn cant_open(path: &Path) -> String {
@@ -111,6 +211,11 @@ pub fn random<const N: usize>() -> [u8; N] {
 /// For anything that needs an ID nobody else has or ever had.
 pub fn random_id() -> String {
     HEXLOWER.encode(&random::<16>())
+}
+
+/// Whether `text` has the form of `random_id`. For IDs from a file, before they are used in a name.
+pub fn is_id(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Starts a change. It waits for its turn here, so what it reads stays true until it is saved.

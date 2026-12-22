@@ -22,6 +22,20 @@ pub fn now() -> i64 {
         .map_or(0, |time| time.as_millis() as i64)
 }
 
+/// `2026-01-31 23:59:59`, in UTC. For the console and the names of files.
+pub fn show(milliseconds: i64) -> String {
+    let time = time::OffsetDateTime::from_unix_timestamp(milliseconds.div_euclid(SECOND));
+    time.map_or_else(
+        |_| "an unknown time".to_owned(),
+        |t| {
+            let (year, month, day) = t.to_calendar_date();
+            let (hour, minute, second) = t.to_hms();
+            let month = u8::from(month);
+            format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+        },
+    )
+}
+
 /// The same, but a test can move it.
 #[derive(Clone, Default)]
 pub struct Clock {

@@ -709,3 +709,346 @@ fn a_changed_setting_counts_after_a_restart_that_an_admin_asks_for() {
     assert_eq!(fs::read_dir(&logs).unwrap().count(), 7);
     server.stop("-TERM");
 }
+
+/// Runs a command that has to work, with `input` typed, and returns what it said.
+fn run(dir: &Path, words: &[&str], input: &str) -> String {
+    let (worked, said) = try_run(dir, words, input);
+    assert!(worked, "{said}");
+    said
+}
+
+fn try_run(dir: &Path, words: &[&str], input: &str) -> (bool, String) {
+    let mut command = rustfin(dir, 1);
+    command.args(words).stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut process = command.spawn().unwrap();
+    // It can have ended already, without reading.
+    let _ = writeln!(process.stdin.take().unwrap(), "{input}");
+    let output = process.wait_with_output().unwrap();
+    let said = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(said).unwrap())
+}
+
+/// Makes a backup with the command and returns its name.
+fn back_up(dir: &Path) -> String {
+    let said = run(dir, &["backup"], "");
+    let (_, name) = said.trim().rsplit_once('/').unwrap();
+    name.to_owned()
+}
+
+/// Calls a route as whoever has this token.
+fn call(server: &Server, token: &str, what: &str, body: &str) -> String {
+    let head = format!(
+        "{what} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+    );
+    server.send(&head, body)
+}
+
+/// A server with alex, an admin, and sam. After its backup sam is removed and robin joins.
+struct Changed {
+    dir: TempDir,
+    backup: String,
+}
+
+impl Changed {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        let server = Server::start(dir.path());
+        assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+        let answer = server.sign_in("alex", PASSWORD);
+        let alex = token(&answer);
+        let add = |name: &str| {
+            let new = format!(r#"{{"name":"{name}","role":"regular","password":"soupy tractor"}}"#);
+            let answer = call(&server, alex, "POST /v1/accounts", &new);
+            assert!(answer.contains(" 201 "), "{answer}");
+            let (_, id) = answer.split_once(r#""id":""#).unwrap();
+            id[..32].to_owned()
+        };
+        let set = |website: &str| {
+            let new = format!(r#"{{"value":["{website}"]}}"#);
+            call(
+                &server,
+                alex,
+                "PATCH /v1/settings/http.allowed_websites",
+                &new,
+            )
+        };
+        let sam = add("sam");
+        let website = set("https://one.example.com");
+        assert!(website.contains(" 200 "), "{website}");
+        let backup = back_up(dir.path());
+        let website = set("https://two.example.com");
+        assert!(website.contains(" 200 "), "{website}");
+        let removed = call(&server, alex, &format!("DELETE /v1/accounts/{sam}"), "");
+        assert!(removed.contains(" 200 "), "{removed}");
+        add("robin");
+        server.stop("-TERM");
+        Self { dir, backup }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Everything that tells the data before a restore from the data after it.
+    async fn state(&self) -> (Vec<(String, String)>, i64, String) {
+        let db = database(self.path()).await;
+        let accounts =
+            "SELECT name, (SELECT group_concat(reason) FROM account_off WHERE account_id = id)
+             FROM accounts ORDER BY name";
+        let accounts: Vec<(String, Option<String>)> =
+            sqlx::query_as(accounts).fetch_all(&db).await.unwrap();
+        let change = sqlx::query_scalar("SELECT access_change FROM server");
+        let change = change.fetch_one(&db).await.unwrap();
+        db.close().await;
+        let accounts = accounts
+            .into_iter()
+            .map(|(name, off)| (name, off.unwrap_or_default()));
+        let settings = fs::read_to_string(self.path().join("config/rustfin.toml")).unwrap();
+        (accounts.collect(), change, settings)
+    }
+
+    /// Nothing of a restore is left over, whichever way it ended.
+    fn is_tidy(&self) -> bool {
+        !self.path().join("config/restore").exists()
+    }
+}
+
+fn names(accounts: &[(&str, &str)]) -> Vec<(String, String)> {
+    let texts = |(name, off): &(&str, &str)| ((*name).to_owned(), (*off).to_owned());
+    accounts.iter().map(texts).collect()
+}
+
+/// Starts the server, which kills itself when it gets to this step. Returns whether it did: when it is
+/// listening instead, the step was behind it already.
+fn dies_at(dir: &Path, step: &str) -> bool {
+    let mut command = rustfin(dir, free_port());
+    command.env("KILL_RUSTFIN_AT", step);
+    let mut process = command
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let log = BufReader::new(process.stderr.take().unwrap());
+    let is_up = log
+        .lines()
+        .any(|line| line.unwrap().contains("is listening on"));
+    let _ = process.kill();
+    process.wait().unwrap();
+    !is_up
+}
+
+// The threads, because these wait for the programs they start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_killed_at_any_step_changes_nothing_or_everything() {
+    // Every step there is, from the source, so a new one can't be forgotten.
+    let source = include_str!("../src/restore.rs");
+    let steps: Vec<_> = source
+        .split("step(\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    let ready = steps.iter().position(|step| *step == "ready").unwrap();
+    assert!(ready > 1 && steps.len() > ready + 8, "{steps:?}");
+
+    // One after the other would take long: each has a server of its own.
+    let tests = steps.iter().enumerate().map(|(i, step)| {
+        let step = (*step).to_owned();
+        tokio::spawn(async move {
+            let server = Changed::new();
+            let dir = server.path();
+            let before = server.state().await;
+            let is_command = i <= ready;
+            let mut command = rustfin(dir, 1);
+            command
+                .args(["restore", &server.backup])
+                .stdin(Stdio::piped());
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            if is_command {
+                command.env("KILL_RUSTFIN_AT", &step);
+            }
+            let mut process = command.spawn().unwrap();
+            let _ = writeln!(process.stdin.take().unwrap(), "yes");
+            assert_eq!(process.wait().unwrap().success(), !is_command, "{step}");
+            if !is_command {
+                assert!(dies_at(dir, &step), "never got to {step}");
+                // And once more at the same place, unless that is behind it already.
+                dies_at(dir, &step);
+            }
+            Server::start(dir).stop("-TERM");
+            let after = server.state().await;
+            assert!(server.is_tidy(), "{step}");
+            if i < ready {
+                assert!(after == before, "{step}: {after:?}");
+                assert!(!dir.join("config/replaced").exists(), "{step}");
+            } else {
+                let (accounts, change, settings) = after;
+                assert_eq!(
+                    accounts,
+                    names(&[("alex", ""), ("sam", "restore_review")]),
+                    "{step}"
+                );
+                assert_eq!(change, before.1, "{step}: a restore is no change of access");
+                assert!(settings.contains("one.example"), "{step}: {settings}");
+                // What was replaced is all there, and undoes it.
+                run(dir, &["restore", "replaced"], "yes");
+                Server::start(dir).stop("-TERM");
+                let back = server.state().await;
+                assert_eq!(back.0, before.0, "{step}");
+                assert!(back.2.contains("two.example"), "{step}: {}", back.2);
+            }
+        })
+    });
+    for test in tests.collect::<Vec<_>>() {
+        test.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_restore_by_command_restarts_the_running_server() {
+    let changed = Changed::new();
+    let dir = changed.path();
+    let mut server = Server::start(dir);
+    let said = refused(&mut rustfin(dir, free_port()));
+    assert!(said.contains("another server uses"), "{said}");
+    let answer = server.sign_in("alex", PASSWORD);
+    let list = run(dir, &["backup", "list"], "");
+    assert!(list.contains(&changed.backup), "{list}");
+
+    let before = changed.state().await;
+    let said = run(dir, &["restore", &changed.backup], "no");
+    assert!(
+        said.contains("1: robin") && said.contains("Nothing was restored"),
+        "{said}"
+    );
+    assert!(changed.is_tidy());
+    assert!(changed.state().await == before);
+    let (worked, said) = try_run(dir, &["restore", "../config/rustfin.db"], "yes");
+    assert!(!worked && said.contains("no such backup"), "{said}");
+
+    let process = server.process.id();
+    let said = run(dir, &["restore", &changed.backup], "yes");
+    assert!(
+        said.contains("is ready") && !said.contains("recover-admin"),
+        "{said}"
+    );
+    server.wait_for_line("the backup is restored");
+    server.wait_for_line("is listening on");
+    assert_eq!(server.process.id(), process);
+    assert!(call(&server, token(&answer), "GET /v1/me", "").contains(" 401 "));
+    let answer = server.sign_in("alex", PASSWORD);
+    let waiting = call(&server, token(&answer), "GET /v1/restored-accounts", "");
+    assert!(
+        waiting.contains(r#""name":"sam""#) && waiting.contains(r#""removed_after_backup":true"#),
+        "{waiting}"
+    );
+    server.stop("-TERM");
+    for file in ["access-record.json", "rustfin.db", "replaced/rustfin.db"] {
+        let mode = fs::metadata(dir.join("config").join(file))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{file}");
+    }
+    for file in fs::read_dir(dir.join("config/backups")).unwrap() {
+        let file = file.unwrap();
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{:?}", file.file_name());
+    }
+}
+
+/// A command holds this while it uses the database, and a server that restores waits for it.
+fn hold(dir: &Path, name: &str) -> fs::File {
+    let mut options = fs::OpenOptions::new();
+    let options = options.create(true).append(true);
+    let file = options.open(dir.join("config").join(name)).unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// The answer names this command, so people run it at once: before the swap, in the middle, or after it.
+#[tokio::test]
+async fn recover_admin_never_changes_the_data_that_a_restore_replaces() {
+    let changed = Changed::new();
+    let dir = changed.path();
+    let mut server = Server::start(dir);
+    let mut command = rustfin(dir, 1);
+    command
+        .args(["recover-admin", "alex"])
+        .stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // It asks for the password, and gets it when all is over.
+    let mut early = command.spawn().unwrap();
+    run(dir, &["restore", &changed.backup], "yes");
+    let said = recover_admin(dir, "alex", "nine red kites over the hill");
+    // Refused before the swap, or done after it. Never done and lost.
+    let was_done = said.status.success();
+    server.wait_for_line("the backup is restored");
+    server.wait_for_line("is listening on");
+    if was_done {
+        server.sign_in("alex", "nine red kites over the hill");
+    }
+    let password = "three slow boats to the island";
+    writeln!(early.stdin.take().unwrap(), "{password}").unwrap();
+    assert!(early.wait().unwrap().success());
+    let answer = server.sign_in("alex", password);
+    let list = call(&server, token(&answer), "GET /v1/restored-accounts", "");
+    assert!(
+        list.contains(r#""name":"sam""#),
+        "it is the restored data: {list}"
+    );
+    server.stop("-TERM");
+}
+
+#[tokio::test]
+async fn the_swap_waits_for_whoever_uses_the_data_and_a_start_for_the_swap() {
+    let changed = Changed::new();
+    let dir = changed.path();
+    run(dir, &["restore", &changed.backup], "yes");
+    let in_use = hold(dir, ".database.lock");
+    let mut server = rustfin(dir, free_port());
+    let mut server = server
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(server.stderr.take().unwrap()).lines();
+    let mut wait_for = |text: &str| assert!(log.any(|line| line.unwrap().contains(text)), "{text}");
+    wait_for("waiting for a rustfin command");
+    // It can be stopped meanwhile, and goes on at the next start.
+    let id = server.id().to_string();
+    Command::new("kill").args(["-TERM", &id]).status().unwrap();
+    assert!(server.wait().unwrap().success());
+    let mut server = rustfin(dir, free_port());
+    let mut server = server
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(server.stderr.take().unwrap()).lines();
+    let mut wait_for = |text: &str| assert!(log.any(|line| line.unwrap().contains(text)), "{text}");
+    wait_for("waiting for a rustfin command");
+    assert!(!dir.join("config/restore/old").exists());
+    drop(in_use);
+    wait_for("the backup is restored");
+    wait_for("is listening on");
+    server.kill().unwrap();
+    server.wait().unwrap();
+
+    // Another server on this folder is in the middle of it, so there is no database now.
+    run(dir, &["restore", "replaced"], "yes");
+    let swapping = hold(dir, ".restore.lock");
+    let (database, away) = (dir.join("config/rustfin.db"), dir.join("away"));
+    fs::rename(&database, &away).unwrap();
+    let second = std::thread::spawn({
+        let dir = dir.to_owned();
+        move || Server::start(&dir).stop("-TERM")
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!database.exists(), "it made an empty one");
+    fs::rename(&away, &database).unwrap();
+    drop(swapping);
+    second.join().unwrap();
+    let accounts = changed.state().await.0;
+    assert_eq!(accounts, names(&[("alex", ""), ("robin", "")]));
+}

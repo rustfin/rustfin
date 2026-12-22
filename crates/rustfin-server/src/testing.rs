@@ -38,6 +38,7 @@ pub fn settings(folder: &Path, http: &Http) -> Settings {
 pub struct TestServer {
     pub app: App,
     pub router: Router,
+    settings: Settings,
     folder: tempfile::TempDir,
 }
 
@@ -96,8 +97,34 @@ impl TestServer {
         Self {
             router: crate::http::router(db, app.clone(), Vec::new()),
             app,
+            settings,
             folder,
         }
+    }
+
+    /// Stops and starts again, as the program does, and so finishes a restore that was decided.
+    pub async fn start_again(&mut self) {
+        self.app.db.close().await;
+        while crate::restore::finish(&self.settings).await.unwrap() {}
+        let db = crate::db::open(&self.settings.folders.config).await;
+        let db = db.unwrap();
+        self.app = App::new(&self.settings, db.clone());
+        self.app.record.save(&db).await.unwrap();
+        self.router = crate::http::router(db, self.app.clone(), Vec::new());
+    }
+
+    /// Makes a backup and returns its name.
+    pub async fn back_up(&self) -> String {
+        let made = crate::backup::make(&self.app.db, &self.settings, self.app.clock.now());
+        made.await.unwrap().name
+    }
+
+    pub fn backups(&self) -> std::path::PathBuf {
+        self.settings.folders.backups()
+    }
+
+    pub fn config(&self) -> &Path {
+        &self.settings.folders.config
     }
 
     /// What `rustfin recover-admin` does after it has asked.
@@ -105,9 +132,15 @@ impl TestServer {
         let password = ADMIN_PASSWORD.into();
         let made = self.app.passwords.make(&password, name, Role::Admin);
         let password = made.await.unwrap();
-        accounts::recover_admin(&self.app.db, name, &password, self.app.clock.now())
-            .await
-            .unwrap();
+        accounts::recover_admin(
+            &self.app.db,
+            self.config(),
+            name,
+            &password,
+            self.app.clock.now(),
+        )
+        .await
+        .unwrap();
     }
 
     /// From one device at home. The word before the path is the method, such as `GET /v1/me`.

@@ -14,6 +14,7 @@ import type {
   AddedApiKey,
   ApiError,
   ApiKey,
+  Backup,
   CheckedLink,
   Credentials,
   Device,
@@ -48,12 +49,21 @@ import type {
   PasswordWasReset,
   PinChange,
   PlaybackPass,
+  RestoreAnswer,
+  RestoreChoice,
+  RestorePlan,
+  RestoreStarted,
+  RestoredAccount,
   Server,
   Setting,
   SettingChange,
+  SetupCode,
+  SetupRestore,
+  SetupRestoreStart,
   SetupStatus,
   StillIn,
-  Switched
+  Switched,
+  Warning
 } from './models';
 
 import {
@@ -112,6 +122,18 @@ export const getChangeAccountUrl = (id: string,) => {
 
 
   return `/v1/accounts/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type allowRestoredAccountResponse = ResponseOf<{ 200: Account; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAllowRestoredAccountUrl = (id: string,) => {
+
+
+
+
+  return `/v1/accounts/${encodeURIComponent(String(id))}/allow`
 }
 
 
@@ -208,6 +230,42 @@ export const getRemoveApiKeyUrl = (id: string,) => {
 
 
   return `/v1/api-keys/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type listBackupsResponse = ResponseOf<{ 200: Backup[]; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListBackupsUrl = () => {
+
+
+
+
+  return `/v1/backups`
+}
+
+
+
+export type addBackupResponse = ResponseOf<{ 201: Backup; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAddBackupUrl = () => {
+
+
+
+
+  return `/v1/backups`
+}
+
+
+
+export type removeBackupResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemoveBackupUrl = (name: string,) => {
+
+
+
+
+  return `/v1/backups/${encodeURIComponent(String(name))}`
 }
 
 
@@ -692,6 +750,66 @@ export const getRestartUrl = () => {
 
 
 
+export type prepareRestoreResponse = ResponseOf<{ 200: RestorePlan; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getPrepareRestoreUrl = () => {
+
+
+
+
+  return `/v1/restore`
+}
+
+
+
+export type cancelRestoreResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getCancelRestoreUrl = () => {
+
+
+
+
+  return `/v1/restore`
+}
+
+
+
+export type startRestoreResponse = ResponseOf<{ 200: RestoreStarted; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getStartRestoreUrl = () => {
+
+
+
+
+  return `/v1/restore/start`
+}
+
+
+
+export type listRestoredAccountsResponse = ResponseOf<{ 200: RestoredAccount[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListRestoredAccountsUrl = () => {
+
+
+
+
+  return `/v1/restored-accounts`
+}
+
+
+
+export type allowRestoredAccountsResponse = ResponseOf<{ 200: RestoredAccount[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAllowRestoredAccountsUrl = () => {
+
+
+
+
+  return `/v1/restored-accounts/allow`
+}
+
+
+
 export type getServerResponse = ResponseOf<{ 200: Server; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetServerUrl = () => {
@@ -752,6 +870,54 @@ export const getSetUpUrl = () => {
 
 
 
+export type listSetupBackupsResponse = ResponseOf<{ 200: Backup[]; 400: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListSetupBackupsUrl = () => {
+
+
+
+
+  return `/v1/setup/backups`
+}
+
+
+
+export type prepareSetupRestoreResponse = ResponseOf<{ 200: RestorePlan; 400: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getPrepareSetupRestoreUrl = () => {
+
+
+
+
+  return `/v1/setup/restore`
+}
+
+
+
+export type cancelSetupRestoreResponse = ResponseOf<{ 204: void; 400: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getCancelSetupRestoreUrl = () => {
+
+
+
+
+  return `/v1/setup/restore/cancel`
+}
+
+
+
+export type startSetupRestoreResponse = ResponseOf<{ 200: RestoreStarted; 400: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getStartSetupRestoreUrl = () => {
+
+
+
+
+  return `/v1/setup/restore/start`
+}
+
+
+
 export type signInResponse = ResponseOf<{ 200: Me; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getSignInUrl = () => {
@@ -784,6 +950,18 @@ export const getCreateTokenUrl = () => {
 
 
   return `/v1/tokens`
+}
+
+
+
+export type listWarningsResponse = ResponseOf<{ 200: Warning[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListWarningsUrl = () => {
+
+
+
+
+  return `/v1/warnings`
 }
 
 
@@ -839,6 +1017,17 @@ const changeAccount = (id: string,
     method: 'PATCH',
     body: accountChange,
     contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Let one account back in after a restore. It stays off while `off` names another reason. For admins,
+after their own password.
+ */
+const allowRestoredAccount = (id: string, options?: CallOptions) =>
+  execute<allowRestoredAccountResponse>({
+    url: getAllowRestoredAccountUrl(id),
+    method: 'POST',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -926,6 +1115,41 @@ const listApiKeys = ( options?: CallOptions) =>
 const removeApiKey = (id: string, options?: CallOptions) =>
   execute<removeApiKeyResponse>({
     url: getRemoveApiKeyUrl(id),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary The backups in the backups folder, the newest first, and the data that the last restore replaced.
+For admins, after their own password.
+ */
+const listBackups = ( options?: CallOptions) =>
+  execute<listBackupsResponse>({
+    url: getListBackupsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * It answers when the backup is done. With a very large database that can take longer than a request
+ * may (`service_unavailable`): the backup is made all the same, and then it is in the list.
+ * @summary Make a backup: the accounts and all else in the database, and the settings that aren't about this
+machine. Never sign-ins, links, or keys and certificates. For admins, after their own password.
+ */
+const addBackup = ( options?: CallOptions) =>
+  execute<addBackupResponse>({
+    url: getAddBackupUrl(),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Remove a backup for good. For admins, after their own password.
+ */
+const removeBackup = (name: string, options?: CallOptions) =>
+  execute<removeBackupResponse>({
+    url: getRemoveBackupUrl(name),
     method: 'DELETE',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
@@ -1436,6 +1660,68 @@ const restart = ( options?: CallOptions) =>
   });
 
 /**
+ * @summary Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It
+changes nothing. Then call `startRestore` or `cancelRestore` within 15 minutes. For admins, after
+their own password.
+ */
+const prepareRestore = (restoreChoice: RestoreChoice, options?: CallOptions) =>
+  execute<prepareRestoreResponse>({
+    url: getPrepareRestoreUrl(),
+    method: 'POST',
+    body: restoreChoice,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Cancel the prepared restore. For admins, after their own password.
+ */
+const cancelRestore = ( options?: CallOptions) =>
+  execute<cancelRestoreResponse>({
+    url: getCancelRestoreUrl(),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * The server stops within seconds, puts the backup in place and is back by itself. Everyone is signed
+ * out, and every link has ended. What was replaced is in the list of backups until the next restore.
+ * @summary Restore the prepared backup. For admins, after their own password.
+ */
+const startRestore = (restoreAnswer: RestoreAnswer, options?: CallOptions) =>
+  execute<startRestoreResponse>({
+    url: getStartRestoreUrl(),
+    method: 'POST',
+    body: restoreAnswer,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * It also lists who needs a new password because of `requireNewPassword`.
+ * @summary The accounts to look at after a restore: who waits for an admin, who needs a new password, and who
+lost a PIN. For admins, after their own password.
+ */
+const listRestoredAccounts = ( options?: CallOptions) =>
+  execute<listRestoredAccountsResponse>({
+    url: getListRestoredAccountsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Let every account back in that waits after a restore, except those that were removed after the backup
+was made. For admins, after their own password.
+ */
+const allowRestoredAccounts = ( options?: CallOptions) =>
+  execute<allowRestoredAccountsResponse>({
+    url: getAllowRestoredAccountsUrl(),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary What this server is.
  */
 const getServer = ( options?: CallOptions) =>
@@ -1492,6 +1778,59 @@ const setUp = (firstAdmin: FirstAdmin, options?: CallOptions) =>
   });
 
 /**
+ * @summary The backups that a new server can start from. Needs the setup code.
+ */
+const listSetupBackups = (setupCode: SetupCode, options?: CallOptions) =>
+  execute<listSetupBackupsResponse>({
+    url: getListSetupBackupsUrl(),
+    method: 'POST',
+    body: setupCode,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.
+Needs the setup code. Nobody can set the server up until it is started or cancelled, or 15 minutes
+went by.
+ */
+const prepareSetupRestore = (setupRestore: SetupRestore, options?: CallOptions) =>
+  execute<prepareSetupRestoreResponse>({
+    url: getPrepareSetupRestoreUrl(),
+    method: 'POST',
+    body: setupRestore,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Cancel the prepared restore, so that the server can be set up again. Needs the setup code.
+ */
+const cancelSetupRestore = (setupCode: SetupCode, options?: CallOptions) =>
+  execute<cancelSetupRestoreResponse>({
+    url: getCancelSetupRestoreUrl(),
+    method: 'POST',
+    body: setupCode,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * The server stops within seconds, puts the backup in place and is back by itself. Then people sign in
+ * with their accounts from the backup.
+ * @summary Restore the prepared backup, which also ends setup. Needs the setup code.
+ */
+const startSetupRestore = (setupRestoreStart: SetupRestoreStart, options?: CallOptions) =>
+  execute<startSetupRestoreResponse>({
+    url: getStartSetupRestoreUrl(),
+    method: 'POST',
+    body: setupRestoreStart,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.
  * @summary Sign in with a cookie. For Rustfin's own web app: other apps use `createToken`.
  */
@@ -1527,5 +1866,15 @@ const createToken = (credentials: Credentials, options?: CallOptions) =>
     contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl };
+
+/**
+ * @summary What is wrong with the server right now. Empty: nothing it knows of. For admins.
+ */
+const listWarnings = ( options?: CallOptions) =>
+  execute<listWarningsResponse>({
+    url: getListWarningsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, listWarnings, getListWarningsUrl };
 };

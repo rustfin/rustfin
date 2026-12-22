@@ -6,6 +6,7 @@ mod accounts;
 mod activity;
 mod api;
 mod api_keys;
+mod backup;
 mod clock;
 mod db;
 mod edit_settings;
@@ -18,7 +19,10 @@ mod logging;
 mod logs;
 mod passwords;
 mod playback;
+mod record;
 mod recover;
+mod restore;
+mod review;
 mod sessions;
 mod settings;
 mod setup;
@@ -38,7 +42,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -75,8 +79,29 @@ enum Command {
         /// Whose account
         name: String,
     },
+    /// Make a backup in the backups folder, also while the server runs
+    Backup {
+        #[command(subcommand)]
+        what: Option<BackupCommand>,
+    },
+    /// Put a backup in the place of today's data: says what it would do, then asks
+    Restore {
+        /// Its name, as `rustfin backup list` shows it. `replaced` undoes the last restore
+        name: String,
+    },
     /// Print the description of the app connection (OpenAPI)
     Openapi,
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Show the backups there are
+    List,
+    /// Remove a backup for good
+    Remove {
+        /// Its name, as `list` shows it
+        name: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -99,6 +124,14 @@ fn main() -> ExitCode {
         Command::SetupCode => settings().and_then(setup::show_code),
         Command::RecoverAdmin { name } => {
             settings().and_then(|settings| recover::recover_admin(settings, name))
+        }
+        Command::Backup { what } => settings().and_then(|settings| match what {
+            None => backup::make_one(settings),
+            Some(BackupCommand::List) => backup::print_list(settings),
+            Some(BackupCommand::Remove { name }) => backup::remove_one(settings, name),
+        }),
+        Command::Restore { name } => {
+            settings().and_then(|settings| restore::restore_by_command(settings, name))
         }
         Command::Openapi => io::stdout()
             .write_all(api::openapi().as_bytes())
@@ -126,9 +159,26 @@ async fn serve(settings: Settings) -> Result<bool> {
     give_memory_back();
     // Before the database, so a second copy started by mistake stops here and changes nothing.
     let listener = http::listen(&settings.http)?;
+    // The listener only finds one with the same port. Two would each go their own way after a restore.
+    let alone = record::lock_file(&settings.folders.config, ".server.lock")?;
+    ensure!(
+        alone.try_lock().is_ok(),
+        "another server uses the config folder {} already",
+        settings.folders.config.display()
+    );
+    // While nobody is answered. The settings can change with it, so the start begins again.
+    let is_restored = tokio::select! {
+        done = restore::finish(&settings) => done?,
+        _ = terminate.recv() => return Ok(false),
+        _ = interrupt.recv() => return Ok(false),
+    };
+    if is_restored {
+        return Ok(true);
+    }
     let db = db::open(&settings.folders.config).await?;
 
     let app = api::App::new(&settings, db.clone());
+    app.record.save(&db).await?;
     let mut jobs = jobs::Jobs::new(db.clone(), app.jobs.clone());
     let upkeep_db = db.clone();
     jobs.start("database upkeep", DAY, move || {
@@ -147,6 +197,14 @@ async fn serve(settings: Settings) -> Result<bool> {
     let mut restart = app.restart.subscribe();
     let wants_restart = restart.clone();
     let watch = tokio::spawn(live.clone().watch(db.clone()));
+    let keep = tokio::spawn({
+        let (record, db) = (app.record.clone(), db.clone());
+        async move { record.keep(db).await }
+    });
+    let restores = tokio::spawn({
+        let app = app.clone();
+        async move { app.restores.clone().watch(app).await }
+    });
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let stop = async move {
         tokio::select! {
@@ -158,8 +216,10 @@ async fn serve(settings: Settings) -> Result<bool> {
         live.stop();
     };
     http::serve(listener, router, stop, REQUESTS_GRACE).await?;
-    // It holds a connection to the database.
-    watch.abort();
+    // They hold connections to the database.
+    for task in [watch, keep, restores] {
+        task.abort();
+    }
     jobs.stop(JOBS_GRACE).await;
     if tokio::time::timeout(DATABASE_GRACE, db.close())
         .await

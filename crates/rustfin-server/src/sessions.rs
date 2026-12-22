@@ -798,11 +798,15 @@ mod tests {
     };
 
     /// Anyone may call these. Everything else asks who is there.
-    const OPEN: [&str; 9] = [
+    const OPEN: [&str; 13] = [
         "GET /v1/server",
         "GET /v1/openapi.json",
         "GET /v1/setup",
         "POST /v1/setup",
+        "POST /v1/setup/backups",
+        "POST /v1/setup/restore",
+        "POST /v1/setup/restore/start",
+        "POST /v1/setup/restore/cancel",
         "POST /v1/sign-in",
         "POST /v1/tokens",
         "POST /v1/check-link",
@@ -864,7 +868,8 @@ mod tests {
         "DELETE /v1/playback/{id}",
     ];
     /// An admin may call these without typing their password again.
-    const WITHOUT_PASSWORD: [&str; 11] = [
+    const WITHOUT_PASSWORD: [&str; 12] = [
+        "GET /v1/warnings",
         "GET /v1/accounts",
         "GET /v1/devices",
         "DELETE /v1/devices/{id}",
@@ -913,7 +918,11 @@ mod tests {
         let description: Value = serde_json::from_str(crate::api::openapi()).unwrap();
         let mut listed = [&OPEN[..], &FOR_EVERYONE, &FOR_HOUSEHOLDS, &WITHOUT_PASSWORD].concat();
         let mut listed_for_keys = FOR_KEYS.to_vec();
-        for (path, methods) in description["paths"].as_object().unwrap() {
+        // Signing out comes last: it ends the sign-ins that the other calls need.
+        let paths = description["paths"].as_object().unwrap().iter();
+        let (last, first): (Vec<_>, Vec<_>) =
+            paths.partition(|(path, _)| path.ends_with("/sign-out"));
+        for (path, methods) in first.into_iter().chain(last) {
             for (method, route) in methods.as_object().unwrap() {
                 let route_name = format!("{} {path}", method.to_uppercase());
                 let is = |list: &[&str]| list.contains(&&*route_name);

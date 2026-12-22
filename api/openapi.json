@@ -434,6 +434,94 @@
         }
       }
     },
+    "/v1/accounts/{id}/allow": {
+      "post": {
+        "summary": "Let one account back in after a restore. It stays off while `off` names another reason. For admins,\nafter their own password.",
+        "operationId": "allowRestoredAccount",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{id}/pin": {
       "delete": {
         "summary": "Take someone's PIN away. For admins, after their own password.",
@@ -1117,6 +1205,255 @@
           },
           "404": {
             "description": "No such key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/backups": {
+      "get": {
+        "summary": "The backups in the backups folder, the newest first, and the data that the last restore replaced.\nFor admins, after their own password.",
+        "operationId": "listBackups",
+        "responses": {
+          "200": {
+            "description": "The backups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Backup"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The backups folder can't be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Make a backup: the accounts and all else in the database, and the settings that aren't about this\nmachine. Never sign-ins, links, or keys and certificates. For admins, after their own password.",
+        "description": "It answers when the backup is done. With a very large database that can take longer than a request\nmay (`service_unavailable`): the backup is made all the same, and then it is in the list.",
+        "operationId": "addBackup",
+        "responses": {
+          "201": {
+            "description": "The new backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backup"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "One is being made already, or the backups folder can't be written to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/backups/{name}": {
+      "delete": {
+        "summary": "Remove a backup for good. For admins, after their own password.",
+        "operationId": "removeBackup",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is the replaced data, or the backups folder can't be written to",
             "content": {
               "application/json": {
                 "schema": {
@@ -3357,7 +3694,7 @@
             }
           },
           "409": {
-            "description": "The account became an admin at the same moment, and needs a stronger password",
+            "description": "The account became an admin at the same moment, and needs a stronger password. Or a restore is about to happen",
             "content": {
               "application/json": {
                 "schema": {
@@ -4699,7 +5036,7 @@
             }
           },
           "409": {
-            "description": "The link has ended (`link_ended`), or the account changed at the same moment",
+            "description": "The link has ended (`link_ended`), the account changed at the same moment, or a restore is about to happen",
             "content": {
               "application/json": {
                 "schema": {
@@ -4805,6 +5142,465 @@
           },
           "409": {
             "description": "The settings file has a mistake in it, so it would not start again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restore": {
+      "post": {
+        "summary": "Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It\nchanges nothing. Then call `startRestore` or `cancelRestore` within 15 minutes. For admins, after\ntheir own password.",
+        "operationId": "prepareRestore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What it would do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestorePlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The backup can't be used, or another restore is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Cancel the prepared restore. For admins, after their own password.",
+        "operationId": "cancelRestore",
+        "responses": {
+          "204": {
+            "description": "Cancelled: nothing has changed"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No restore waits for an answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restore/start": {
+      "post": {
+        "summary": "Restore the prepared backup. For admins, after their own password.",
+        "description": "The server stops within seconds, puts the backup in place and is back by itself. Everyone is signed\nout, and every link has ended. What was replaced is in the list of backups until the next restore.",
+        "operationId": "startRestore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It starts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It was cancelled, waited too long, or is running already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restored-accounts": {
+      "get": {
+        "summary": "The accounts to look at after a restore: who waits for an admin, who needs a new password, and who\nlost a PIN. For admins, after their own password.",
+        "description": "It also lists who needs a new password because of `requireNewPassword`.",
+        "operationId": "listRestoredAccounts",
+        "responses": {
+          "200": {
+            "description": "The accounts, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RestoredAccount"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restored-accounts/allow": {
+      "post": {
+        "summary": "Let every account back in that waits after a restore, except those that were removed after the backup\nwas made. For admins, after their own password.",
+        "operationId": "allowRestoredAccounts",
+        "responses": {
+          "200": {
+            "description": "The accounts that are left to look at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RestoredAccount"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
             "content": {
               "application/json": {
                 "schema": {
@@ -5212,7 +6008,498 @@
             }
           },
           "409": {
-            "description": "Already set up",
+            "description": "Already set up, or a backup is being restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong codes. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/v1/setup/backups": {
+      "post": {
+        "summary": "The backups that a new server can start from. Needs the setup code.",
+        "operationId": "listSetupBackups",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The backups, the newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Backup"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The code is wrong, or not from where you are: `getSetup` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already set up, or the backups folder can't be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong codes. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/v1/setup/restore": {
+      "post": {
+        "summary": "Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.\nNeeds the setup code. Nobody can set the server up until it is started or cancelled, or 15 minutes\nwent by.",
+        "operationId": "prepareSetupRestore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRestore"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What it would do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestorePlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The code is wrong, or not from where you are: `getSetup` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already set up, the backup can't be used, or another restore is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong codes. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/v1/setup/restore/cancel": {
+      "post": {
+        "summary": "Cancel the prepared restore, so that the server can be set up again. Needs the setup code.",
+        "operationId": "cancelSetupRestore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Cancelled: nothing has changed"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The code is wrong, or not from where you are: `getSetup` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already set up, or no restore waits for an answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong codes. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/v1/setup/restore/start": {
+      "post": {
+        "summary": "Restore the prepared backup, which also ends setup. Needs the setup code.",
+        "description": "The server stops within seconds, puts the backup in place and is back by itself. Then people sign in\nwith their accounts from the backup.",
+        "operationId": "startSetupRestore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRestoreStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It starts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The code is wrong, or not from where you are: `getSetup` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already set up, or the restore was cancelled, waited too long, or is running already",
             "content": {
               "application/json": {
                 "schema": {
@@ -5591,6 +6878,77 @@
           {}
         ]
       }
+    },
+    "/v1/warnings": {
+      "get": {
+        "summary": "What is wrong with the server right now. Empty: nothing it knows of. For admins.",
+        "operationId": "listWarnings",
+        "responses": {
+          "200": {
+            "description": "The warnings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Warning"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5603,7 +6961,8 @@
           "libraries",
           "off",
           "has_password",
-          "has_pin"
+          "has_pin",
+          "needs_new_pin"
         ],
         "properties": {
           "has_password": {
@@ -5633,6 +6992,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "needs_new_pin": {
+            "type": "boolean",
+            "description": "A restore took this person's PIN away, because it had changed since the backup. Their profile\nasks for the password until they set a new PIN, or an admin removes the old one: ask them for a\nnew one."
           },
           "off": {
             "type": "array",
@@ -5821,6 +7184,11 @@
           "reset_link_used",
           "pin_set",
           "pin_removed",
+          "backup_made",
+          "backup_removed",
+          "backup_restored",
+          "restored_account_allowed",
+          "restored_accounts_allowed",
           "playback_started",
           "playback_stopped"
         ]
@@ -5936,6 +7304,46 @@
           "password",
           "pin_or_password"
         ]
+      },
+      "Backup": {
+        "type": "object",
+        "description": "A backup, or the data that the last restore replaced. Times are milliseconds since 1970.",
+        "required": [
+          "name",
+          "size",
+          "is_of_this_server"
+        ],
+        "properties": {
+          "is_of_this_server": {
+            "type": "boolean",
+            "description": "Another server's backup can be restored here too. This server then takes its place."
+          },
+          "made_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For `replaced`: when it was replaced. None: the file can't be read as a backup."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of its file in the backups folder. `replaced` is the data that the last restore\nreplaced: restoring it undoes that. It is kept until the next restore."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In bytes.",
+            "minimum": 0
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version of Rustfin that made it. None: the file can't be read as a backup."
+          }
+        }
       },
       "CheckedLink": {
         "type": "object",
@@ -7027,6 +8435,16 @@
           "restore_review"
         ]
       },
+      "RecordFrom": {
+        "type": "string",
+        "description": "Whose access record a restore goes by.",
+        "enum": [
+          "this_machine",
+          "copy",
+          "backup",
+          "nowhere"
+        ]
+      },
       "Refused": {
         "type": "string",
         "description": "Why someone can't set the server up from where they are.",
@@ -7035,6 +8453,139 @@
           "not_sure",
           "address"
         ]
+      },
+      "RestoreAnswer": {
+        "type": "object",
+        "description": "Which prepared restore to start.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The `id` of the plan.",
+            "maxLength": 64
+          },
+          "nothing_revoked": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "When the plan `asks`: whether nobody was removed and nothing was taken away since its `record_at`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RestoreChoice": {
+        "type": "object",
+        "required": [
+          "backup"
+        ],
+        "properties": {
+          "backup": {
+            "type": "string",
+            "description": "The `name` of a backup in the list.",
+            "maxLength": 255
+          }
+        },
+        "additionalProperties": false
+      },
+      "RestorePlan": {
+        "type": "object",
+        "description": "What a restore would do. Show it, and let an admin decide. Times are milliseconds since 1970.",
+        "required": [
+          "id",
+          "answer_by",
+          "backup_made_at",
+          "record_from",
+          "asks",
+          "gone",
+          "gone_names"
+        ],
+        "properties": {
+          "answer_by": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The prepared restore is thrown away then."
+          },
+          "asks": {
+            "type": "boolean",
+            "description": "Ask whether nobody was removed and nothing was taken away since `record_at`, and send the answer\nas `nothing_revoked`. Without a yes every account is off after the restore. Either way every API\nkey is revoked."
+          },
+          "backup_made_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gone": {
+            "type": "integer",
+            "description": "How many accounts are not in the backup, so they will be gone.",
+            "minimum": 0
+          },
+          "gone_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of those that this machine knows by name."
+          },
+          "id": {
+            "type": "string",
+            "description": "For starting it."
+          },
+          "record_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last change of access that record knows of. None: there is no record for this server."
+          },
+          "record_from": {
+            "$ref": "#/components/schemas/RecordFrom",
+            "description": "Whose access record decides what is still allowed."
+          },
+          "recovery_command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Run this on the server's machine afterwards, because no admin will be able to sign in. None: one\nwill. When `asks` is true this is about a yes, and after a no it is always needed."
+          }
+        }
+      },
+      "RestoreStarted": {
+        "type": "object",
+        "description": "What the last page says.",
+        "properties": {
+          "recovery_command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Run this on the server's machine once it is back, because no admin can sign in. None: one can."
+          }
+        }
+      },
+      "RestoredAccount": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Account",
+            "description": "Its `off` says what it waits for: `restore_review` is for `allowRestoredAccount`, and\n`needs_password` for a link from `addResetLink`."
+          },
+          {
+            "type": "object",
+            "required": [
+              "removed_after_backup"
+            ],
+            "properties": {
+              "removed_after_backup": {
+                "type": "boolean",
+                "description": "The access record says that it was removed after this backup was made. `allowRestoredAccounts`\nskips it."
+              }
+            }
+          }
+        ],
+        "description": "An account that isn't back to normal."
       },
       "Role": {
         "type": "string",
@@ -7122,12 +8673,74 @@
           "variable"
         ]
       },
+      "SetupCode": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The setup code from the server's console.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetupRestore": {
+        "type": "object",
+        "required": [
+          "code",
+          "backup"
+        ],
+        "properties": {
+          "backup": {
+            "type": "string",
+            "description": "The `name` of a backup in the list.",
+            "maxLength": 255
+          },
+          "code": {
+            "type": "string",
+            "description": "The setup code from the server's console.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetupRestoreStart": {
+        "type": "object",
+        "required": [
+          "code",
+          "id"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The setup code from the server's console.",
+            "maxLength": 64
+          },
+          "id": {
+            "type": "string",
+            "description": "The `id` of the plan.",
+            "maxLength": 64
+          },
+          "nothing_revoked": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "When the plan `asks`: whether nobody was removed and nothing was taken away since its `record_at`."
+          }
+        },
+        "additionalProperties": false
+      },
       "SetupStatus": {
         "type": "object",
         "description": "Whether the server waits for its first admin. When it doesn't, the rest is empty.",
         "required": [
           "open",
-          "data_will_be_lost"
+          "data_will_be_lost",
+          "restoring"
         ],
         "properties": {
           "data_will_be_lost": {
@@ -7155,6 +8768,10 @@
                 "type": "null"
               }
             ]
+          },
+          "restoring": {
+            "type": "boolean",
+            "description": "Someone is restoring a backup, so nobody can set up until that is done or cancelled."
           }
         }
       },
@@ -7245,6 +8862,74 @@
           }
         },
         "additionalProperties": false
+      },
+      "Warning": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The copy of the access record beside the backups misses changes. A restore on another machine\nwould not know about them. The server tries again every minute.",
+            "required": [
+              "since",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "copy_is_behind"
+                ]
+              },
+              "since": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The first change it misses."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "This server's data is older than the copy of the access record beside the backups, as when a\nmachine that was replaced is switched on again. The copy stays as it is. Restoring the newest\nbackup fixes it.",
+            "required": [
+              "copy_at",
+              "server_at",
+              "kind"
+            ],
+            "properties": {
+              "copy_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The last change in the copy."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "copy_is_newer"
+                ]
+              },
+              "server_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The last change on this server."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The backups are on the same disk as the data, so both are lost when it breaks.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "backups_on_same_disk"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Something an admin should know about. Times are milliseconds since 1970."
       }
     },
     "securitySchemes": {

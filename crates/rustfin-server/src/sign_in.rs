@@ -21,6 +21,7 @@ use crate::{
     db,
     logging::Secret,
     passwords::{NewPassword, Right},
+    restore,
     sessions::{self, Anyone, Session, SignedIn},
     tries::{self, Whose},
     visitor::Visitor,
@@ -465,7 +466,7 @@ struct PasswordChange {
     request_body = PasswordChange,
     responses(
         (status = 204, description = "Changed"),
-        (status = 409, description = "The account became an admin at the same moment, and needs a stronger password", body = ApiError),
+        (status = 409, description = "The account became an admin at the same moment, and needs a stronger password. Or a restore is about to happen", body = ApiError),
         (status = 429, description = "Too many wrong passwords. Retry-After says how many seconds to wait", body = ApiError),
         GuardErrors,
         InputErrors,
@@ -482,6 +483,7 @@ async fn change_password(
     let rule = by.account.password_rule();
     let new = app.passwords.make(&sent.new, name, rule).await?;
     let mut change = Change::start(&app, &by).await?;
+    restore::refuse_if_decided(&app.restores.settings.folders.config)?;
     confirm(&mut change, &by, &login, app.clock.now()).await?;
     accounts::set_password(&mut change, id, &new, Some(&by.session.id)).await?;
     change.save(What::PasswordChanged, (id, name)).await?;

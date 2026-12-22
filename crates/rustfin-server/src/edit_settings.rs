@@ -7,6 +7,7 @@ use std::{
     path::Path,
 };
 
+use anyhow::{Context, ensure};
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,8 +19,9 @@ use crate::{
     accounts::Change,
     activity::What,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
+    backup::{MovingSettings, refused},
     sessions::{Admin, ConfirmedAdmin},
-    settings::{KEYS, Origin, Settings, Source},
+    settings::{KEYS, MOVING, Origin, Settings, Source},
 };
 
 pub fn routes() -> OpenApiRouter<App> {
@@ -75,22 +77,18 @@ impl Running {
         };
         let (now, defaults, origins) = read().map_err(mistake)?;
         let setting = |(name, takes): (&'static str, Option<&str>)| {
-            let get = |values: &Value| {
-                let value = values.pointer(&format!("/{}", name.replace('.', "/")));
-                value.cloned().unwrap_or_default()
-            };
             let from = origins.get(name).copied().unwrap_or(Origin::Default);
             Setting {
                 name,
-                value: get(&now),
-                default: get(&defaults),
+                value: get(&now, name),
+                default: get(&defaults, name),
                 from,
                 locked: match (takes, from) {
                     (None, _) => Some(Locked::OnlyOnMachine),
                     (_, Origin::Variable) => Some(Locked::Variable),
                     _ => None,
                 },
-                after_restart: get(&now) != get(&self.at_start),
+                after_restart: get(&now, name) != get(&self.at_start, name),
             }
         };
         Ok(KEYS.into_iter().map(setting).collect())
@@ -144,16 +142,51 @@ impl Running {
     }
 }
 
+/// The settings that go in a backup, as they are now. `null`: not set.
+pub fn moving(source: &Source) -> anyhow::Result<MovingSettings> {
+    let (now, origins) = source.read(None).map_err(|_| refused(MISTAKE))?;
+    let now = values(&now);
+    let value = |name: &str| match origins.get(name) {
+        None | Some(Origin::Default) => Value::Null,
+        _ => get(&now, name),
+    };
+    let named = MOVING.map(|name| (name.to_owned(), value(name)));
+    Ok(named.into_iter().collect())
+}
+
+/// The text of the settings file with those from a backup in it, if a start would take it.
+pub fn with_taken(source: &Source, taken: &MovingSettings) -> anyhow::Result<String> {
+    let mut text = match fs::read_to_string(&source.file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    source.read(Some(&text)).map_err(|_| refused(MISTAKE))?;
+    for (name, value) in taken {
+        // The names are ours, or anyone could change the port or run a program this way.
+        let is_ours = MOVING.contains(&&**name);
+        let edited = edit(&text, name, value).filter(|_| is_ours);
+        text = edited.context("a setting in the backup can't be used")?;
+    }
+    let is_usable = source.read(Some(&text)).is_ok();
+    ensure!(is_usable, "a setting in the backup can't be used");
+    Ok(text)
+}
+
+fn get(values: &Value, name: &str) -> Value {
+    let value = values.pointer(&format!("/{}", name.replace('.', "/")));
+    value.cloned().unwrap_or_default()
+}
+
 fn values(settings: &Settings) -> Value {
     serde_json::to_value(settings).expect("settings can be written as JSON")
 }
 
+const MISTAKE: &str = "The settings file can't be read, or has a mistake in it. Run `rustfin health` on the server's machine to see what is wrong.";
+
 /// The settings file can't be used as it is. What is wrong is not in the answer and not in the log:
 /// it repeats what is in the file, and that can be a secret in the wrong place.
 fn mistake(_: anyhow::Error) -> Failure {
-    Failure::from(ErrorCode::Conflict).message(
-        "The settings file can't be read, or has a mistake in it. Run `rustfin health` on the server's machine to see what is wrong.",
-    )
+    Failure::from(ErrorCode::Conflict).message(MISTAKE)
 }
 
 /// The file's text with one setting changed, and all else as it was. `null` takes it out, with the
@@ -194,7 +227,7 @@ fn edit(text: &str, name: &str, value: &Value) -> Option<String> {
 }
 
 /// Puts `text` in the place of `file`, so that a crash leaves either the old or the new one.
-fn replace(file: &Path, text: &str) -> io::Result<()> {
+pub fn replace(file: &Path, text: &str) -> io::Result<()> {
     let is_missing = |error: &io::Error| error.kind() == ErrorKind::NotFound;
     let file = match file.canonicalize() {
         Err(error) if is_missing(&error) => file.to_owned(),
@@ -207,7 +240,8 @@ fn replace(file: &Path, text: &str) -> io::Result<()> {
         old => old?.metadata()?.permissions(),
     };
     let folder = file.parent().unwrap_or(Path::new("/"));
-    let new = folder.join(".rustfin.toml.new");
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let new = folder.join(format!(".{name}.new"));
     let write = || {
         let mut to = File::create(&new)?;
         to.set_permissions(rights)?;

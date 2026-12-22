@@ -55,6 +55,12 @@ pub enum What {
     ResetLinkUsed,
     PinSet,
     PinRemoved,
+    BackupMade,
+    BackupRemoved,
+    /// This server's data came from a backup.
+    BackupRestored,
+    RestoredAccountAllowed,
+    RestoredAccountsAllowed,
     /// About the title.
     PlaybackStarted,
     /// By an admin. About the person who was watching.

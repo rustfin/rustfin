@@ -103,6 +103,8 @@ struct Profile {
     password_stamp: Option<String>,
     pin_stamp: Option<String>,
     pin_wrong: u32,
+    /// A restore took it away.
+    pin_lost: bool,
     /// Someone in the household has a rating cap.
     has_kids: bool,
 }
@@ -113,7 +115,7 @@ impl Profile {
     }
 
     fn asks(&self) -> Asks {
-        let guarded = self.is_admin || self.pin_stamp.is_some();
+        let guarded = self.is_admin || self.pin_stamp.is_some() || self.pin_lost;
         if !guarded && !(self.is_grown_up() && self.has_kids) {
             Asks::Nothing
         } else if self.pin_stamp.is_some() && self.pin_wrong < MOST_WRONG_PINS {
@@ -131,7 +133,7 @@ async fn find(
     id: Option<&str>,
 ) -> sqlx::Result<Vec<Profile>> {
     sqlx::query_as(
-        "SELECT id, name, role = 'admin' AS is_admin, rating_cap, password_stamp, pin_stamp, pin_wrong,
+        "SELECT id, name, role = 'admin' AS is_admin, rating_cap, password_stamp, pin_stamp, pin_wrong, pin_lost,
              EXISTS (SELECT 1 FROM accounts WHERE household_id = ?1 AND rating_cap IS NOT NULL) AS has_kids
          FROM accounts
          WHERE household_id = ?1 AND (?2 IS NULL OR id = ?2)
@@ -532,7 +534,7 @@ async fn set_pin(
 /// Looks at the role again: it can have changed since the PIN was judged.
 async fn save_pin(db: &mut SqliteConnection, id: &str, pin: &NewPin) -> Result<(), Failure> {
     let saved = sqlx::query(
-        "UPDATE accounts SET pin_hash = ?1, pin_stamp = ?2, pin_digits = ?3, pin_wrong = 0
+        "UPDATE accounts SET pin_hash = ?1, pin_stamp = ?2, pin_digits = ?3, pin_wrong = 0, pin_lost = 0
          WHERE id = ?4 AND (role <> 'admin' OR ?3 >= ?5)",
     )
     .bind(&pin.hash)
@@ -1670,7 +1672,9 @@ mod tests {
         let password = ADMIN_PASSWORD.into();
         let made = server.app.passwords.make(&password, "x", Role::Admin);
         let password = made.await.unwrap();
-        let refused = accounts::recover_admin(&server.app.db, "Our Home", &password, 0).await;
+        let refused =
+            accounts::recover_admin(&server.app.db, server.config(), "Our Home", &password, 0)
+                .await;
         assert_eq!(refused.err().unwrap().names, ["alex"]);
         let tv = server.tv("our home").await;
         assert_eq!(list(server, &tv).await.as_array().unwrap().len(), 4);

@@ -22,6 +22,12 @@ export interface Account {
   /** The IDs of the libraries this account reaches. For an admin that is every library. */
   libraries: string[];
   name: string;
+  /**
+     * A restore took this person's PIN away, because it had changed since the backup. Their profile
+     * asks for the password until they set a new PIN, or an admin removes the old one: ask them for a
+     * new one.
+     */
+  needs_new_pin: boolean;
   /** Why it is off. Empty when it is on. */
   off: Reason[];
   /**

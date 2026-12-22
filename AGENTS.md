@@ -62,7 +62,7 @@ docker build -t rustfin docker
   |---|---|
   | `src/main.rs` | Commands, and the order of start and stop |
   | `src/settings.rs` | Settings file, `RUSTFIN_` variables, folders |
-  | `src/edit_settings.rs` | Settings through `/v1`: showing them, changing the file, restarting |
+  | `src/edit_settings.rs` | Settings through `/v1`: showing them, changing the file, restarting. Also the ones that go in a backup |
   | `src/db.rs` | Opens the database, runs migrations, daily upkeep |
   | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
@@ -80,6 +80,10 @@ docker build -t rustfin docker
   | `src/activity.rs` | Who did what, when and from where, and its route |
   | `src/setup.rs` | Claiming a new server: the setup code, who may use it, the first admin, `rustfin setup-code` |
   | `src/recover.rs` | `rustfin recover-admin` |
+  | `src/record.rs` | The access record's file and its copy beside the backups, and the warnings for admins |
+  | `src/backup.rs` | What goes in a backup, making, listing and removing one, and checking one that anyone may have made |
+  | `src/restore.rs` | Preparing a restore, the question before it, applying the access record, and the swap at the next start |
+  | `src/review.rs` | The accounts an admin has to look at after a restore |
   | `src/clock.rs` | The time, which tests can move |
   | `src/testing.rs` | For tests of routes: a server with a real database, a first admin (or none yet) and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
@@ -161,8 +165,8 @@ Two people are behind a request: the account that signed the device in, and the 
 
 Access is a role, a rating cap, libraries, a password, a PIN, a household, a reason an account is off, or an API key.
 
-- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup`, `/v1/join` and `/v1/reset-password` don't, because nobody is signed in there: each does the same in one write of its own. `start` looks again at who is asking, and `save` writes the activity line. It refuses to lose the last working admin, and to leave someone without a password and a rating cap in a household with a kids' profile.
-- Never write the `access_record` table: triggers in the migration keep it equal to the tables, in the same write. A new kind of access needs a column in the view `access_now` and in the table, triggers on the table it lives in, and a line in the test `the_access_record_follows_every_change`.
+- A route changes it through `accounts::Change`: `start`, the queries, `save`. That is one write. Only `POST /v1/setup`, `/v1/join` and `/v1/reset-password` don't, because nobody is signed in there: each does the same in one write of its own, and then calls `app.record.saved`. `save` does that by itself: nobody hears "done" before the access record is on disk. `start` looks again at who is asking, and `save` writes the activity line. It refuses to lose the last working admin, and to leave someone without a password and a rating cap in a household with a kids' profile.
+- Never write the `access_record` table (only a restore does): triggers in the migration keep it equal to the tables, in the same write. A new kind of access needs a column in the view `access_now` and in the table, triggers on the table it lives in, and a line in the test `the_access_record_follows_every_change`. When it names something that can be removed, as a library, that also has to go from the lines of people who aren't in the database: see `library_forgotten` in migration 0008. A restore has to apply it too: see "Backup and restore".
 - A new password goes through `accounts::set_password` only. It signs out the other devices, closes that person's profile on households' other devices, and changes the stamp, which also ends the wait after wrong passwords.
 - A PIN only opens a profile on a household's device. It never signs anyone in, and never counts for `Confirmed`. The count of wrong ones is in the database, because a restart must not clear it. `sign_in::check` clears it after a right password.
 - An account is off while it has a row in `account_off`. Add or clear only your own reason. Adding one signs the account out. For a household that is every device it signed in. A person's profile only closes, and the household's device stays signed in.
@@ -184,9 +188,23 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
 - `titles` has only what this needs, and no route fills it yet. Tests use `TestServer::add_title`.
 
+## Backup and restore
+
+What it does for people is in [docs/backup.md](docs/backup.md).
+
+- **A new table** goes in `TABLES` in `backup.rs`, with whether a backup holds it. Sign-ins, passes, links and keys never do: `false` also empties the table at a restore. A test fails until it is there, and a table that isn't listed stays out.
+- **New files** go in `FILES` in `backup.rs`. A restore takes these names only, in this order.
+- **A new column of the access record** goes in `Line` in `record.rs`, and `narrow` in `restore.rs` applies it: a person gets only what both sides allow. The test `every_column_of_the_record_counts` fails until both are done.
+- **A new key or certificate** never goes in a backup. The first one also adds to the plan of a restore what to type in again on a new machine.
+- There is one way to restore: `prepare`, `decide` (writes `ready.json`), and `finish` at the next start. The command, the setup page and `/v1` all take it. The table at the top of `restore.rs` says what each start does with what it finds. Put `step("...")` after anything new that writes to disk: a test kills the program at every step.
+- A command opens the database with `db::open_existing`, and as long as it has it open no restore swaps the data. So close it before you ask a question, and open it again after. Only `rustfin restore` keeps it: nobody else can restore then anyway.
+- Others may write in the backups folder. Make files there with `backup::new_file`, which follows no link, and read them with `backup::open_plain`, which waits for no pipe.
+- Applying the record writes the `access_record` table itself. That is the only place that may.
+- Everything in a backup file can be made up. Check the structure of its database before you read from it.
+
 ## Adding a setting, a kind of activity or a job
 
-- **A setting:** a field in `settings.rs`, a line in `KEYS` there, and a row in the table in `README.md`. In `KEYS`, `None` keeps it off `/v1`: for a path, a program, and whatever can cut an admin off. Otherwise say what it takes. It counts from the next start, and `/v1` says so.
+- **A setting:** a field in `settings.rs`, a line in `KEYS` there, and a row in the table in `README.md`. In `KEYS`, `None` keeps it off `/v1`: for a path, a program, and whatever can cut an admin off. Otherwise say what it takes. It counts from the next start, and `/v1` says so. It stays with the machine at a restore unless it is in `MOVING` there.
 - **A kind of activity:** a name in `What` in `activity.rs`, given to `Change::save`. Never rename one: old lines have it.
 - **A job:** `jobs.start` in `main.rs`. Admins then see it and can start it. Never rename one either, or it forgets when it last ran.
 
