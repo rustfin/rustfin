@@ -59,7 +59,15 @@ It first checks the backup and says what it would do: the date, who will be gone
 
 After your yes, a running server stops answering, starts again with the restored data and is back within seconds. If another `rustfin` command is using the data, such as a backup, it waits for that first. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
 
-Admins can also restore through `/v1/restore`, and a new server can through `/v1/setup/restore`, with the setup code. The page for that comes later.
+Admins can also restore through `/v1/restore`.
+
+### On a new server
+
+Put the backup and the `access-record-<server ID>.json` from beside it in the new server's backups folder. Open the server's address, and instead of setting it up, choose "Restore a backup instead". The page asks for the setup code, shows the backups, and says the same as the command before you decide.
+
+Until you answer, nobody can set the server up. Cancelling, leaving the page or 15 minutes without an answer end that. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
+
+The page waits while the server starts again. Then sign in with an account from the backup.
 
 ### What everyone may do afterwards
 
@@ -83,7 +91,7 @@ Which list counts depends on what the server finds:
 
 ### When no admin can sign in
 
-The command says so before and after the restore. Once the server is back, run the command below. If you are too early, it refuses or waits, and changes nothing that is about to be replaced.
+The command and the page say so before and after the restore. Once the server is back, run the command below. If you are too early, it refuses or waits, and changes nothing that is about to be replaced.
 
 ```bash
 rustfin recover-admin <name>
