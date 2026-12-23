@@ -267,7 +267,8 @@ Servers read the releases on GitHub to know about updates:
 
 - The tag is `v` and the version in `Cargo.toml`, such as `v1.2.3`. Any other tag is skipped.
 - **A release that fixes a security problem has the line `Security: yes` in its notes**, with nothing else on that line. Every older server then warns its admins, also when later releases don't have the line. Leave the line out of all others, or people learn to ignore it.
-- A beta has a version such as `1.2.0-beta.1`, or GitHub's mark "pre-release". Only servers that run a beta hear of it.
+- A beta has a version such as `1.2.0-beta.1`, or GitHub's mark "pre-release". Only servers that run a beta hear of it. Its line `Security: yes` counts for all others too, as soon as a release after it is out that isn't a beta.
+- Servers read the newest 100 releases, betas included. One that is further back is forgotten, with its line. So never publish nightly builds as releases.
 - Taking a release back, or the line out of its notes, ends the warning after the next look, within a day.
 
 ### Rollback

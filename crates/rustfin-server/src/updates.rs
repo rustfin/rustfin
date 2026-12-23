@@ -1,12 +1,16 @@
 //! Looking for updates: once a day it reads this project's releases on GitHub. It never downloads one.
 
-use std::{cmp::Ordering, time::Duration};
+use std::{fmt, time::Duration};
 
 use anyhow::{Result, anyhow, ensure};
 use axum::{Json, extract::State};
 use reqwest::{Client, StatusCode, header::ACCEPT, redirect::Policy};
 use semver::Version;
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{SeqAccess, Visitor},
+};
+use serde_json::value::RawValue;
 use sqlx::{FromRow, SqlitePool};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use utoipa::ToSchema;
@@ -21,12 +25,17 @@ use crate::{
 
 /// Fixed, and not a setting: whoever can change settings could make the server call any address.
 const RELEASES: &str = "https://api.github.com/repos/rustfin/rustfin/releases?per_page=100";
+/// As many as the address asks for, and the most that are saved.
+const MOST_RELEASES: usize = 100;
 const WHOLE_ANSWER: Duration = Duration::from_secs(30);
 /// Room for 100 releases with 160 KB each.
 const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
 const MOST_REDIRECTS: usize = 3;
 const LONGEST_TAG: usize = 64;
 const FAILING_COUNTS_AFTER: i64 = 7 * DAY;
+/// While it fails, the job tries at least once a day. A longer silence means that the server was off or its
+/// clock was wrong, and then a failure starts counting again.
+const LONGEST_BETWEEN_TRIES: i64 = DAY + HOUR;
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new().routes(routes!(show))
@@ -51,11 +60,26 @@ struct Described {
     body: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Item {
-    Release(Described),
-    Other(IgnoredAny),
+/// Takes the first items of a list, whatever they are, and skips the rest. As pieces of the answer's own
+/// text, because reading them into values can take 40 times the room.
+struct FirstItems;
+
+impl<'de> Visitor<'de> for FirstItems {
+    type Value = Vec<&'de RawValue>;
+
+    fn expecting(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str("a list")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Self::Value, A::Error> {
+        let mut first = Vec::new();
+        while let Some(item) = list.next_element()? {
+            if first.len() < MOST_RELEASES {
+                first.push(item);
+            }
+        }
+        Ok(first)
+    }
 }
 
 impl Described {
@@ -112,17 +136,15 @@ async fn ask(address: &str) -> Result<Vec<Release>> {
         text.extend_from_slice(&piece);
     }
     let wrong = || anyhow!("GitHub's answer is not a list of releases");
-    let list: Vec<Item> = serde_json::from_slice(&text).map_err(|_| wrong())?;
-    let is_empty = list.is_empty();
-    let releases: Vec<_> = list
-        .into_iter()
-        .filter_map(|item| match item {
-            Item::Release(release) => Some(release),
-            Item::Other(_) => None,
-        })
+    let mut json = serde_json::Deserializer::from_slice(&text);
+    let list = json.deserialize_seq(FirstItems).map_err(|_| wrong())?;
+    json.end().map_err(|_| wrong())?;
+    let releases: Vec<Described> = list
+        .iter()
+        .filter_map(|item| serde_json::from_str(item.get()).ok())
         .collect();
     // Or a new form of the answer would look like "no updates" for ever.
-    ensure!(is_empty || !releases.is_empty(), wrong());
+    ensure!(list.is_empty() || !releases.is_empty(), wrong());
     Ok(releases.into_iter().filter_map(Described::read).collect())
 }
 
@@ -144,9 +166,11 @@ async fn look_at(app: &App, address: &str) -> Result<()> {
         .bind(serde_json::to_string(releases)?),
         Err(_) => sqlx::query(
             "INSERT INTO self_check (only_row, failing_since, failed_at) VALUES (1, ?1, ?1)
-             ON CONFLICT DO UPDATE SET failing_since = coalesce(failing_since, ?1), failed_at = ?1",
+             ON CONFLICT DO UPDATE SET failed_at = ?1, failing_since =
+                 CASE WHEN ?1 - failed_at BETWEEN 0 AND ?2 THEN failing_since ELSE ?1 END",
         )
-        .bind(now),
+        .bind(now)
+        .bind(LONGEST_BETWEEN_TRIES),
     };
     save.execute(&app.db).await?;
     found.map(drop)
@@ -172,28 +196,26 @@ impl Known {
 
     /// The newest release, if it isn't older than `ours`. A prerelease only counts for another one.
     fn newest(&self, ours: &Version) -> Option<&Release> {
-        self.from(ours, Ordering::is_ge)
+        self.releases
+            .iter()
+            .filter(|release| !release.is_prerelease || !ours.pre.is_empty())
+            .filter(|release| release.version.cmp_precedence(ours).is_ge())
             .max_by(|a, b| a.version.cmp_precedence(&b.version))
     }
 
-    /// When the first security release after `ours` came out.
+    /// When the first security release after `ours` came out, up to the newest. A prerelease counts here
+    /// also for a server that would never get one: the release that followed it has the same fix.
     fn security_since(&self, ours: &Version) -> Option<i64> {
-        let newer = self.from(ours, Ordering::is_gt);
-        newer
-            .filter(|release| release.is_security)
+        let newest = &self.newest(ours)?.version;
+        self.releases
+            .iter()
+            .filter(|release| {
+                release.is_security
+                    && release.version.cmp_precedence(ours).is_gt()
+                    && release.version.cmp_precedence(newest).is_le()
+            })
             .map(|release| release.released_at)
             .min()
-    }
-
-    fn from(
-        &self,
-        ours: &Version,
-        is_wanted: fn(Ordering) -> bool,
-    ) -> impl Iterator<Item = &Release> {
-        self.releases.iter().filter(move |release| {
-            (!release.is_prerelease || !ours.pre.is_empty())
-                && is_wanted(release.version.cmp_precedence(ours))
-        })
     }
 
     fn warnings(&self, ours: &Version, now: i64) -> Vec<Warning> {
@@ -204,10 +226,11 @@ impl Known {
                 released_at,
             });
         }
-        // While it fails, the job tries at least once a day. A longer silence means that the server was off,
-        // and then it has to try again first.
-        let is_trying = self.failed_at.is_some_and(|at| now - at < DAY + HOUR);
-        let since = self.failing_since.filter(|_| is_trying);
+        // After a longer silence it has to try again first.
+        let is_trying = |at| now - at <= LONGEST_BETWEEN_TRIES;
+        let since = self
+            .failing_since
+            .filter(|_| self.failed_at.is_some_and(is_trying));
         if let Some(since) = since.filter(|since| now - since >= FAILING_COUNTS_AFTER) {
             found.push(Warning::UpdateCheckFailing { since });
         }
@@ -240,7 +263,8 @@ struct Updates {
     newest: Option<NewestRelease>,
     /// When GitHub last gave an answer that could be used.
     checked_at: Option<i64>,
-    /// The first time it failed after that. None: it works, or it didn't look yet.
+    /// The first time it failed after that. It starts again after more than 25 hours without a look, as
+    /// when the server was off. None: it works, or it didn't look yet.
     failing_since: Option<i64>,
 }
 
@@ -408,6 +432,21 @@ mod tests {
         ]);
         let versions: Vec<_> = kept(list).await.into_iter().map(|(name, _)| name).collect();
         assert_eq!(versions, ["1.2.0", "1.0.0", "1.3.0-beta.1", "1.1.0+build"]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_full_of_items_takes_no_more_room_than_its_text() {
+        // The items after the first 100 aren't kept.
+        let many = json!(vec![release("v1.0.0", ""); 2 * MOST_RELEASES]);
+        assert_eq!(kept(many).await.len(), MOST_RELEASES);
+        let mut late = vec![json!(0); MOST_RELEASES];
+        late.push(release("v1.0.0", ""));
+        ask(&gives(&json!(late)).await).await.unwrap_err();
+        // And none is read into values: serde stops at 128 levels when it does that.
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        let body = format!("[{deep}, {}]", release("v1.0.0", ""));
+        let (address, _) = stand_in(with_status("200 OK", &body), no_more).await;
+        assert_eq!(ask(&address).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -585,6 +624,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fix_from_a_beta_counts_for_everyone_once_the_release_after_it_is_out() {
+        let known = async |list: Value| Known {
+            releases: ask(&gives(&list).await).await.unwrap(),
+            ..Known::default()
+        };
+        let mut marked = release("v1.2.0", "Security: yes");
+        marked["prerelease"] = json!(true);
+        for beta in [release("v1.1.0-beta.1", "Security: yes"), marked] {
+            let before = known(json!([beta, release("v1.0.0", "")])).await;
+            assert_eq!(before.security_since(&version("1.0.0")), None);
+            let list = json!([release("v1.3.0", ""), beta, release("v1.0.0", "")]);
+            let after = known(list).await;
+            assert_eq!(after.security_since(&version("1.0.0")), Some(RELEASED_AT));
+            assert_eq!(after.security_since(&version("1.2.0")), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_was_wrong_makes_no_warning_and_hides_none() {
+        let mut server = TestServer::new().await;
+        let admin = server.admin().await;
+        let (bad, _) = stand_in(with_status("403 Forbidden", ""), no_more).await;
+        let days = |days: u64| Duration::from_secs(days * 24 * 60 * 60);
+        // It ran behind until the network was there.
+        look_at(&server.app, &bad).await.unwrap_err();
+        server.app.clock.move_on(days(30));
+        look_at(&server.app, &bad).await.unwrap_err();
+        assert_eq!(server.other_warnings(&admin).await, [""; 0]);
+
+        // It ran ahead: a start gives the right time again.
+        look_at(&server.app, &gives(&json!([])).await)
+            .await
+            .unwrap();
+        look_at(&server.app, &bad).await.unwrap_err();
+        server.start_again().await;
+        for _ in 0..8 {
+            look_at(&server.app, &bad).await.unwrap_err();
+            server.app.clock.move_on(days(1));
+        }
+        let warnings = server.other_warnings(&admin).await;
+        assert_eq!(warnings[0]["kind"], "update_check_failing");
+        assert!(warnings[0]["since"].as_i64().unwrap() <= server.app.clock.now() - 7 * DAY);
+    }
+
+    #[tokio::test]
     async fn a_week_without_a_good_answer_is_a_warning_but_not_a_week_off() {
         let server = TestServer::new().await;
         let admin = server.admin().await;
@@ -614,12 +698,13 @@ mod tests {
             server.other_warnings(&admin).await,
             slice::from_ref(&expected)
         );
-        // Off for a month in the middle of it: nothing until it has tried again.
+        look_at(&server.app, &good).await.unwrap();
+        assert_eq!(server.other_warnings(&admin).await, [""; 0]);
+        // Off for a month in the middle of it: a week of tries has to fail again.
+        look_at(&server.app, &bad).await.unwrap_err();
         days(30);
         assert_eq!(server.other_warnings(&admin).await, [""; 0]);
         look_at(&server.app, &bad).await.unwrap_err();
-        assert_eq!(server.other_warnings(&admin).await, [expected]);
-        look_at(&server.app, &good).await.unwrap();
         assert_eq!(server.other_warnings(&admin).await, [""; 0]);
     }
 
