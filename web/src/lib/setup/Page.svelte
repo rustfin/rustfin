@@ -31,9 +31,17 @@
     if (stand === "done") return m.set_up_done_title();
     return stand === "held" ? m.held_title() : title;
   });
+
+  /** Not at once, or it would flash in every visit. */
+  let isSlow = $state(false);
+  $effect(() => {
+    if (stand) return;
+    const timer = setTimeout(() => (isSlow = true), 1_000);
+    return () => clearTimeout(timer);
+  });
 </script>
 
-{#if stand}
+{#if stand || isSlow}
   <Frame title={shownTitle} {isTop}>
     {#if stand === "done"}
       <p>{m.set_up_done_text()}</p>
@@ -42,8 +50,10 @@
       <TryAgain message={refusal!} again={() => setup.load()} />
     {:else if stand === "held"}
       <BeingRestored {setup} {code} />
-    {:else}
+    {:else if stand === "open"}
       {@render children()}
+    {:else}
+      <p role="status">{m.setup_waiting()}</p>
     {/if}
   </Frame>
 {/if}

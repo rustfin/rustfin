@@ -34,6 +34,7 @@
   "set_up_done_text": "This server already has an admin.",
   "set_up_restore": "Restore a backup instead",
   "setup_code_missing": "Type the setup code.",
+  "setup_waiting": "Waiting for the server...",
 
   "held_title": "A backup is being restored",
   "held_text": "Until that is done, nobody can set up this server. This page goes on by itself.",
