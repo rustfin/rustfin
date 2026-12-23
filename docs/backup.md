@@ -69,7 +69,7 @@ Put the backup and the `access-record-<server ID>.json` from beside it in the ne
 
 A large backup can take several minutes to check. Leave the page open: it goes on by itself, also when the connection is gone for a moment.
 
-From the moment you choose a backup, nobody can set the server up. Cancelling, leaving the page or 15 minutes without an answer to the question end that. If you leave while the connection is gone, the browser tells the server once it is back, for about a minute and only while Rustfin stays open in that tab.
+From the moment the server begins to check your backup, nobody can set the server up. That is right after you choose it, unless the server still has to finish a check that was cancelled: until then set-up stays open. Cancelling, leaving the page or 15 minutes without an answer to the question end that. If you leave while the connection is gone, the browser tells the server once it is back, for about a minute and only while Rustfin stays open in that tab.
 
 If two browsers chose the same backup, leaving in one of them doesn't end it for the other. "Cancel the restore" on the set-up page of any other browser ends it for everyone, and needs the setup code. It works during the check too: set-up is free right away. The server still finishes that check and throws away what it finds, and until then no other backup can be checked. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
 

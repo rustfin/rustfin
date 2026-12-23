@@ -1683,7 +1683,7 @@ const restart = ( options?: CallOptions) =>
  * on this server changed since. Another attempt for the same backup joins too. Then call `startRestore` or
  * `cancelRestore` within 15 minutes. Cancelling also works during the check. A cancelled attempt is refused
  * from then on: the server remembers the last 100, until it stops. A new one waits until the cancelled
- * check has ended, and until then `plan` is `null` too.
+ * check has ended, and until then `plan` is `null` too. At most 100 can want one restore at a time.
  * @summary Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It
 changes nothing. For admins, after their own password.
  */
@@ -1821,10 +1821,10 @@ const listSetupBackups = (setupCode: SetupCode, options?: CallOptions) =>
  * hear it then. Once there is a plan, asking again gives the same one. Another attempt for the same backup
  * joins too. An attempt that `cancelSetupRestore` ended is refused from then on: the server remembers the
  * last 100, until it stops. A new one waits until the cancelled check has ended, and until then `plan` is
- * `null` too.
+ * `null` too. At most 100 can want one restore at a time.
  * @summary Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.
-Needs the setup code. Nobody can set the server up until it is started or cancelled, or the plan
-waited 15 minutes for an answer.
+Needs the setup code. Once the check begins, nobody can set the server up until the restore is started or
+cancelled, or the plan waited 15 minutes for an answer.
  */
 const prepareSetupRestore = (setupRestore: SetupRestore, options?: CallOptions) =>
   execute<prepareSetupRestoreResponse>({

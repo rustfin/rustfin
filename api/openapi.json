@@ -5186,7 +5186,7 @@
     "/v1/restore": {
       "post": {
         "summary": "Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It\nchanges nothing. For admins, after their own password.",
-        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nwith the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you\nhear it then. Once there is a plan, asking again gives the same one, or checks again if someone's access\non this server changed since. Another attempt for the same backup joins too. Then call `startRestore` or\n`cancelRestore` within 15 minutes. Cancelling also works during the check. A cancelled attempt is refused\nfrom then on: the server remembers the last 100, until it stops. A new one waits until the cancelled\ncheck has ended, and until then `plan` is `null` too.",
+        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nwith the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you\nhear it then. Once there is a plan, asking again gives the same one, or checks again if someone's access\non this server changed since. Another attempt for the same backup joins too. Then call `startRestore` or\n`cancelRestore` within 15 minutes. Cancelling also works during the check. A cancelled attempt is refused\nfrom then on: the server remembers the last 100, until it stops. A new one waits until the cancelled\ncheck has ended, and until then `plan` is `null` too. At most 100 can want one restore at a time.",
         "operationId": "prepareRestore",
         "requestBody": {
           "content": {
@@ -5250,7 +5250,7 @@
             }
           },
           "409": {
-            "description": "The backup can't be used, another restore is running, or this one was cancelled",
+            "description": "The backup can't be used, another restore is running, this one was cancelled, or too many attempts want it",
             "content": {
               "application/json": {
                 "schema": {
@@ -5362,7 +5362,7 @@
             }
           },
           "409": {
-            "description": "The restore has started already. Without an `attempt` also: no backup is being checked, and no restore waits for an answer",
+            "description": "The restore has started already. Without an `attempt` also: there is none to cancel here",
             "content": {
               "application/json": {
                 "schema": {
@@ -6243,8 +6243,8 @@
     },
     "/v1/setup/restore": {
       "post": {
-        "summary": "Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.\nNeeds the setup code. Nobody can set the server up until it is started or cancelled, or the plan\nwaited 15 minutes for an answer.",
-        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nwith the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you\nhear it then. Once there is a plan, asking again gives the same one. Another attempt for the same backup\njoins too. An attempt that `cancelSetupRestore` ended is refused from then on: the server remembers the\nlast 100, until it stops. A new one waits until the cancelled check has ended, and until then `plan` is\n`null` too.",
+        "summary": "Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.\nNeeds the setup code. Once the check begins, nobody can set the server up until the restore is started or\ncancelled, or the plan waited 15 minutes for an answer.",
+        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nwith the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you\nhear it then. Once there is a plan, asking again gives the same one. Another attempt for the same backup\njoins too. An attempt that `cancelSetupRestore` ended is refused from then on: the server remembers the\nlast 100, until it stops. A new one waits until the cancelled check has ended, and until then `plan` is\n`null` too. At most 100 can want one restore at a time.",
         "operationId": "prepareSetupRestore",
         "requestBody": {
           "content": {
@@ -6298,7 +6298,7 @@
             }
           },
           "409": {
-            "description": "Already set up, the backup can't be used, another restore is running, or this one was cancelled",
+            "description": "Already set up, the backup can't be used, another restore is running, this one was cancelled, or too many attempts want it",
             "content": {
               "application/json": {
                 "schema": {
@@ -6413,7 +6413,7 @@
             }
           },
           "409": {
-            "description": "Already set up, or the restore has started already. Without an `attempt` also: no backup is being checked, and no restore waits for an answer",
+            "description": "Already set up, or the restore has started already. Without an `attempt` also: there is none to cancel here",
             "content": {
               "application/json": {
                 "schema": {
