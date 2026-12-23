@@ -6,20 +6,22 @@
 
   type Props = {
     title: string;
+    /** What the page shows now, when the title alone doesn't tell. */
+    step?: string;
     isWide?: boolean;
     /** For a page that grows with what is chosen on it: in the middle, the choices would move away. */
     isTop?: boolean;
     children: Snippet;
   };
-  let { title, isWide = false, isTop = false, children }: Props = $props();
+  let { title, step = title, isWide = false, isTop = false, children }: Props = $props();
 
   let heading: HTMLElement;
-  let before = untrack(() => title);
+  let before = untrack(() => step);
 
   // The next step of a page: what had the focus is gone, and nobody who can't see it would know.
   $effect(() => {
-    if (title !== before) heading.focus();
-    before = title;
+    if (step !== before) heading.focus();
+    before = step;
   });
 </script>
 

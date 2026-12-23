@@ -32,7 +32,7 @@
   let plan = $state.raw<RestorePlan>();
   let answer = $state("");
   /** How the restore went. None: it isn't started. */
-  let outcome = $state<"restoring" | "restored" | "failed">();
+  let outcome = $state<"restoring" | "restored" | "unsure" | "failed">();
   let needsRecovery = $state(false);
   let isLong = $state(false);
   /** Why there is a list again. */
@@ -49,6 +49,7 @@
     confirm: m.restore_confirm_title,
     restoring: m.restore_running_title,
     restored: m.restore_done_title,
+    unsure: m.set_up_done_title,
     failed: m.restore_failed_title,
   };
   let step = $derived.by((): keyof typeof TITLES => {
@@ -130,7 +131,7 @@
 
   /** Back to the list. */
   function giveUp(why: string) {
-    plan = undefined;
+    plan = outcome = undefined;
     ended = why;
   }
 
@@ -161,6 +162,7 @@
     try {
       const started = await setup.use(() => ask((client) => client.startSetupRestore(sent)));
       needsRecovery = !!started.recovery_command;
+      mayHaveStarted = false;
       outcome = "restoring";
     } catch (problem) {
       const code = problem instanceof Problem && problem.code;
@@ -179,7 +181,9 @@
   /** The server says `restoring` until it stops. So when it is back and doesn't, the restore is over. */
   function follow({ open, restoring }: SetupStatus) {
     if (open && restoring) return;
-    if (outcome || mayHaveStarted) outcome = open ? "failed" : "restored";
+    // Someone else can have set it up while this page had no connection.
+    if (mayHaveStarted && !open) outcome = "unsure";
+    else if (outcome && !mayHaveStarted) outcome = open ? "failed" : "restored";
     else giveUp(m.restore_ended());
   }
 
@@ -246,11 +250,17 @@
       <Words text={needsRecovery ? m.restore_done_no_admin() : m.restore_done_sign_in()} />
     </p>
     <a class="button" href="/sign-in">{m.restore_go_sign_in()}</a>
+  {:else if step === "unsure"}
+    <p>{m.restore_unsure()}</p>
+    <p class="more">
+      <Words text={needsRecovery ? m.restore_unsure_no_admin() : m.restore_unsure_sign_in()} />
+    </p>
+    <a class="button" href="/sign-in">{m.restore_go_sign_in()}</a>
   {:else}
     <p>{m.restore_failed()}</p>
     <button type="button" onclick={() => (plan = outcome = undefined)}>{m.restore_back()}</button>
   {/if}
-  {#if step !== "restoring" && step !== "restored"}
+  {#if !["restoring", "restored", "unsure"].includes(step)}
     <a class="quiet" href="/set-up">{m.restore_set_up_instead()}</a>
   {/if}
 </Page>

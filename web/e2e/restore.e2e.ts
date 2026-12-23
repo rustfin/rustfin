@@ -51,7 +51,9 @@ const RECOVER = [
   "docker exec -it <container> rustfin recover-admin <name>",
 ];
 const NO_ADMIN = "No admin will be able to sign in.";
-const ENDED = "Nothing was restored. The restore was cancelled, or waited too long for an answer.";
+const ENDED =
+  "Nothing was restored. The restore was cancelled, waited too long for an answer, or the server started again.";
+const UNSURE = "it doesn't know if the backup was restored";
 
 async function add(server: Server, name: string) {
   const app = await server.app();
@@ -774,8 +776,58 @@ test("a start whose answer gets lost is followed all the same", async ({ page, o
     await route.abort();
   });
   await button(page, "Restore").click();
-  await expect(title(page)).toHaveText("Restored", SOON);
+  await expect(title(page)).toHaveText("Already set up", SOON);
+  await expect(page.getByText(UNSURE)).toBeVisible();
   await expect(page.locator("code")).toHaveText(RECOVER);
+});
+
+for (const isSetUp of [true, false])
+  test(`a start that never arrived is no restore, ${isSetUp ? "also once someone set the server up" : "so the list comes back"}`, async ({
+    page,
+    own,
+    old,
+  }) => {
+    await move(old, own);
+    await openPlan(page, own);
+    await answer(page, "No").check();
+    // Without a network.
+    await page.route("**/v1/**", (route) => route.abort());
+    await button(page, "Restore").click();
+    await expect(problem(page)).toContainText("The server doesn't answer.");
+    await createClient({ baseUrl: own.url }).cancelSetupRestore({ code: own.code });
+    if (isSetUp) await own.claim();
+    await page.unroute("**/v1/**");
+    if (isSetUp) {
+      await expect(title(page)).toHaveText("Already set up", SOON);
+      await expect(page.getByText(UNSURE)).toBeVisible();
+      await expect(page.getByText("If it was restored, sign in with")).toBeVisible();
+    } else {
+      await expect(title(page)).toHaveText("Choose a backup", SOON);
+      await expect(problem(page)).toHaveText(ENDED);
+    }
+  });
+
+test("a start that is sent again and answered is known to be this page's", async ({ page, own, old }) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await answer(page, "No").check();
+  await page.route("**/v1/setup/restore/start", (route) => route.abort(), { times: 1 });
+  await button(page, "Restore").click();
+  await expect(problem(page)).toContainText("The server doesn't answer.");
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+});
+
+test("a server that starts again at the question restores nothing, and the page says why", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await own.startAgain();
+  await expect(title(page)).toHaveText("Choose a backup", SOON);
+  await expect(problem(page)).toHaveText(ENDED);
 });
 
 for (const press of ["Cancel", "Restore"])
@@ -807,7 +859,8 @@ for (const press of ["Cancel", "Restore"])
     isDown = false;
     await expect.poll(() => isOpen(own), SOON).toBe(false);
     await button(page, press).click();
-    await expect(title(page)).toHaveText("Restored", SOON);
+    await expect(title(page)).toHaveText("Already set up", SOON);
+    await expect(page.getByText(UNSURE)).toBeVisible();
     await expect(page.locator("code")).toHaveText(RECOVER);
   });
 
@@ -900,6 +953,8 @@ for (const address of ["/set-up", "/set-up/restore"])
     arrive();
     await expect(field(page, "Setup code")).toBeVisible();
     await expect(waiting).toHaveCount(0);
+    // Or nobody who can't see the page would know that there is a form now.
+    await expect(title(page)).toBeFocused();
   });
 
 /** Every state of the screen, one after the other. */

@@ -42,7 +42,7 @@
 </script>
 
 {#if stand || isSlow}
-  <Frame title={shownTitle} {isTop}>
+  <Frame title={shownTitle} step={stand ? shownTitle : ""} {isTop}>
     {#if stand === "done"}
       <p>{m.set_up_done_text()}</p>
       <a class="button" href="/sign-in">{m.sign_in_button()}</a>
