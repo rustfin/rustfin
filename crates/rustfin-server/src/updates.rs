@@ -1,15 +1,12 @@
 //! Looking for updates: once a day it reads this project's releases on GitHub. It never downloads one.
 
-use std::{fmt, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
 use axum::{Json, extract::State};
 use reqwest::{Client, StatusCode, header::ACCEPT, redirect::Policy};
 use semver::Version;
-use serde::{
-    Deserialize, Deserializer, Serialize,
-    de::{SeqAccess, Visitor},
-};
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sqlx::{FromRow, SqlitePool};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -58,28 +55,6 @@ struct Described {
     prerelease: bool,
     published_at: String,
     body: Option<String>,
-}
-
-/// Takes the first items of a list, whatever they are, and skips the rest. As pieces of the answer's own
-/// text, because reading them into values can take 40 times the room.
-struct FirstItems;
-
-impl<'de> Visitor<'de> for FirstItems {
-    type Value = Vec<&'de RawValue>;
-
-    fn expecting(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
-        to.write_str("a list")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Self::Value, A::Error> {
-        let mut first = Vec::new();
-        while let Some(item) = list.next_element()? {
-            if first.len() < MOST_RELEASES {
-                first.push(item);
-            }
-        }
-        Ok(first)
-    }
 }
 
 impl Described {
@@ -136,11 +111,11 @@ async fn ask(address: &str) -> Result<Vec<Release>> {
         text.extend_from_slice(&piece);
     }
     let wrong = || anyhow!("GitHub's answer is not a list of releases");
-    let mut json = serde_json::Deserializer::from_slice(&text);
-    let list = json.deserialize_seq(FirstItems).map_err(|_| wrong())?;
-    json.end().map_err(|_| wrong())?;
+    // As pieces of the answer's own text, because reading them into values can take 40 times the room.
+    let list: Vec<&RawValue> = serde_json::from_slice(&text).map_err(|_| wrong())?;
     let releases: Vec<Described> = list
         .iter()
+        .take(MOST_RELEASES)
         .filter_map(|item| serde_json::from_str(item.get()).ok())
         .collect();
     // Or a new form of the answer would look like "no updates" for ever.
@@ -435,8 +410,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_full_of_items_takes_no_more_room_than_its_text() {
-        // The items after the first 100 aren't kept.
+    async fn only_the_first_100_items_count_and_what_is_not_needed_is_not_read() {
         let many = json!(vec![release("v1.0.0", ""); 2 * MOST_RELEASES]);
         assert_eq!(kept(many).await.len(), MOST_RELEASES);
         let mut late = vec![json!(0); MOST_RELEASES];

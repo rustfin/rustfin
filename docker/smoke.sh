@@ -81,8 +81,11 @@ for _ in $(seq 60); do
   sleep 1
 done
 echo "$said"
-# GitHub can refuse a machine that many people share, so any other failure is fine.
-if [ -z "$said" ] || grep -qi certificate <<<"$said"; then echo "the certificates don't work" >&2; exit 1; fi
+# The only real request to GitHub in all tests. It can refuse a machine that many people share, or be down.
+if ! grep -qE '^it worked$|^GitHub answered (403|429|5[0-9][0-9])( |$)' <<<"$said"; then
+  echo "looking for updates doesn't work" >&2
+  exit 1
+fi
 docker rm -f smoke >/dev/null
 
 echo "== setup: the code, and whether Docker $(docker version -f '{{.Server.Version}}') shows who is asking"

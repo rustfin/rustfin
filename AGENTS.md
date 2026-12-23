@@ -214,7 +214,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 
 ## Requests to the internet
 
-The server makes one by itself: the look for updates. Its address is fixed in `updates.rs` and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
+The server makes one by itself: the look for updates. Its address is fixed in `updates.rs` and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
 
 ## Adding a screen
 

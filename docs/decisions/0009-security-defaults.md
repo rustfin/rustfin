@@ -36,7 +36,7 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Update check | Once a day | Often enough to hear of a security release | judgement |
 | Longest wait for GitHub | 30 seconds for the whole answer | An answer that trickles in must not hold the job for ever | judgement |
 | Largest answer from GitHub | 16 MiB, counted while reading | 160 KB for each of 100 releases. 100 releases of one project with many files each were 5 MB (2026-12-22) | judgement |
-| Releases read | The newest 100, betas included | One page of GitHub's list, so one request a day | judgement |
+| Releases read | The newest 100, betas included | One page of GitHub's list, so one request a day, and more only after a failure | judgement |
 | Redirects from GitHub | 3, to `https://` only | GitHub sends one when a project gets another name | judgement |
 | Longest version number | 64 characters | It is shown to admins and goes in the log | judgement |
 | "The update check fails" | After 7 days without a usable answer. They start again after more than 25 hours without a try, as when the server was off | Shorter would warn about an outage that goes away by itself | judgement |

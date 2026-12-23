@@ -86,6 +86,16 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `updates.check` | `true` | `false`: never look for updates, see "Updates" |
 | `ffmpeg_path` | none | FFmpeg program (also `FFMPEG_PATH`). Not used yet |
 
+For a TV, open the web app once with `?layout=tv` at the end of the address. That browser remembers it, and `?layout=normal` turns it off again.
+
+Admins can see all settings through `/v1`, and change those that are safe to change from a distance: not the address, the port, the folders and `ffmpeg_path`. That edits the settings file and keeps its comments, except the one right above a setting that is taken out. Every change counts after a restart, which an admin can also ask for through `/v1`.
+
+The log goes to the console and to `logs` in the config folder: one file a day in UTC, as JSON, with the newest seven kept. Admins can read it through `/v1`.
+
+Folders are full paths. The defaults follow `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
+
+The app connection is described in [api/openapi.json](api/openapi.json). A running server has the same file at `/v1/openapi.json`, and `rustfin openapi` prints it. To use it from TypeScript, there is a [toolkit](toolkit/README.md).
+
 ### Warnings
 
 The server looks for weak spots in how it is set up. Admins see them through `GET /v1/warnings`. The log has the same sentences: all of them at every start, and a new one within the hour. Each goes away by itself once it is fixed, and those marked with * at the next start.
@@ -104,21 +114,11 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 
 ### Updates
 
-Once a day the server asks GitHub for the list of Rustfin's releases, and warns admins when a newer one fixes a security problem. `GET /v1/updates` shows the version you have and the newest one, and the job `look for updates` looks now. The server never downloads or installs anything.
+Once a day, and sooner again after a failure, the server asks GitHub for the list of Rustfin's releases, and warns admins when a newer one fixes a security problem. `GET /v1/updates` shows the version you have and the newest one, and the job `look for updates` looks now. The server never downloads or installs anything.
 
 GitHub sees your internet address, the time, and that a Rustfin server asks. The request has no version, no ID and nothing about you or your people. It goes to `https://api.github.com/repos/rustfin/rustfin/releases`, through a proxy if `HTTPS_PROXY` is set. Of the answer the server keeps only version numbers, dates, and which releases are for security or for testing.
 
 To switch it off, set `updates.check` to `false` and restart. Then no request is made, and nothing warns you about a security update.
-
-For a TV, open the web app once with `?layout=tv` at the end of the address. That browser remembers it, and `?layout=normal` turns it off again.
-
-Admins can see all settings through `/v1`, and change those that are safe to change from a distance: not the address, the port, the folders and `ffmpeg_path`. That edits the settings file and keeps its comments, except the one right above a setting that is taken out. Every change counts after a restart, which an admin can also ask for through `/v1`.
-
-The log goes to the console and to `logs` in the config folder: one file a day in UTC, as JSON, with the newest seven kept. Admins can read it through `/v1`.
-
-Folders are full paths. The defaults follow `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
-
-The app connection is described in [api/openapi.json](api/openapi.json). A running server has the same file at `/v1/openapi.json`, and `rustfin openapi` prints it. To use it from TypeScript, there is a [toolkit](toolkit/README.md).
 
 ## License
 
