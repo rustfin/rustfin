@@ -584,6 +584,35 @@ test("after a minute without an answer the page says so, but a phone may sleep",
   await expect.poll(() => isRestoring(own)).toBe(false);
 });
 
+test("a page that gave up and is tried again only takes back its first try", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await page.clock.install();
+  await openList(page, own);
+  let isBack = false;
+  await page.route("**/v1/setup/restore", async (route) => {
+    if (isBack) return route.continue();
+    await page.clock.fastForward(40_000);
+    await route.abort();
+  });
+  let isHeard = false;
+  await page.route("**/v1/setup/restore/cancel", (route) =>
+    isHeard ? route.continue() : route.abort(),
+  );
+  await choose(page).click();
+  await expect(problem(page.getByRole("listitem"))).toContainText("doesn't answer", SOON);
+  isBack = true;
+  await choose(page).click();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  const late = cancelled(page);
+  isHeard = true;
+  expect((await late).status()).toBe(204);
+  expect(await isRestoring(own)).toBe(true);
+});
+
 test("a second browser can cancel a check, and the first doesn't start it again", async ({
   page,
   own,
