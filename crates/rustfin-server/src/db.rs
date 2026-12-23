@@ -182,16 +182,21 @@ pub fn is_damaged(error: &anyhow::Error) -> bool {
     has_code(error, &[SQLITE_CORRUPT, SQLITE_NOTADB])
 }
 
-/// The same for the more exact forms of a code, which have it in their last byte.
+/// Whether others kept the database for longer than we wait. On a slow disk that is no fault.
+pub fn is_busy(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::PoolTimedOut) || is_code(error, &[SQLITE_BUSY])
+}
+
 fn has_code(error: &anyhow::Error, wanted: &[u32]) -> bool {
-    let errors = error
-        .chain()
-        .filter_map(|error| error.downcast_ref::<sqlx::Error>());
-    let mut codes = errors.filter_map(|error| error.as_database_error()?.code());
-    codes.any(|code| {
-        code.parse()
-            .is_ok_and(|code: u32| wanted.contains(&(code & 0xff)))
-    })
+    let mut errors = error.chain().filter_map(|error| error.downcast_ref());
+    errors.any(|error| is_code(error, wanted))
+}
+
+/// Whether SQLite gave one of these codes. The more exact forms have it in their last byte.
+fn is_code(error: &sqlx::Error, wanted: &[u32]) -> bool {
+    let code = error.as_database_error().and_then(|error| error.code());
+    code.and_then(|code| code.parse().ok())
+        .is_some_and(|code: u32| wanted.contains(&(code & 0xff)))
 }
 
 fn cant_open(path: &Path) -> String {

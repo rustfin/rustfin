@@ -33,6 +33,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     abilities, account_settings, accounts, activity, api_keys, backup,
     clock::Clock,
+    db,
     edit_settings::{self, Running},
     households,
     jobs::{self, JobList},
@@ -308,6 +309,11 @@ impl From<ErrorCode> for Failure {
 
 impl From<sqlx::Error> for Failure {
     fn from(error: sqlx::Error) -> Self {
+        if db::is_busy(&error) {
+            tracing::warn!(%error, "the database is too busy");
+            return Self::from(ErrorCode::ServiceUnavailable)
+                .message("The server is busy right now. Try again in a moment.");
+        }
         tracing::error!(%error, "the database refused");
         ErrorCode::InternalServerError.into()
     }
@@ -384,7 +390,10 @@ impl IntoResponses for CommonErrors {
         errors([
             (StatusCode::PAYLOAD_TOO_LARGE, "The request is too large"),
             (StatusCode::INTERNAL_SERVER_ERROR, "A fault in the server"),
-            (StatusCode::SERVICE_UNAVAILABLE, "No answer in time"),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Too busy, or no answer in time",
+            ),
         ])
     }
 }
@@ -524,6 +533,29 @@ mod tests {
     #[utoipa::path(post, path = "/try", request_body = SignIn,
         responses((status = 200), InputErrors, CommonErrors))]
     async fn try_input(Input(_): Input<SignIn>) {}
+
+    #[tokio::test]
+    async fn a_busy_database_is_no_fault() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = db::open(folder.path()).await.unwrap();
+        let mut other = db.acquire().await.unwrap();
+        // Instead of waiting for 5 seconds.
+        let hurry = sqlx::query("PRAGMA busy_timeout = 0");
+        hurry.execute(&mut *other).await.unwrap();
+        let write = db::change(&db).await.unwrap();
+        let mut try_to_write = async || {
+            let query = sqlx::query("UPDATE server SET access_change = access_change");
+            query.execute(&mut *other).await
+        };
+        let refused = Failure::from(try_to_write().await.unwrap_err());
+        assert_eq!(refused.error.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(refused.message.is_some());
+        write.rollback().await.unwrap();
+        try_to_write().await.unwrap();
+        let other = sqlx::query("SELECT nothing").execute(&db).await;
+        let fault = Failure::from(other.unwrap_err());
+        assert_eq!(fault.error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     /// The answers of a route with input, against its description and against the one error form.
     #[tokio::test]

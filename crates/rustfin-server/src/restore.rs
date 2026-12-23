@@ -1383,6 +1383,8 @@ mod tests {
                 .accounts
                 .sort_by(|a, b| a.account_id.cmp(&b.account_id));
             assert_eq!(after.accounts, record.accounts, "{column}");
+            // Dropping it would undo it a little later, in the way of the next one.
+            change.rollback().await.unwrap();
         }
     }
 
