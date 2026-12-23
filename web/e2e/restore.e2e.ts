@@ -1,7 +1,7 @@
 // Restoring a backup from the set-up page: real backups, and a server that really stops and comes back.
 import { expect, type Page } from "@playwright/test";
 import { createClient } from "@rustfin/toolkit";
-import { readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ALEX,
@@ -44,6 +44,12 @@ const SOON = { timeout: 30_000 };
 const LIST = /^access-record-/;
 const QUESTION = /^Since .+, was anyone removed, or was anything taken away from anyone\?$/;
 const ALL_OFF = "Then every account is off until an admin allows it.";
+const AS_KNOWN = /^Then the server goes by what it knew on .+\. Anyone removed after that can sign in again/;
+/** With Docker the first one is no command that the machine knows. */
+const RECOVER = [
+  "rustfin recover-admin <name>",
+  "docker exec -it <container> rustfin recover-admin <name>",
+];
 const NO_ADMIN = "No admin will be able to sign in.";
 const ENDED = "Nothing was restored. The restore was cancelled, or waited too long for an answer.";
 
@@ -61,12 +67,21 @@ async function move(old: Server, own: Server, withList = true) {
       rmSync(join(own.backups, name));
 }
 
+const zipIn = (server: Server) =>
+  readdirSync(server.backups).find((name) => name.endsWith(".zip"))!;
 const choose = (page: Page) => page.getByRole("button", { name: /^Choose: / });
 const answer = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
 const isRestoring = async (server: Server) => {
   const reply = await createClient({ baseUrl: server.url }).getSetup();
   return reply.status === 200 && reply.data.restoring;
 };
+/** None while the server is away. */
+async function isOpen(server: Server) {
+  const reply = await createClient({ baseUrl: server.url })
+    .getSetup()
+    .catch(() => undefined);
+  return reply?.status === 200 ? reply.data.open : undefined;
+}
 
 async function openList(page: Page, own: Server) {
   await page.goto("/set-up/restore");
@@ -138,11 +153,17 @@ test("a new machine starts from a backup, once the question is answered", async 
   await button(page, "Restore").click();
   await expect(problem(page)).toHaveText("Answer this question first.");
   await expect(answer(page, "No")).toBeFocused();
-  // What the other answer means shows only while it is chosen.
+  // What an answer means shows only while it is chosen, and nothing moves away from the pointer.
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await expect(page.getByText(AS_KNOWN)).toHaveCount(0);
+  const before = await question.boundingBox();
   await answer(page, "Yes, or I'm not sure").check();
   await expect(page.getByText(ALL_OFF)).toBeVisible();
   await expect(page.getByText(NO_ADMIN)).toBeVisible();
+  await expect(page.getByText(AS_KNOWN)).toHaveCount(0);
+  expect(await question.boundingBox()).toEqual(before);
   await answer(page, "No").check();
+  await expect(page.getByText(AS_KNOWN)).toBeVisible();
   await expect(page.getByText(ALL_OFF)).toHaveCount(0);
   await expect(page.getByText(NO_ADMIN)).toHaveCount(0);
 
@@ -172,7 +193,7 @@ test("not being sure switches everyone off, and the last page says what to run",
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
   await expect(page.getByText("No admin can sign in yet. First run")).toBeVisible();
-  await expect(page.locator("code")).toHaveText("rustfin recover-admin <name>");
+  await expect(page.locator("code")).toHaveText(RECOVER);
   await signInAs(page, ALEX);
   await expect(problem(page)).toBeVisible();
   await expect(page).toHaveURL("/sign-in");
@@ -191,7 +212,7 @@ test("without a list of who may do what there is no question, and everyone is of
   await expect(page.getByText("will be gone")).toHaveCount(0);
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
-  await expect(page.locator("code")).toHaveText("rustfin recover-admin <name>");
+  await expect(page.locator("code")).toHaveText(RECOVER);
 });
 
 test("a machine that kept its own list asks nothing, and keeps everyone on", async ({
@@ -304,6 +325,7 @@ test("leaving while the backup is still checked gives set-up free too", async ({
   old,
 }) => {
   await move(old, own);
+  cpSync(join(own.backups, zipIn(own)), join(own.backups, "another.zip"));
   await page.goto("/set-up");
   await page.getByRole("link", { name: "Restore a backup instead" }).click();
   await expect(title(page)).toHaveText("Restore a backup");
@@ -317,8 +339,22 @@ test("leaving while the backup is still checked gives set-up free too", async ({
     await isLate;
     await route.fulfill({ response });
   });
-  await choose(page).click();
-  await expect(button(page, "Checking it. This can take a while...")).toBeVisible();
+  await expect(choose(page)).toHaveCount(2);
+  const places = async () => {
+    await page.evaluate(() => document.fonts.ready);
+    const parts = await page.locator("h1, li, li button").all();
+    return Promise.all(parts.map((part) => part.boundingBox()));
+  };
+  const before = await places();
+  await choose(page).first().click();
+  const pressed = button(page, "Wait... This can take a while.");
+  await expect(pressed).toBeFocused();
+  await expect(pressed).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("listitem").filter({ has: pressed })).toContainText(
+    "This can take a while.",
+  );
+  await expect(choose(page)).toHaveCount(0);
+  expect(await places()).toEqual(before);
   await expect.poll(() => isRestoring(own)).toBe(true);
   await page.goBack();
   await expect(title(page)).toHaveText("A backup is being restored");
@@ -378,8 +414,7 @@ test("a command on the machine holds set-up too, and only it can cancel", async 
 }) => {
   await move(old, own);
   await openList(page, own);
-  const [name] = readdirSync(own.backups).filter((name) => name.endsWith(".zip"));
-  const command = own.ask("restore", name!);
+  const command = own.ask("restore", zipIn(own));
   await expect.poll(() => isRestoring(own)).toBe(true);
   await choose(page).click();
   await expect(title(page)).toHaveText("A backup is being restored");
@@ -434,7 +469,69 @@ test("a start whose answer gets lost is followed all the same", async ({ page, o
   });
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
-  await expect(page.locator("code")).toHaveText("rustfin recover-admin <name>");
+  await expect(page.locator("code")).toHaveText(RECOVER);
+});
+
+for (const press of ["Cancel", "Restore"])
+  test(`a start whose answer gets lost is followed to the end, also after ${press}`, async ({
+    page,
+    own,
+    old,
+  }) => {
+    await move(old, own);
+    await openPlan(page, own);
+    // The server restores by the first answer, whatever is sent after it.
+    await answer(page, "Yes, or I'm not sure").check();
+    // The first look at the server comes after the click, however slow this machine is.
+    let isDown = false;
+    await page.route("**/v1/setup**", (route) => (isDown ? route.abort() : route.continue()));
+    await page.route("**/v1/setup/restore/**", async (route) => {
+      if (!isDown && route.request().url().endsWith("/start")) await route.fetch();
+      isDown = true;
+      await route.abort();
+    });
+    await button(page, "Restore").click();
+    await expect(problem(page)).toContainText("The server doesn't answer.");
+    await answer(page, "No").check();
+    await button(page, press).click();
+    await expect(problem(page)).toContainText("The server doesn't answer.");
+    await expect(title(page)).toHaveText("Restore this backup?");
+    // Now it is reached again, and refuses, because it is at the restore or done with it.
+    await page.unroute("**/v1/setup/restore/**");
+    isDown = false;
+    await expect.poll(() => isOpen(own), SOON).toBe(false);
+    await button(page, press).click();
+    await expect(title(page)).toHaveText("Restored", SOON);
+    await expect(page.locator("code")).toHaveText(RECOVER);
+  });
+
+test("a cancel that doesn't arrive can be sent again", async ({ page, own, old }) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await page.route("**/v1/setup/restore/cancel", (route) => route.abort());
+  await button(page, "Cancel").click();
+  await expect(problem(page)).toContainText("The server doesn't answer.");
+  await expect(title(page)).toHaveText("Restore this backup?");
+  expect(await isRestoring(own)).toBe(true);
+  await page.unroute("**/v1/setup/restore/cancel");
+  await button(page, "Cancel").click();
+  await expect(problem(page)).toHaveText(ENDED);
+  expect(await isRestoring(own)).toBe(false);
+});
+
+test("a check that outlasts the server's limit can be cancelled", async ({ page, own, old }) => {
+  await move(old, own);
+  await openList(page, own);
+  // The server gives up on the answer, not on the check.
+  await page.route("**/v1/setup/restore", async (route) => {
+    await route.fetch();
+    await route.fulfill({ status: 503, json: { error: "service_unavailable" } });
+  });
+  await choose(page).click();
+  await expect(title(page)).toHaveText("A backup is being restored", SOON);
+  await button(page, "Cancel the restore").click();
+  await expect(title(page)).toHaveText("Choose a backup");
+  expect(await isRestoring(own)).toBe(false);
 });
 
 test("once it starts, neither Cancel nor leaving stops it", async ({ page, own, old }) => {

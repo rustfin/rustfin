@@ -2,7 +2,7 @@
 
 A backup is one file with your server's accounts, libraries, activity and other data, and the settings that aren't about the machine. This guide is about making one, keeping it safe, and putting it back.
 
-With Docker, put `docker exec <container>` in front of each command below, and `docker exec -i <container>` in front of `rustfin restore`. Without Docker, run them on the server's machine, as the server's user and with the same settings.
+With Docker, put `docker exec <container>` in front of each command below, `docker exec -i <container>` in front of `rustfin restore`, and `docker exec -it <container>` in front of `rustfin recover-admin`, which asks for a password. Without Docker, run them on the server's machine, as the server's user and with the same settings.
 
 ## Who can read the backups folder
 
