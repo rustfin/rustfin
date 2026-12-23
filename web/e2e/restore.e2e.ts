@@ -388,16 +388,119 @@ test("a check that the server only hears of after the page was left is cancelled
     await isLate;
     await route.continue();
   });
-  const cancelled = () => page.waitForResponse("**/v1/setup/restore/cancel");
   await choose(page).click();
   const [early] = await Promise.all([
-    cancelled(),
+    cancelled(page),
     page.getByRole("link", { name: "Set up a new server instead" }).click(),
   ]);
   expect(early.status()).toBe(409);
-  const [late] = await Promise.all([cancelled(), arrive()]);
+  const [late] = await Promise.all([cancelled(page), arrive()]);
   expect(late.status()).toBe(204);
   expect(await isRestoring(own)).toBe(false);
+});
+
+/** The list, by the links, so that it stays the same page to the browser. */
+async function openListByLink(page: Page, own: Server) {
+  await page.getByRole("link", { name: "Restore a backup instead" }).click();
+  await expect(title(page)).toHaveText("Restore a backup");
+  await field(page, "Setup code").fill(own.code);
+  await button(page, "Show backups").click();
+  await expect(title(page)).toHaveText("Choose a backup");
+}
+
+const setUpInstead = (page: Page) =>
+  page.getByRole("link", { name: "Set up a new server instead" }).click();
+const cancelled = (page: Page) => page.waitForResponse("**/v1/setup/restore/cancel");
+
+test("leaving works again and again during one long check, and takes nothing from the page after it", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  const goOn = holdChecks(own);
+  await page.goto("/set-up");
+  // The first one starts the check. The others wait until that one has ended, for one of their own.
+  for (const time of [1, 2, 3]) {
+    await openListByLink(page, own);
+    await Promise.all([page.waitForRequest("**/v1/setup/restore"), choose(page).click()]);
+    if (time === 1) await expect.poll(() => isRestoring(own)).toBe(true);
+    if (time === 3) break;
+    const [, heard, reply] = await Promise.all([
+      setUpInstead(page),
+      page.waitForResponse("**/v1/setup/restore"),
+      cancelled(page),
+    ]);
+    expect([heard.status(), reply.status()]).toEqual([409, 204]);
+    await expect(title(page)).toHaveText("Set up Rustfin");
+  }
+  let isTaken = false;
+  page.on("request", (request) => (isTaken ||= request.url().endsWith("/restore/cancel")));
+  goOn();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  expect(isTaken).toBe(false);
+  expect(await isRestoring(own)).toBe(true);
+});
+
+test("leaving without a network is told once it is back, and doesn't make the link wait", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  holdChecks(own);
+  await page.goto("/set-up");
+  await openListByLink(page, own);
+  await choose(page).click();
+  await expect.poll(() => isRestoring(own)).toBe(true);
+  // The first one hangs, and the browser gives up on it after 5 seconds. The next one is refused.
+  let asked = 0;
+  let gaveUp = 0;
+  page.on("requestfailed", (request) => (gaveUp += +request.url().endsWith("/restore/cancel")));
+  await page.route("**/v1/setup/restore/cancel", async (route) => {
+    asked += 1;
+    if (asked === 2) await route.abort();
+    if (asked === 3) await route.continue();
+  });
+  await setUpInstead(page);
+  await expect(title(page)).toHaveText("A backup is being restored");
+  expect(gaveUp).toBe(0);
+  await expect(title(page)).toHaveText("Set up Rustfin", SOON);
+  expect(asked).toBe(3);
+  expect(await isRestoring(own)).toBe(false);
+});
+
+test("a page whose leaving got no answer doesn't cancel what is chosen after it", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  const goOn = holdChecks(own);
+  await page.goto("/set-up");
+  await openListByLink(page, own);
+  await choose(page).click();
+  await expect.poll(() => isRestoring(own)).toBe(true);
+  let asked = 0;
+  let isBack = false;
+  await page.route("**/v1/setup/restore/cancel", async (route) => {
+    asked += 1;
+    if (isBack) return route.continue();
+    // The server hears the first one, and its answer gets lost.
+    if (asked === 1) await route.fetch();
+    await route.abort();
+  });
+  await setUpInstead(page);
+  await expect(title(page)).toHaveText("Set up Rustfin");
+  await openListByLink(page, own);
+  await choose(page).click();
+  isBack = true;
+  const before = asked;
+  // Longer than the pause between two tries.
+  await page.waitForTimeout(2_500);
+  expect(asked).toBe(before);
+  goOn();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
 });
 
 test("a page that was left between two questions doesn't ask again", async ({ page, own, old }) => {

@@ -1,4 +1,9 @@
 <!-- The screen that starts a new server from a backup: the code, the backups, the question, and waiting for the server. -->
+<script module lang="ts">
+  /** Counts the choices in this tab: a page that was left must not cancel a newer one. */
+  let choices = 0;
+</script>
+
 <script lang="ts">
   import type { Backup, RestorePlan, SetupStatus } from "@rustfin/toolkit";
   import { onNavigate } from "$app/navigation";
@@ -18,7 +23,7 @@
   /** Longer than the server takes to say that it is still checking. */
   const ANSWERS_WITHIN = 30_000;
   const PAUSE = 1_000;
-  /** How long a check goes on without an answer from the server. */
+  /** How long a check goes on without an answer from the server, and how long leaving is tried again. */
   const LOST_FOR = 60_000;
 
   const setup = new Setup();
@@ -61,6 +66,7 @@
 
   async function choose(backup: string) {
     if (choosing) return;
+    choices += 1;
     choosing = backup;
     ended = "";
     hasLeft = false;
@@ -94,15 +100,16 @@
         lostFor = 0;
         if (Date.now() - asked < PAUSE) await pause();
       } catch (problem) {
-        const isLost =
-          problem instanceof Problem && ["no_answer", "service_unavailable"].includes(problem.code);
         // A phone that sleeps stands still in the middle of a request. That is no hour without an answer.
         lostFor += Math.min(Date.now() - asked, ANSWERS_WITHIN) + PAUSE;
-        if (!isLost || hasLeft || lostFor > LOST_FOR) throw problem;
+        if (!isLost(problem) || hasLeft || lostFor > LOST_FOR) throw problem;
         await pause();
       }
     }
   }
+
+  const isLost = (problem: unknown) =>
+    problem instanceof Problem && ["no_answer", "service_unavailable"].includes(problem.code);
 
   const pause = () => new Promise((resolve) => setTimeout(resolve, PAUSE));
 
@@ -182,9 +189,20 @@
   /** Without this nobody could set the server up for 15 minutes. */
   async function leave() {
     hasLeft = true;
-    if ((choosing || plan) && !outcome && !isStarting) await letGo();
+    if ((choosing || plan) && !outcome && !isStarting) await Promise.race([letGoForSure(), pause()]);
   }
-  // The next page waits for it, or it would say that a backup is being restored.
+
+  /** The network can be gone for a moment, and nobody sees a problem of a page that was left. */
+  async function letGoForSure() {
+    const [left, mine] = [Date.now(), choices];
+    while (isLost(await letGo()) && Date.now() - left < LOST_FOR) {
+      await pause();
+      if (mine !== choices) return;
+    }
+  }
+
+  // The next page waits for it, or it would say that a backup is being restored. But not for long: without
+  // a network the link would seem dead.
   onNavigate(leave);
 </script>
 
