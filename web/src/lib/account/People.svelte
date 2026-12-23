@@ -1,29 +1,30 @@
 <!-- Everyone on this server. The server decides who may see and change them, not this page. -->
 <script lang="ts">
-  import type { Account, Reason } from "@rustfin/toolkit";
+  import type { Account } from "@rustfin/toolkit";
   import { m } from "#messages";
   import Dialog from "../Dialog.svelte";
   import { refusalOf } from "../problem.ts";
   import Reveal from "../Reveal.svelte";
   import Row, { once } from "../Row.svelte";
   import { ask, Loaded } from "../session.svelte.ts";
-  import { list } from "../words.ts";
+  import { reasons } from "../words.ts";
+  import NewPassword from "./NewPassword.svelte";
   import PersonForm from "./PersonForm.svelte";
 
-  let { me }: { me: Account } = $props();
+  type Props = {
+    me: Account;
+    /** Called with every change, because it can make or end links too. */
+    onchanged: () => void;
+  };
+  let { me, onchanged }: Props = $props();
 
   const people = new Loaded(() => ask((client) => client.listAccounts()));
   /** Who may not see the others still sees themselves. */
   let shown = $derived(people.data ?? (people.problem ? [me] : []));
   let refused = $state<{ id: string; message?: string | undefined }>();
   let leaving = $state.raw<Account>();
+  let renewing = $state.raw<Account>();
   let heading: HTMLElement;
-
-  const REASONS: Record<Reason, () => string> = {
-    switched_off: m.people_switched_off,
-    needs_password: m.people_needs_password,
-    restore_review: m.people_restore_review,
-  };
 
   const isSwitchedOff = (person: Account) => person.off.includes("switched_off");
 
@@ -33,7 +34,7 @@
     if (off.length > 0) {
       return m.people_off({
         role: roleName,
-        reasons: list(off.map((reason) => REASONS[reason]())),
+        reasons: reasons(off),
       });
     }
     return has_password
@@ -41,10 +42,15 @@
       : m.people_no_password({ role: roleName });
   }
 
+  function loadAgain() {
+    onchanged();
+    return people.load();
+  }
+
   async function change({ id }: Account, work: () => Promise<unknown>) {
     const problem = await refusalOf(work);
     refused = { id, message: problem?.message };
-    await people.load();
+    await loadAgain();
     return !problem;
   }
 
@@ -91,6 +97,14 @@
         <button
           class="quiet"
           type="button"
+          aria-label={m.renew_name({ name: person.name })}
+          onclick={() => (renewing = person)}
+        >
+          {m.password_new()}
+        </button>
+        <button
+          class="quiet"
+          type="button"
           aria-label={m.people_remove_name({ name: person.name })}
           onclick={() => (leaving = person)}
         >
@@ -108,12 +122,26 @@
 >
   <p>{m.people_remove_text()}</p>
   <div class="buttons">
-    <button type="button" onclick={() => remove(leaving!)}>{m.people_remove()}</button>
+    <!-- Not the loud button: this is the one that can't be undone. -->
+    <button class="second" type="button" onclick={once(() => remove(leaving!))}>{m.people_remove()}</button>
     <!-- svelte-ignore a11y_autofocus (the safe answer first: Enter opened this, and may still be held) -->
     <button class="quiet" type="button" autofocus onclick={() => (leaving = undefined)}>
       {m.cancel()}
     </button>
   </div>
+</Dialog>
+
+<Dialog
+  isOpen={!!renewing}
+  title={m.renew_name({ name: renewing?.name ?? "" })}
+  onclose={() => (renewing = undefined)}
+>
+  <NewPassword
+    person={renewing!}
+    isMe={renewing!.id === me.id}
+    onchanged={loadAgain}
+    close={() => (renewing = undefined)}
+  />
 </Dialog>
 
 <style>

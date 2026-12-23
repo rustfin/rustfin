@@ -1,38 +1,27 @@
 // The way in and the signed-in page, against a real server that each test has to itself.
-import { type Browser, expect, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   ALEX,
+  button,
   COMPUTER,
   expectAccessible,
+  field,
+  otherPage,
+  person,
   PHONE,
-  Server,
+  reachedByArrows,
+  ROBIN,
+  type Server,
   signIn,
-  test as base,
+  problem,
+  testAlone as test,
   title,
   TV,
 } from "./server.ts";
 
-const test = base.extend<{ own: Server }>({
-  /** Started, and not set up yet. */
-  own: async ({}, use) => {
-    const own = new Server();
-    try {
-      await own.start();
-      await use(own);
-    } finally {
-      await own.remove();
-    }
-  },
-  baseURL: ({ own }, use) => use(own.url),
-});
-
-const ROBIN = { name: "robin", password: "blue kettle sails" };
 /** Live updates wait longer after each failed try. */
 const RECOVERS = { timeout: 30_000 };
 
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const field = (page: Page, label: string) => page.getByLabel(label, { exact: true });
-const person = (page: Page, name: string) => page.getByRole("listitem").filter({ hasText: name });
 const signedInAs = (page: Page, name: string) => page.getByText(`You are signed in as ${name}`);
 
 async function typeSignIn(page: Page, { name, password } = ALEX) {
@@ -46,11 +35,6 @@ async function addRobin(own: Server) {
   const added = await app.addAccount({ ...ROBIN, role: "regular" });
   if (added.status !== 201) throw new Error(added.data.error);
   return { app, id: added.data.id };
-}
-
-/** Another person's browser. */
-async function otherPage(browser: Browser, own: Server) {
-  return (await browser.newContext({ baseURL: own.url })).newPage();
 }
 
 test("the whole way in: the code from the console, set up, sign out, sign in", async ({
@@ -74,7 +58,11 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await field(page, "Your name").fill(ALEX.name);
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
-  await expect(page.getByRole("alert")).toContainText("That is not the setup code.");
+  await expect(problem(page)).toContainText("That is not the setup code.");
+  // Under the field it is about, not at the end of the form.
+  await expect(field(page, "Setup code").locator("xpath=following-sibling::*[1]")).toContainText(
+    "That is not the setup code.",
+  );
   await expect(code).toBeFocused();
 
   // As someone types or pastes it who didn't look at the dashes.
@@ -82,7 +70,7 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await expect(code).toHaveValue(own.code);
   await field(page, "Password").fill("short");
   await button(page, "Set up").click();
-  await expect(page.getByRole("alert")).toContainText("too short");
+  await expect(problem(page)).toContainText("too short");
   await expect(field(page, "Password")).toBeFocused();
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
@@ -180,7 +168,7 @@ test("a person is added, switched off and removed, with the password typed again
   await button(page, "Add").click();
   await again.fill("not the password");
   await page.keyboard.press("Enter");
-  await expect(dialog.getByRole("alert")).toHaveText("That is not your password. Try again.");
+  await expect(problem(dialog)).toHaveText("That is not your password. Try again.");
   await expect(again).toBeFocused();
   await again.fill(ALEX.password);
   await page.keyboard.press("Enter");
@@ -202,7 +190,7 @@ test("a person is added, switched off and removed, with the password typed again
   await button(page, "Remove alex").click();
   await expect(dialog).toHaveAccessibleName("Remove alex?");
   await button(page, "Remove").click();
-  await expect(person(page, "alex").getByRole("alert")).toHaveText(
+  await expect(problem(person(page, "alex"))).toHaveText(
     "This is the last admin who can sign in. Make someone else an admin first.",
   );
 
@@ -231,7 +219,7 @@ test("a regular user has the same buttons, and reads the server's refusal", asyn
   await expect(said).toHaveCount(1);
   await expect(person(page, "alex")).toHaveCount(0);
   await button(page, "Switch off robin").click();
-  await expect(person(page, "robin").getByRole("alert")).toHaveText("Only an admin can do this.");
+  await expect(problem(person(page, "robin"))).toHaveText("Only an admin can do this.");
   await button(page, "Add a person").click();
   await field(page, "Name").fill("sam");
   await field(page, "Their password").fill(ROBIN.password);
@@ -296,7 +284,7 @@ test("someone switched off is out at once, reads why, and comes back to the same
   await expect(page.getByText("You were signed out.")).toBeVisible(RECOVERS);
   await expect(page).toHaveURL(/\/sign-in\?next=/);
   await typeSignIn(page, ROBIN);
-  await expect(page.getByRole("alert")).toHaveText(
+  await expect(problem(page)).toHaveText(
     "This account is switched off. Ask an admin to switch it on.",
   );
   expect((await app.switchAccountOn(id)).status).toBe(200);
@@ -436,7 +424,14 @@ test("a double click acts once, however slow it or the server is", async ({ page
   answer();
   await expect(signedOut).toHaveCount(2);
   const all = page.getByRole("listitem");
-  await expect(all.getByRole("alert")).toHaveCount(0);
+  await expect(problem(all)).toHaveCount(0);
+
+  // The dialog opens under the pointer, with its button right there.
+  await button(page, "Remove robin").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Remove" }).hover();
+  await secondHalf();
+  await expect(dialog).toBeVisible();
 
   expect(sent).toEqual(["/me/devices/", "/accounts//switch-off", "/me/devices/"]);
 });
@@ -452,7 +447,7 @@ test("signing out a device that is signed out already is no error", async ({ pag
   await devices.first().click();
   await devices.first().click();
   await expect(page.getByText("Signed out", { exact: true })).toHaveCount(2);
-  await expect(page.getByRole("listitem").getByRole("alert")).toHaveCount(0);
+  await expect(problem(page.getByRole("listitem"))).toHaveCount(0);
 });
 
 test("a new password names the API keys, and signs out the other devices", async ({
@@ -517,14 +512,14 @@ test("the wait after wrong tries counts down", async ({ page, own }) => {
   );
   await page.clock.pauseAt(Date.now() + 60_000);
   await typeSignIn(page);
-  const error = page.getByRole("alert");
+  const error = problem(page);
   await expect(error).toHaveText("Too many wrong tries.");
   await expect(page.getByText("You can try again in 1:15.")).toBeVisible();
   await page.clock.runFor(10_000);
   await expect(page.getByText("You can try again in 1:05.")).toBeVisible();
   await page.clock.runFor(66_000);
   await expect(page.getByText("You can try again")).toHaveCount(0);
-  await expect(error).toBeEmpty();
+  await expect(error).toHaveCount(0);
 });
 
 test("a refusal without words, a busy server and a proxy's own page never show a number", async ({
@@ -544,8 +539,8 @@ test("a refusal without words, a busy server and a proxy's own page never show a
   ] as const) {
     await page.route("**/v1/sign-in", (route) => route.fulfill(answer));
     await typeSignIn(page);
-    await expect(page.getByRole("alert")).toContainText(words);
-    await expect(page.getByRole("alert")).not.toContainText(/\d/);
+    await expect(problem(page)).toContainText(words);
+    await expect(problem(page)).not.toContainText(/\d/);
     await page.unroute("**/v1/sign-in");
   }
 });
@@ -638,7 +633,7 @@ for (const [size, layout] of [
     await page.setViewportSize(size);
     await page.goto(`/set-up?layout=${layout}`);
     await button(page, "Set up").click();
-    await expect(page.getByRole("alert")).toHaveText("Fill in the code, your name and a password.");
+    await expect(problem(page)).toHaveText("Fill in the code, your name and a password.");
     await expectAccessible(page);
     await page.setViewportSize({ width: 320, height: 568 });
     if (layout === "normal")
@@ -652,27 +647,7 @@ test("in the TV layout the arrow keys reach everything, dialogs included", async
 }) => {
   await page.setViewportSize(TV);
   const focused = page.locator(":focus");
-  /** Presses every arrow on everything found so far, until nothing new turns up. */
-  const reached = async () => {
-    const seen = new Set<string>();
-    const nameOf = () =>
-      focused.evaluate((node) => {
-        const all = [...document.querySelectorAll("a, button, input")];
-        return `${all.indexOf(node)} ${node.closest("dialog") ? "in front" : "page"}`;
-      });
-    const open = [await nameOf()];
-    while (open.length > 0) {
-      const at = open.pop()!;
-      if (seen.has(at)) continue;
-      seen.add(at);
-      for (const key of ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"]) {
-        await page.locator("a, button, input").nth(parseInt(at)).focus();
-        await page.keyboard.press(key);
-        open.push(await nameOf());
-      }
-    }
-    return seen;
-  };
+  const reached = () => reachedByArrows(page);
 
   await page.goto("/set-up?layout=tv");
   // Shown after a question to the server, and the focus still finds its place.

@@ -2,14 +2,18 @@
 import type { ApiError, ErrorCode } from "@rustfin/toolkit";
 import { m } from "#messages";
 
-/** The server's codes, and two of our own: no usable answer, and a question the person closed. */
-export type Code = ErrorCode | "no_answer" | "cancelled";
+/**
+ * The server's codes, and three of our own: no usable answer, a question the person closed, and a link
+ * that would lead everyone else to their own machine.
+ */
+export type Code = ErrorCode | "no_answer" | "cancelled" | "only_this_machine";
 
 /** Where the code alone says enough. For every other one the server's message knows more. */
 const WORDS: Partial<Record<Code, () => string>> = {
   cancelled: () => "",
   internal_server_error: m.problem_server_fault,
   no_answer: m.problem_no_answer,
+  only_this_machine: m.problem_only_this_machine,
   payload_too_large: m.problem_too_long,
   service_unavailable: m.problem_too_busy,
   too_many_requests: m.problem_too_many_tries,

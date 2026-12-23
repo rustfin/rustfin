@@ -10,7 +10,7 @@
 
 <svelte:head><title>{title} - {m.app_name()}</title></svelte:head>
 
-<div class="frame">
+<div class={{ frame: true, isLost: session.isLost }}>
   <header>{m.app_name()}</header>
   <p class="lost" role="status">{session.isLost ? m.server_lost() : ""}</p>
   <main class={{ isWide }}>
@@ -58,6 +58,11 @@
     background: var(--rf-raised);
     border: 1px solid var(--rf-field-edge);
     border-radius: var(--rf-radius);
+  }
+
+  /* So that the line covers nothing at the end of the page. */
+  .isLost {
+    padding-bottom: calc(var(--rf-edge-y) + 2 * var(--rf-target));
   }
 
   h1 {

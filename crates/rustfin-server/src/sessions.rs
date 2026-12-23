@@ -694,7 +694,7 @@ async fn devices(app: &App, by: &SignedIn, account: Option<&str>) -> Result<Vec<
 }
 
 /// `account`: only if it is that one's.
-pub async fn sign_out_device(
+async fn sign_out_device(
     app: &App,
     by: &SignedIn,
     id: &str,

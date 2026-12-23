@@ -9,13 +9,20 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  type Props = { name: string; about: string; problem?: string | undefined; children?: Snippet };
-  let { name, about, problem, children }: Props = $props();
+  type Props = {
+    name: string;
+    about: string;
+    problem?: string | undefined;
+    /** Only there to be looked up. */
+    isOver?: boolean;
+    children?: Snippet;
+  };
+  let { name, about, problem, isOver = false, children }: Props = $props();
 </script>
 
 <li>
   <div class="words">
-    <strong>{name}</strong>
+    <strong class={{ isOver }}>{name}</strong>
     <p class="hint">{about}</p>
   </div>
   {#if children}<div class="buttons">{@render children()}</div>{/if}
@@ -37,9 +44,14 @@
     min-width: 0;
   }
 
+  .isOver {
+    color: var(--rf-quiet);
+  }
+
   .buttons {
     display: flex;
-    gap: var(--rf-space-l);
+    flex-wrap: wrap;
+    gap: 0 var(--rf-space-m);
   }
 
   .problem {

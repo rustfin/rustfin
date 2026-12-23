@@ -712,7 +712,7 @@
     },
     "/v1/accounts/{id}/reset-link": {
       "post": {
-        "summary": "Make a link that lets someone set a new password, for themselves or for a household. It works for 24 hours, and ends any older one\nfor the same account. For admins, after their own password.",
+        "summary": "Make a link that lets someone set a new password, for themselves or for a household. It works for\n24 hours, and ends any older one for the same account. For admins, after their own password.",
         "description": "It changes nothing about the account until it is used.",
         "operationId": "addResetLink",
         "parameters": [
@@ -7362,6 +7362,17 @@
               "null"
             ],
             "description": "Whose password a reset link sets. None for an invite, and once the link has ended."
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role",
+                "description": "Whose rule the new password has to meet. For a household that is a regular user's. None where\n`name` is."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/LinkState"

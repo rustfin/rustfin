@@ -1,8 +1,9 @@
-<!-- The signed-in page: who you are, your password, your devices, and the people on this server. -->
+<!-- The signed-in page: who you are, your password, your devices, invites, and the people on this server. -->
 <script lang="ts">
   import { m } from "#messages";
   import Devices from "../account/Devices.svelte";
   import Password from "../account/Password.svelte";
+  import Invites from "../account/Invites.svelte";
   import People from "../account/People.svelte";
   import Frame from "../Frame.svelte";
   import { refusalOf } from "../problem.ts";
@@ -12,6 +13,7 @@
   /** Signed in with a household, and nobody is picked: the page for that comes later. */
   let household = $derived(me ? undefined : session.me?.household);
   let problem = $state("");
+  let invites = $state<Invites>();
 
   async function leave() {
     problem = "";
@@ -37,7 +39,8 @@
   {#if me}
     <Password {me} />
     <Devices />
-    <People {me} />
+    <Invites bind:this={invites} />
+    <People {me} onchanged={() => invites?.load()} />
   {/if}
 </Frame>
 

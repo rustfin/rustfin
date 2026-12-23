@@ -1,4 +1,4 @@
-<!-- A form that sends once at a time, and says under its fields what went wrong and how long to wait. -->
+<!-- A form that sends once at a time, and says what went wrong and how long to wait: under the field it is about, or else above the button. -->
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { m } from "#messages";
@@ -21,7 +21,6 @@
   };
   let { button, busy, missing, faults = {}, send, oncancel, children }: Props = $props();
 
-  const errorId = $props.id();
   let form: HTMLFormElement;
   let isBusy = $state(false);
   let error = $state("");
@@ -33,7 +32,9 @@
     get wrong() {
       return wrong;
     },
-    errorId,
+    get error() {
+      return error;
+    },
   });
 
   function refuse(message: string, field?: string) {
@@ -83,8 +84,8 @@
 <form bind:this={form} onsubmit={submit} novalidate>
   {@render children()}
   <div class="said">
-    <!-- Always there: a screen reader only reads what appears in a place it knows, and the button stays put. -->
-    <p id={errorId} role="alert"><Words text={error} /></p>
+    <!-- Always there: a screen reader only reads what appears in a place it knows. -->
+    <p class="error" role="alert"><Words text={wrong ? "" : error} /></p>
     <!-- Apart, or every second would be read out. -->
     {#if until}<p class="left">{m.form_wait({ time: minutes(left) })}</p>{/if}
   </div>
@@ -102,13 +103,13 @@
     gap: var(--rf-space-l);
   }
 
+  /* No room of its own while there is nothing to say. */
   .said {
-    min-height: 1lh;
-    margin-block: calc(-1 * var(--rf-space-m)) calc(-1 * var(--rf-space-s));
+    margin-top: calc(-1 * var(--rf-space-l));
   }
 
-  [role="alert"] {
-    color: var(--rf-error);
+  .error:not(:empty) {
+    margin-top: var(--rf-space-m);
   }
 
   .left {

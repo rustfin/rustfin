@@ -31,6 +31,8 @@ export const background = { headers: { "Rustfin-Background": "1" } };
  *
  * It remembers who is watching from the last answer that said so (`getMe`, `signIn`, `openProfile` and
  * the like), and every call after that only works for that person. So show the person in those answers.
+ * With a token of its own it is always the token's person: who signs in, sets up or joins through it
+ * changes nothing for it.
  */
 export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions) {
   const base = baseUrl.replace(/\/+$/, "");
@@ -68,13 +70,15 @@ export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions
 
   // The generated calls only ever pass a path.
   const calls = getOperations(send as typeof fetch);
+  // These sign a browser in, with a cookie. A client with a token stays whoever that token is for.
+  const signsIn: typeof follow = (call) => (token ? call : follow(call));
   return {
     ...calls,
     // Every call that answers who is there, except `createToken`: that token is for another client.
     getMe: follow(calls.getMe),
-    signIn: follow(calls.signIn),
-    setUp: follow(calls.setUp),
-    join: follow(calls.join),
+    signIn: signsIn(calls.signIn),
+    setUp: signsIn(calls.setUp),
+    join: signsIn(calls.join),
     openProfile: follow(calls.openProfile),
     leaveProfile: follow(calls.leaveProfile),
   };

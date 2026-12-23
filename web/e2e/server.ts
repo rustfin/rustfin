@@ -1,10 +1,12 @@
 // What the tests in this folder share: the real program on a folder of its own, and a page that may not complain.
 import { AxeBuilder } from "@axe-core/playwright";
-import { expect, type Page, test as base } from "@playwright/test";
+import { type Browser, expect, type Locator, type Page, test as base } from "@playwright/test";
 import { type Client, createClient } from "@rustfin/toolkit";
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer, request as send, type Server as Proxy } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +15,11 @@ const program = join(root, "target/debug/rustfin");
 
 /** The first admin. */
 export const ALEX = { name: "alex", password: "seven green lamps by the harbour" };
+/** A regular user. */
+export const ROBIN = { name: "robin", password: "blue kettle sails" };
+
+/** Where the server is for a browser that goes through `Server.proxy()`: on plain http://, and not this machine. */
+export const HOME = "http://192.168.1.2:8420";
 
 export class Server {
   /** From the console. */
@@ -21,6 +28,11 @@ export class Server {
   /** Any free one at first, and then the same again, so an open page finds the server back. */
   #port = "0";
   #process: ChildProcess | undefined;
+  #proxy: Proxy | undefined;
+  /** More `RUSTFIN_` variables, for the next start. */
+  settings: Record<string, string> = {};
+  /** Every address a browser asked for through the proxy. */
+  readonly asked: string[] = [];
 
   get url() {
     return `http://127.0.0.1:${this.#port}`;
@@ -34,6 +46,7 @@ export class Server {
       RUSTFIN_FOLDERS__CONFIG: join(this.#folder, "config"),
       RUSTFIN_FOLDERS__CACHE: join(this.#folder, "cache"),
       RUSTFIN_FOLDERS__TRANSCODE: join(this.#folder, "transcode"),
+      ...this.settings,
     };
   }
 
@@ -71,7 +84,36 @@ export class Server {
     await gone;
   }
 
+  /** Starts a proxy that leads to this server from any address, and returns where it listens. */
+  async proxy() {
+    this.#proxy = createServer((request, response) => {
+      const { pathname, search } = new URL(request.url!, HOME);
+      this.asked.push(request.url!);
+      const { method, headers } = request;
+      const passed = send(this.url + pathname + search, { method, headers }, (answer) => {
+        response.writeHead(answer.statusCode!, answer.headers);
+        answer.pipe(response);
+      });
+      passed.on("error", () => response.destroy());
+      response.on("close", () => passed.destroy());
+      request.pipe(passed);
+    });
+    // How Playwright's own requests go through a proxy.
+    this.#proxy.on("connect", (_request, socket) => {
+      const passed = connect(Number(this.#port), "127.0.0.1", () => {
+        socket.write("HTTP/1.1 200 OK\r\n\r\n");
+        passed.pipe(socket).pipe(passed);
+      });
+      passed.on("error", () => socket.destroy());
+      socket.on("error", () => passed.destroy());
+    });
+    await new Promise<void>((resolve) => this.#proxy!.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(this.#proxy.address() as { port: number }).port}`;
+  }
+
   async remove() {
+    this.#proxy?.closeAllConnections();
+    this.#proxy?.close();
     await this.stop();
     rmSync(this.#folder, { recursive: true });
   }
@@ -95,11 +137,20 @@ export class Server {
     return createClient({ baseUrl: this.url, token: reply.data.token });
   }
 
+  #change(query: string) {
+    const db = new Database(join(this.#folder, "config/rustfin.db"));
+    db.run(query);
+    db.close();
+  }
+
   /** As if everyone typed their password more than 15 minutes ago. */
   letTimePass() {
-    const db = new Database(join(this.#folder, "config/rustfin.db"));
-    db.run("UPDATE sessions SET confirmed_at = 0");
-    db.close();
+    this.#change("UPDATE sessions SET confirmed_at = 0");
+  }
+
+  /** As if every open link was made too long ago. */
+  expireLinks() {
+    this.#change(`UPDATE links SET ends_at = ${Date.now() - 1000} WHERE state = 'open'`);
   }
 }
 
@@ -140,11 +191,62 @@ export const test = base.extend<{ quiet: void }, { server: Server }>({
   ],
 });
 
+/** For tests that change something. */
+export const testAlone = test.extend<{ own: Server }>({
+  /** Started, and not set up yet. */
+  own: async ({}, use) => {
+    const own = new Server();
+    try {
+      await own.start();
+      await use(own);
+    } finally {
+      await own.remove();
+    }
+  },
+  baseURL: ({ own }, use) => use(own.url),
+});
+
 export const PHONE = { width: 390, height: 844 };
 export const COMPUTER = { width: 1280, height: 800 };
 export const TV = { width: 1920, height: 1080 };
 
 export const title = (page: Page) => page.getByRole("heading", { level: 1 });
+
+/** What a page, a dialog or a row says is wrong. Most fields have a place for it that is empty. */
+export const problem = (where: Page | Locator) => where.getByRole("alert").filter({ hasText: /\S/ });
+
+export const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+export const field = (page: Page, label: string) => page.getByLabel(label, { exact: true });
+export const person = (page: Page, name: string) =>
+  page.getByRole("listitem").filter({ hasText: name });
+
+/** Another person's browser. */
+export async function otherPage(browser: Browser, own: Server) {
+  return (await browser.newContext({ baseURL: own.url })).newPage();
+}
+
+/** Presses every arrow on everything found so far, until nothing new turns up. */
+export async function reachedByArrows(page: Page) {
+  const focused = page.locator(":focus");
+  const seen = new Set<string>();
+  const nameOf = () =>
+    focused.evaluate((node) => {
+      const all = [...document.querySelectorAll("a, button, input")];
+      return `${all.indexOf(node)} ${node.closest("dialog") ? "in front" : "page"}`;
+    });
+  const open = [await nameOf()];
+  while (open.length > 0) {
+    const at = open.pop()!;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    for (const key of ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"]) {
+      await page.locator("a, button, input").nth(parseInt(at)).focus();
+      await page.keyboard.press(key);
+      open.push(await nameOf());
+    }
+  }
+  return seen;
+}
 
 /** Signs this browser in without the sign-in page. */
 export async function signIn(page: Page, who = ALEX) {

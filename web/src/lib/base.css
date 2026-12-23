@@ -37,6 +37,8 @@ h1,
 h2,
 p,
 strong,
+a,
+label,
 button {
   overflow-wrap: anywhere;
 }
@@ -69,8 +71,14 @@ strong {
   font-weight: 600;
 }
 
+/* No word or two alone on the last line. */
 p {
-  text-wrap: pretty;
+  text-wrap: balance;
+}
+
+/* What is wrong, in the place it is about. */
+.error {
+  color: var(--rf-error);
 }
 
 .hint {

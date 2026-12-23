@@ -10,7 +10,7 @@ Rustfin will be a media server you run at home for your own movies and shows. Th
 
 ## Status
 
-Early groundwork. The server starts, and has pages to set it up, sign in and manage the people on it. There is no library or player, so there is nothing to watch.
+Early groundwork. The server starts, and has pages to set it up, sign in, invite people and manage them. There is no library or player, so there is nothing to watch.
 
 - The plan, stage by stage: [plan diagrams](docs/plan/rustfin-plan-diagrams.html). GitHub shows that file as code, so [view it as a page here](https://html-preview.github.io/?url=https://github.com/rustfin/rustfin/blob/main/docs/plan/rustfin-plan-diagrams.html).
 - What we're working on now: the [public board](https://github.com/orgs/rustfin/projects/1).
@@ -47,7 +47,9 @@ cargo run -- backup                    # make a backup, see docs/backup.md
 
 `rustfin recover-admin <name>` is the way back in when no admin can sign in any more. Run it on the server's machine, as the server's user and with the same settings, also while the server runs. It asks for a new password twice, or reads it from standard input when that is not a terminal. The account is then an admin with that password, switched on, without a rating cap or a PIN, and signed out everywhere. A household can't be one: the command then names the admins there are. If there is no account with that name, it makes one. It never makes a new server: in the wrong folder it says "no server found".
 
-Everyone else joins with an invite. An admin makes one through `/v1/invites`, with the libraries and the rating cap it gives. It makes one regular account and works for 7 days. For a forgotten password an admin makes a reset link through `/v1/accounts/{id}/reset-link`, which works for 24 hours. Both are shown once, and work until they are used or cancelled. A newer reset link or a new password ends a reset link, and links end when the admin who made them is switched off, removed or no longer an admin. The pages they open come later. Set `http.public_address` if people should be able to use them from outside.
+Everyone else joins with an invite. An admin makes one on the signed-in page, under "Invites and reset links", with the libraries and the rating cap it gives, and sends the link. It makes one regular account and works for 7 days. For a forgotten password an admin makes a reset link with "New password" beside the person's name, which works for 24 hours. There an admin can also require a new password: that signs the person out, and keeps them out until they use a reset link. Links are shown once, and work until they are used or cancelled. A newer reset link or a new password ends a reset link, and links end when the admin who made them is switched off, removed or no longer an admin. Set `http.public_address` if people should be able to use them from outside. Without it, a link starts with the address the admin has open, and only works at home. At `localhost` the page then makes none, because that is another machine for everyone else.
+
+A link's secret comes after the `#`, which browsers don't send to a server. The page takes it out of the address as soon as it starts, and keeps it only until it is left or loaded again: then open the link again. The browser may still have the first address in its own list of visited pages. An app can do all of this through `/v1` too.
 
 Several people can share a TV through a household. An admin adds one through `/v1/households`, with a name and a password of its own, and puts people in it by changing their accounts. A device that signs in with the household's name shows who is in it, and someone picks who is watching. The household itself never watches. It works through `/v1` for now: the web app only says that it can't show the profiles yet.
 

@@ -349,8 +349,8 @@ async fn add_invite(
     Ok((StatusCode::CREATED, Json(added)))
 }
 
-/// Make a link that lets someone set a new password, for themselves or for a household. It works for 24 hours, and ends any older one
-/// for the same account. For admins, after their own password.
+/// Make a link that lets someone set a new password, for themselves or for a household. It works for
+/// 24 hours, and ends any older one for the same account. For admins, after their own password.
 ///
 /// It changes nothing about the account until it is used.
 #[utoipa::path(
@@ -393,6 +393,9 @@ struct CheckedLink {
     state: LinkState,
     /// Whose password a reset link sets. None for an invite, and once the link has ended.
     name: Option<String>,
+    /// Whose rule the new password has to meet. For a household that is a regular user's. None where
+    /// `name` is.
+    role: Option<Role>,
 }
 
 /// Look at an invite or a reset link, without using it up.
@@ -418,11 +421,15 @@ async fn check_link(
 ) -> Result<Json<CheckedLink>, Failure> {
     let mut db = app.db.acquire().await?;
     let link = find_by_secret(&app, &visitor, &mut db, &sent.secret).await?;
-    let works = link.state == LinkState::Open;
+    let account = match link.account_id {
+        Some(id) if link.state == LinkState::Open => accounts::find(&mut db, &id).await?,
+        _ => None,
+    };
     Ok(Json(CheckedLink {
         kind: link.kind,
         state: link.state,
-        name: link.account_name.filter(|_| works),
+        role: account.as_ref().map(Account::password_rule),
+        name: account.map(|account| account.name),
     }))
 }
 
@@ -697,7 +704,7 @@ mod tests {
 
         // Looking uses nothing up, and neither does a refused name or password.
         for _ in 0..2 {
-            let expected = json!({"kind": "invite", "state": "open", "name": null});
+            let expected = json!({"kind": "invite", "state": "open", "name": null, "role": null});
             assert_eq!(check(&server, &secret).await.body, expected);
         }
         for (name, password, expected) in [
@@ -917,7 +924,7 @@ mod tests {
             me.status == 200
         };
         let (secret, _) = reset_link(&server, &admin, &sam).await;
-        let expected = json!({"kind": "reset", "state": "open", "name": "sam"});
+        let expected = json!({"kind": "reset", "state": "open", "name": "sam", "role": "regular"});
         assert_eq!(check(&server, &secret).await.body, expected);
         let weak = reset(&server, &secret, "sam").await;
         assert_eq!(error(&weak), (422, "password_too_weak"));
@@ -931,7 +938,7 @@ mod tests {
         server.sign_in("sam", NEW_PASSWORD).await;
         let again = reset(&server, &secret, PASSWORD).await;
         assert_eq!(error(&again), (409, "link_ended"));
-        let expected = json!({"kind": "reset", "state": "used", "name": null});
+        let expected = json!({"kind": "reset", "state": "used", "name": null, "role": null});
         assert_eq!(check(&server, &secret).await.body, expected);
 
         // Only the reason that a new password takes away goes.
