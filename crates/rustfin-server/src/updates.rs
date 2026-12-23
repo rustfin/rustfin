@@ -302,9 +302,15 @@ mod tests {
 
     async fn no_more(_: TcpStream) {}
 
+    /// Twice what is taken, and then silence: without the limit this fails, and doesn't fill the memory.
     async fn endless(mut stream: TcpStream) {
         let piece = format!("10000\r\n{}\r\n", " ".repeat(0x10000));
-        while stream.write_all(piece.as_bytes()).await.is_ok() {}
+        for _ in 0..2 * LARGEST_ANSWER / 0x10000 {
+            if stream.write_all(piece.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+        std::future::pending().await
     }
 
     async fn trickle(mut stream: TcpStream) {
