@@ -6879,6 +6879,75 @@
         ]
       }
     },
+    "/v1/updates": {
+      "get": {
+        "summary": "Whether there is a newer version. For admins, and their API keys.",
+        "description": "The server looks once a day. To look now, start the job `look for updates`. It never installs anything.",
+        "operationId": "getUpdates",
+        "responses": {
+          "200": {
+            "description": "What the server knows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Updates"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/warnings": {
       "get": {
         "summary": "What is wrong with the server right now. Empty: nothing it knows of. For admins.",
@@ -8227,6 +8296,27 @@
           }
         ]
       },
+      "NewestRelease": {
+        "type": "object",
+        "required": [
+          "version",
+          "released_at",
+          "is_security_update"
+        ],
+        "properties": {
+          "is_security_update": {
+            "type": "boolean",
+            "description": "It fixes a security problem that the version here has, itself or in a release in between."
+          },
+          "released_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "NowPlaying": {
         "type": "object",
         "description": "Something that is being played.",
@@ -8671,7 +8761,7 @@
         ],
         "properties": {
           "value": {
-            "description": "A text or a list of texts. `null` takes the setting out of the file, so its default counts."
+            "description": "A text, a list of texts, or true or false. `null` takes the setting out of the file, so its default counts."
           }
         },
         "additionalProperties": false
@@ -8874,7 +8964,72 @@
         },
         "additionalProperties": false
       },
+      "Updates": {
+        "type": "object",
+        "description": "What the server knows about newer versions of itself. Times are milliseconds since 1970.",
+        "required": [
+          "version",
+          "is_on"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When GitHub last gave an answer that could be used."
+          },
+          "failing_since": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The first time it failed after that. It starts again after more than 25 hours without a look, as\nwhen the server was off. None: it works, or it didn't look yet."
+          },
+          "is_on": {
+            "type": "boolean",
+            "description": "The server looks for updates. False: the setting `updates.check` is off, and all below is none."
+          },
+          "newest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NewestRelease",
+                "description": "The newest release. None: the server knows of none that is at least as new as the version here."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "string",
+            "description": "The version that runs here."
+          }
+        }
+      },
       "Warning": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WarningKind"
+          },
+          {
+            "type": "object",
+            "required": [
+              "message"
+            ],
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "What is wrong and how to fix it, in English. For apps that don't know the kind."
+              }
+            }
+          }
+        ],
+        "description": "Something an admin should know about."
+      },
+      "WarningKind": {
         "oneOf": [
           {
             "type": "object",
@@ -8938,9 +9093,151 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "The data is inside the container, so it is lost when the container is replaced.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "data_will_be_lost"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The data is on a network share, where the database can break.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "data_on_network_share"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An admin's password didn't meet the rule for admins when it was set or last used to sign in, or\nit was never judged. There is one warning for each such admin who is switched on.",
+            "required": [
+              "id",
+              "name",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The admin's account."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "weak_admin_password"
+                ]
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Someone reached the server from outside without HTTPS. It goes away 7 days after the last time.",
+            "required": [
+              "last_at",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "outside_without_https"
+                ]
+              },
+              "last_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The last time, or up to an hour before it."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A setting has a range that holds every address.",
+            "required": [
+              "setting",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "network_too_wide"
+                ]
+              },
+              "setting": {
+                "type": "string",
+                "description": "`http.home_networks` or `http.trusted_proxies`."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A release after the version that runs here fixes a security problem.",
+            "required": [
+              "version",
+              "released_at",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "security_update"
+                ]
+              },
+              "released_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "When the first release with a security fix came out that this server doesn't have."
+              },
+              "version": {
+                "type": "string",
+                "description": "The newest version, which has the fix too."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The server looks for updates, but got no answer it could use for at least 7 days.",
+            "required": [
+              "since",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "update_check_failing"
+                ]
+              },
+              "since": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The first time it failed. It starts again after more than 25 hours without a look, as when the\nserver was off."
+              }
+            }
           }
         ],
-        "description": "Something an admin should know about. Times are milliseconds since 1970."
+        "description": "What is wrong. Times are milliseconds since 1970."
       }
     },
     "securitySchemes": {

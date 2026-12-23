@@ -42,13 +42,16 @@ use crate::{
     logs,
     passwords::Passwords,
     playback,
-    record::{self, Keeper},
+    record::Keeper,
     restore::{self, Restores},
-    review, sessions,
+    review,
+    self_check::{self, SelfCheck},
+    sessions,
     settings::Settings,
     setup::{self, Setup},
     sign_in,
     tries::{Tries, WrongSecrets},
+    updates,
     visitor::{Place, Visitor, Visitors},
 };
 
@@ -59,6 +62,7 @@ pub struct App {
     pub clock: Clock,
     pub jobs: JobList,
     pub live: Live,
+    pub looks_for_updates: bool,
     pub log_folder: Arc<FilePath>,
     pub passwords: Passwords,
     pub public_address: Option<Arc<str>>,
@@ -66,6 +70,7 @@ pub struct App {
     pub restores: Arc<Restores>,
     /// True once an admin wants the server to stop and start again.
     pub restart: watch::Sender<bool>,
+    pub self_check: Arc<SelfCheck>,
     pub settings: Arc<Running>,
     pub setup: Arc<Setup>,
     pub tries: Arc<Tries>,
@@ -82,12 +87,14 @@ impl App {
             clock: Clock::default(),
             jobs: JobList::default(),
             live: Live::new(),
+            looks_for_updates: settings.updates.check,
             log_folder: settings.folders.logs().into(),
             passwords: Passwords::new(),
             public_address: http.public_address.as_deref().map(Into::into),
             restores: Arc::new(Restores::new(settings, record.clone())),
             record,
             restart: watch::Sender::new(false),
+            self_check: Arc::new(SelfCheck::new(settings)),
             settings: Arc::new(Running::new(settings)),
             setup: Arc::new(Setup::new(&settings.folders.config)),
             tries: Arc::default(),
@@ -148,7 +155,8 @@ fn routes() -> OpenApiRouter<App> {
         .merge(jobs::routes())
         .merge(logs::routes())
         .merge(edit_settings::routes())
-        .merge(record::routes())
+        .merge(self_check::routes())
+        .merge(updates::routes())
         .merge(backup::routes())
         .merge(restore::routes())
         .merge(review::routes())

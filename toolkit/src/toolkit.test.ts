@@ -18,6 +18,7 @@ const settings = (folder: string, port: number) => ({
   RUSTFIN_FOLDERS__CONFIG: join(folder, "config"),
   RUSTFIN_FOLDERS__CACHE: join(folder, "cache"),
   RUSTFIN_FOLDERS__TRANSCODE: join(folder, "transcode"),
+  RUSTFIN_UPDATES__CHECK: "false",
 });
 
 /** Starts the server and waits until it listens. */

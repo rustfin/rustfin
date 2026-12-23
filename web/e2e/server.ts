@@ -46,6 +46,7 @@ export class Server {
       RUSTFIN_FOLDERS__CONFIG: join(this.#folder, "config"),
       RUSTFIN_FOLDERS__CACHE: join(this.#folder, "cache"),
       RUSTFIN_FOLDERS__TRANSCODE: join(this.#folder, "transcode"),
+      RUSTFIN_UPDATES__CHECK: "false",
       ...this.settings,
     };
   }

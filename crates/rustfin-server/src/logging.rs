@@ -272,6 +272,16 @@ mod tests {
             server.ask_with(what, body, &headers).await;
         }
 
+        // The self-check: an admin with a weak password is named to admins, but not here.
+        server.add(&admin, "MARKED name", "admin").await;
+        sqlx::query("UPDATE accounts SET password_meets = NULL WHERE name = 'MARKED name'")
+            .execute(&server.app.db)
+            .await
+            .unwrap();
+        let warnings = server.other_warnings(&admin).await;
+        assert_eq!(warnings[0]["name"], "MARKED name");
+        server.app.self_check.look(&server.app).await;
+
         // Links: their secret where it belongs and where it doesn't, refused and used for real.
         let sam = server.add(&admin, "sam", "regular").await;
         let reset_link = format!("POST /v1/accounts/{sam}/reset-link");
@@ -410,6 +420,7 @@ mod tests {
                 "/v1/reset-password",
                 "/v1/links/{id}",
                 "192.168.77.5 sends a proxy's headers",
+                "An admin's password is too easy to guess",
             ] {
                 assert!(printed.contains(expected), "no {expected} in: {printed}");
             }

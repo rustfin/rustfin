@@ -5,20 +5,12 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { WarningKind } from './warningKind';
 
 /**
- * Something an admin should know about. Times are milliseconds since 1970.
+ * Something an admin should know about.
  */
-export type Warning = {
-  kind: 'copy_is_behind';
-  /** The first change it misses. */
-  since: number;
-} | {
-  /** The last change in the copy. */
-  copy_at: number;
-  kind: 'copy_is_newer';
-  /** The last change on this server. */
-  server_at: number;
-} | {
-  kind: 'backups_on_same_disk';
+export type Warning = WarningKind & {
+  /** What is wrong and how to fix it, in English. For apps that don't know the kind. */
+  message: string;
 };

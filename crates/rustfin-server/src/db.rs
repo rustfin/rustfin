@@ -16,7 +16,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
-use crate::{clock, links, playback, record::lock_file, restore, sessions};
+use crate::{clock, links, playback, record::lock_file, restore, self_check::Warning, sessions};
 
 const FILE: &str = "rustfin.db";
 /// Locked by commands while they use the database, and by a restore while it swaps it.
@@ -30,11 +30,9 @@ static MIGRATIONS: Migrator = sqlx::migrate!();
 
 /// Opens the server's database in the config folder, creating it on the first start.
 pub async fn open(folder: &Path) -> Result<SqlitePool> {
-    if let Some(kind) = network_file_system(folder) {
-        tracing::warn!(
-            "{} is on a network file system ({kind}). The database can break there: use a local disk.",
-            folder.display()
-        );
+    // Here, because what comes next can fail for this very reason.
+    if let Some(warning @ Warning::DataOnNetworkShare) = warning_about(folder) {
+        tracing::warn!("{}", warning.message());
     }
 
     let path = folder.join(FILE);
@@ -244,15 +242,19 @@ pub async fn upkeep(db: SqlitePool) -> Result<()> {
     Ok(())
 }
 
-/// The kind of network file system `folder` is on. None means a local disk, or not known.
-fn network_file_system(folder: &Path) -> Option<String> {
-    file_system_of(folder).filter(|kind| is_network(kind))
+/// What is wrong with keeping the data in `folder`. None means a local disk, or not known.
+pub fn warning_about(folder: &Path) -> Option<Warning> {
+    file_system_of(folder).and_then(|kind| warning_for(&kind))
 }
 
-/// Whether `folder` is gone when its container is replaced, because nothing is attached there.
-// ponytail: Docker can also be set to keep containers on btrfs or zfs, which looks like a disk here.
-pub fn is_in_container_layer(folder: &Path) -> bool {
-    file_system_of(folder).is_some_and(|kind| is_layered(&kind))
+fn warning_for(kind: &str) -> Option<Warning> {
+    if is_network(kind) {
+        Some(Warning::DataOnNetworkShare)
+    } else if is_layered(kind) {
+        Some(Warning::DataWillBeLost)
+    } else {
+        None
+    }
 }
 
 fn file_system_of(folder: &Path) -> Option<String> {
@@ -284,6 +286,8 @@ fn is_network(kind: &str) -> bool {
     .any(|network| kind.starts_with(network))
 }
 
+/// Whether what is on it is gone when the container is replaced, because nothing is attached there.
+// ponytail: Docker can also be set to keep containers on btrfs or zfs, which looks like a disk here.
 fn is_layered(kind: &str) -> bool {
     ["overlay", "aufs", "fuse.fuse-overlayfs"].contains(&kind)
 }
@@ -301,6 +305,7 @@ mod tests {
 32 22 0:51 / /mnt/my\\040share rw - cifs //nas/share rw
 33 22 0:52 / /mnt/ssh rw - fuse.sshfs nas: rw
 34 22 0:53 / /mnt/pool rw - fuse.mergerfs pool rw";
+        let is_wrong = |kind| warning_for(kind) == Some(Warning::DataOnNetworkShare);
         for (folder, kind, network) in [
             ("/config", "ext4", false),
             ("/mnt/nas/rustfin", "nfs4", true),
@@ -311,7 +316,7 @@ mod tests {
             ("/mnt/pool", "fuse.mergerfs", false),
         ] {
             let found = file_system(mounts, Path::new(folder)).unwrap();
-            assert_eq!((found, is_network(found)), (kind, network), "{folder}");
+            assert_eq!((found, is_wrong(found)), (kind, network), "{folder}");
         }
     }
 
@@ -320,15 +325,16 @@ mod tests {
         let mounts = "\
 22 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/l
 23 22 259:2 /volumes/rustfin/_data /config rw - ext4 /dev/disk rw";
+        let is_lost = |kind| warning_for(kind) == Some(Warning::DataWillBeLost);
         for (folder, layered) in [
             ("/config", false),
             ("/config/deeper", false),
             ("/data", true),
         ] {
             let kind = file_system(mounts, Path::new(folder)).unwrap();
-            assert_eq!(is_layered(kind), layered, "{folder}");
+            assert_eq!(is_lost(kind), layered, "{folder}");
         }
-        assert!(is_layered("fuse.fuse-overlayfs") && !is_layered("fuse.mergerfs"));
+        assert!(is_lost("fuse.fuse-overlayfs") && !is_lost("fuse.mergerfs"));
     }
 
     #[tokio::test]

@@ -31,7 +31,7 @@ use crate::{
 
 /// Every table, and whether a backup holds it. One that isn't listed never gets in, and a test fails
 /// until it is: sign-ins, passes, links and keys to other services never belong in a backup.
-pub const TABLES: [(&str, bool); 16] = [
+pub const TABLES: [(&str, bool); 17] = [
     ("_sqlx_migrations", true),
     ("access_record", true),
     ("account_libraries", true),
@@ -46,6 +46,8 @@ pub const TABLES: [(&str, bool); 16] = [
     ("link_libraries", false),
     ("links", false),
     ("playbacks", false),
+    // What it saw is about this machine, and it finds the rest out by itself.
+    ("self_check", false),
     ("server", true),
     ("sessions", false),
     // They name files, and whoever sends a title sends its file: one from a made-up backup could be any
@@ -725,6 +727,16 @@ mod tests {
         let invite = json!({"libraries": [films]});
         let answer = server.ask(&admin, "POST /v1/invites", invite).await;
         assert_eq!(answer.status, 201);
+        // Something about this machine: a visit from outside.
+        let visit = server.ask_from([203, 0, 113, 5], "GET /v1/server", Value::Null, &[]);
+        assert_eq!(visit.await.status, 200);
+        let is_saved = "SELECT count(*) FROM self_check";
+        while sqlx::query_scalar::<_, i64>(is_saved)
+            .fetch_one(&server.app.db)
+            .await
+            .unwrap()
+            == 0
+        {}
         db::upkeep(server.app.db.clone()).await.unwrap();
         let hashes: Vec<Vec<u8>> = sqlx::query_scalar(
             "SELECT token_hash FROM sessions UNION ALL SELECT token_hash FROM links",
@@ -754,6 +766,8 @@ mod tests {
             let count = format!("SELECT count(*) FROM {table}");
             let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count));
             let count = count.fetch_one(&copy).await.unwrap();
+            // What is about this machine by name too, because the list itself could be wrong.
+            let is_in = is_in && table != "self_check";
             assert!(is_in || count == 0, "{table}");
         }
         assert!(!server.config().join(WORK).exists());

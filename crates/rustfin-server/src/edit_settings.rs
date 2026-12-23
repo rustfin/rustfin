@@ -203,6 +203,7 @@ fn edit(text: &str, name: &str, value: &Value) -> Option<String> {
     }
     let mut value: toml_edit::Value = match value {
         Value::String(text) => text.into(),
+        Value::Bool(is_on) => (*is_on).into(),
         Value::Array(items) => {
             let items: Option<Array> = items.iter().map(Value::as_str).collect();
             items?.into()
@@ -276,7 +277,7 @@ async fn list(_by: Admin, State(app): State<App>) -> Result<Json<Vec<Setting>>, 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct SettingChange {
-    /// A text or a list of texts. `null` takes the setting out of the file, so its default counts.
+    /// A text, a list of texts, or true or false. `null` takes the setting out of the file, so its default counts.
     value: Value,
 }
 
@@ -448,11 +449,18 @@ trusted_proxies = [
         let answer = set(&server, &admin, "log.level", Value::Null).await;
         assert_eq!(answer.body, level("info", "default", false));
 
+        let answer = set(&server, &admin, "updates.check", json!(false)).await;
+        let expected = json!({"name": "updates.check", "value": false, "default": true, "from": "file",
+            "locked": null, "after_restart": true});
+        assert_eq!((answer.status, answer.body), (200, expected));
+        let text = fs::read_to_string(file(&server)).unwrap();
+        assert!(text.ends_with("[updates]\ncheck = false\n"), "{text}");
+
         let activity = server.ask(&admin, "GET /v1/activity", Value::Null).await;
         let last = &activity.body["activity"][0];
         assert_eq!(
             (&last["what"], &last["subject_name"]),
-            (&json!("setting_changed"), &json!("log.level"))
+            (&json!("setting_changed"), &json!("updates.check"))
         );
     }
 
@@ -470,6 +478,9 @@ trusted_proxies = [
             ("log.level", json!("loud")),
             ("log.level", json!(5)),
             ("log.level", json!({"a": 1})),
+            ("log.level", json!(true)),
+            ("updates.check", json!("sometimes")),
+            ("updates.check", json!(["true"])),
             ("http.public_address", json!("http://tv.example.com")),
             ("http.allowed_websites", json!(["*"])),
             ("http.trusted_proxies", json!(["192.0.2.1", 5])),

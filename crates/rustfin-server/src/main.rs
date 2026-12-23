@@ -23,6 +23,7 @@ mod record;
 mod recover;
 mod restore;
 mod review;
+mod self_check;
 mod sessions;
 mod settings;
 mod setup;
@@ -30,6 +31,7 @@ mod sign_in;
 #[cfg(test)]
 mod testing;
 mod tries;
+mod updates;
 mod visitor;
 mod web;
 
@@ -179,11 +181,24 @@ async fn serve(settings: Settings) -> Result<bool> {
 
     let app = api::App::new(&settings, db.clone());
     app.record.save(&db).await?;
+    // Everything there is to say about the last run, before the jobs find out more.
+    app.self_check.look(&app).await;
     let mut jobs = jobs::Jobs::new(db.clone(), app.jobs.clone());
     let upkeep_db = db.clone();
     jobs.start("database upkeep", DAY, move || {
         db::upkeep(upkeep_db.clone())
     });
+    if settings.updates.check {
+        let app = app.clone();
+        jobs.start("look for updates", DAY, move || {
+            let app = app.clone();
+            async move {
+                let looked = updates::look(&app).await;
+                app.self_check.look(&app).await;
+                looked
+            }
+        });
+    }
 
     let address = listener.local_addr()?;
     tracing::info!(
@@ -205,6 +220,10 @@ async fn serve(settings: Settings) -> Result<bool> {
         let app = app.clone();
         async move { app.restores.clone().watch(app).await }
     });
+    let checks = tokio::spawn({
+        let app = app.clone();
+        async move { app.self_check.watch(&app, self_check::LOOK_EVERY).await }
+    });
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let stop = async move {
         tokio::select! {
@@ -217,7 +236,7 @@ async fn serve(settings: Settings) -> Result<bool> {
     };
     http::serve(listener, router, stop, REQUESTS_GRACE).await?;
     // They hold connections to the database.
-    for task in [watch, keep, restores] {
+    for task in [watch, keep, restores, checks] {
         task.abort();
     }
     jobs.stop(JOBS_GRACE).await;
