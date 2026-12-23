@@ -192,7 +192,7 @@ fn has_code(error: &anyhow::Error, wanted: &[u32]) -> bool {
     errors.any(|error| is_code(error, wanted))
 }
 
-/// The same for the more exact forms of a code, which have it in their last byte.
+/// Whether SQLite gave one of these codes. The more exact forms have it in their last byte.
 fn is_code(error: &sqlx::Error, wanted: &[u32]) -> bool {
     let code = error.as_database_error().and_then(|error| error.code());
     code.and_then(|code| code.parse().ok())

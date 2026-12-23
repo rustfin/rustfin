@@ -390,7 +390,10 @@ impl IntoResponses for CommonErrors {
         errors([
             (StatusCode::PAYLOAD_TOO_LARGE, "The request is too large"),
             (StatusCode::INTERNAL_SERVER_ERROR, "A fault in the server"),
-            (StatusCode::SERVICE_UNAVAILABLE, "No answer in time"),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Too busy, or no answer in time",
+            ),
         ])
     }
 }
