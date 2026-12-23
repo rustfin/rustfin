@@ -2216,9 +2216,16 @@ mod tests {
         }
 
         async fn until(&self, is_so: impl Fn(Option<&Stage>) -> bool) {
-            while !is_so(self.server.app.restores.stage.lock().await.as_ref()) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
+            let look = async {
+                while !is_so(self.server.app.restores.stage.lock().await.as_ref()) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            // Only so that a fault here fails instead of standing still.
+            let limit = Duration::from_secs(120);
+            tokio::time::timeout(limit, look)
+                .await
+                .expect("it never got there");
         }
 
         /// Until this many wait for the check.
