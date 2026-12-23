@@ -35,6 +35,8 @@ rustfin backup remove <name>
 
 An admin can do the same through `/v1/backups`. The server doesn't make backups by itself yet.
 
+A server that is told to stop finishes a backup that it is making, and then stops. If it is killed first, as Docker does after 10 seconds, there is no backup, and the next start removes what is left of it.
+
 **In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries, people's own settings, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
 
 A PIN that is off after too many wrong tries works again after a restore: the count is as it was in the backup.
@@ -67,7 +69,9 @@ Put the backup and the `access-record-<server ID>.json` from beside it in the ne
 
 A large backup can take several minutes to check. Leave the page open: it goes on by itself, also when the connection is gone for a moment.
 
-From the moment you choose a backup, nobody can set the server up. Cancelling, leaving the page or 15 minutes without an answer to the question end that. If you leave while the connection is gone, the browser tells the server once it is back, for about a minute and only while Rustfin stays open in that tab. Cancelling also works during the check, from another browser with the setup code: set-up is free right away. The server still finishes that check and throws away what it finds, and until then no other backup can be checked. If the page that chose the backup has no connection at that moment, it doesn't hear of the cancelling and starts the check again when it is back: that can be a minute later, or longer on a phone that sleeps. Cancel again then, or close that page first. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
+From the moment you choose a backup, nobody can set the server up. Cancelling, leaving the page or 15 minutes without an answer to the question end that. If you leave while the connection is gone, the browser tells the server once it is back, for about a minute and only while Rustfin stays open in that tab.
+
+If two browsers chose the same backup, leaving in one of them doesn't end it for the other. "Cancel the restore" on the set-up page of any other browser ends it for everyone, and needs the setup code. It works during the check too: set-up is free right away. The server still finishes that check and throws away what it finds, and until then no other backup can be checked. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
 
 The page waits while the server starts again. Then sign in with an account from the backup.
 
