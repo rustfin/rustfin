@@ -96,12 +96,15 @@ code {
   white-space: nowrap;
 }
 
-/* As long as a line on a phone, or longer. On a line of its own the words around it stay whole, and it is
-   easy to copy. */
+/* As long as a line on a phone, or longer. In a box of its own the words around it stay whole, it is easy
+   to copy, and one that takes two lines still reads as one command. */
 .long {
   display: block;
-  margin-block: var(--rf-space-xs);
+  padding: var(--rf-space-s) var(--rf-space-m);
+  margin-block: var(--rf-space-s);
   white-space: normal;
+  background: var(--rf-raised);
+  border-radius: var(--rf-radius);
 }
 
 a {

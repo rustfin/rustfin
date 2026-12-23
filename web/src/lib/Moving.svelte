@@ -3,7 +3,7 @@
 
 <style>
   div {
-    height: 2px;
+    height: 0.125rem;
     overflow: hidden;
     background: var(--rf-line);
   }

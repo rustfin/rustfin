@@ -53,6 +53,7 @@ const RECOVER = [
 const NO_ADMIN = "No admin will be able to sign in.";
 const ENDED =
   "Nothing was restored. The restore was cancelled, waited too long for an answer, or the server started again.";
+const CANCELLED = "The restore was cancelled. Nothing has changed.";
 const UNSURE = "it doesn't know if the backup was restored";
 
 async function add(server: Server, name: string) {
@@ -283,7 +284,7 @@ test("cancelling goes back to the list, and set-up works right after", async ({
   expect(await isRestoring(own)).toBe(true);
   await button(page, "Cancel").click();
   await expect(title(page)).toHaveText("Choose a backup");
-  await expect(problem(page)).toHaveText(ENDED);
+  await expect(problem(page)).toHaveText(CANCELLED);
   expect(await isRestoring(own)).toBe(false);
   await page.getByRole("link", { name: "Set up a new server instead" }).click();
   await expect(page).toHaveURL("/set-up");
@@ -956,7 +957,7 @@ test("a cancel that doesn't arrive can be sent again", async ({ page, own, old }
   expect(await isRestoring(own)).toBe(true);
   await page.unroute("**/v1/setup/restore/cancel");
   await button(page, "Cancel").click();
-  await expect(problem(page)).toHaveText(ENDED);
+  await expect(problem(page)).toHaveText(CANCELLED);
   expect(await isRestoring(own)).toBe(false);
 });
 

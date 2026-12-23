@@ -49,6 +49,7 @@
   "restore_show_busy": "Looking...",
   "restore_set_up_instead": "Set up a new server instead",
   "restore_choose_title": "Choose a\u00a0backup",
+  "restore_cancelled": "The restore was cancelled. Nothing has changed.",
   "restore_ended": "Nothing was restored. The restore was cancelled, waited too long for an answer, or the server started again.",
   "backup_about": "{size}, Rustfin {version}",
   "backup_file": "{facts}\n{name}",

@@ -147,7 +147,7 @@
     // It may still wait, or run. So the page keeps looking.
     if (problem && !isGone) throw problem;
     if (isGone) over(m.restore_ended());
-    else giveUp(m.restore_ended());
+    else giveUp(m.restore_cancelled());
   }
 
   /** The server has nothing that waits for an answer any more. It can be at the restore already. */
