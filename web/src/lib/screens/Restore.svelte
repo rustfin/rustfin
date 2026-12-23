@@ -59,7 +59,7 @@
     try {
       plan = await setup.use(() => ask((client) => client.prepareSetupRestore({ code, backup })));
       answer = "";
-      mayHaveStarted = false;
+      mayHaveStarted = needsRecovery = false;
       if (hasLeft) await letGo();
     } finally {
       choosing = undefined;
@@ -82,15 +82,26 @@
 
   async function cancel() {
     if (isStarting) return;
-    await letGo();
-    // When that didn't work, the page says that a backup is being restored, and offers it again.
-    await setup.load();
-    giveUp(m.restore_ended());
+    const held = plan;
+    const problem = await letGo();
+    const isGone = problem?.code === "conflict";
+    if (!problem || isGone) await setup.load();
+    // The page went on by itself in the meantime.
+    if (plan !== held || outcome || isStarting) return;
+    // It may still wait, or run. So the page keeps looking.
+    if (problem && !isGone) throw problem;
+    if (isGone) over(m.restore_ended());
+    else giveUp(m.restore_ended());
+  }
+
+  /** The server has nothing that waits for an answer any more. It can be at the restore already. */
+  function over(why: string) {
+    if (mayHaveStarted) outcome = "restoring";
+    else giveUp(why);
   }
 
   async function start() {
     const { id, asks, recovery_command } = plan!;
-    needsRecovery = answer === "yes" || !!recovery_command;
     const sent = { code, id, nothing_revoked: asks ? answer === "no" : null };
     isStarting = true;
     try {
@@ -99,8 +110,12 @@
       outcome = "restoring";
     } catch (problem) {
       const code = problem instanceof Problem && problem.code;
-      if (code === "no_answer") mayHaveStarted = true;
-      if (code === "conflict") giveUp((problem as Problem).message);
+      if (code === "no_answer") {
+        mayHaveStarted = true;
+        // Another answer after this one may come too late.
+        needsRecovery ||= answer === "yes" || !!recovery_command;
+      }
+      if (code === "conflict") over((problem as Problem).message);
       throw problem;
     } finally {
       isStarting = false;
@@ -136,7 +151,13 @@
 <!-- To another website, or a tab that is closed. A browser can also show this same page again. -->
 <svelte:window onpagehide={() => void leave()} onpageshow={() => (hasLeft = false)} />
 
-<Page {setup} title={TITLES[step]()} {code} isOurs={!!(choosing || plan)}>
+<Page
+  {setup}
+  title={TITLES[step]()}
+  {code}
+  isOurs={!!(choosing || plan)}
+  isTop={step === "confirm"}
+>
   {#if step === "code"}
     <DataLost {setup} />
     <p class="before">{m.restore_text()}</p>

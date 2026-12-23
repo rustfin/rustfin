@@ -4,8 +4,14 @@
   import { m } from "#messages";
   import { session } from "./session.svelte.ts";
 
-  type Props = { title: string; isWide?: boolean; children: Snippet };
-  let { title, isWide = false, children }: Props = $props();
+  type Props = {
+    title: string;
+    isWide?: boolean;
+    /** For a page that grows with what is chosen on it: in the middle, the choices would move away. */
+    isTop?: boolean;
+    children: Snippet;
+  };
+  let { title, isWide = false, isTop = false, children }: Props = $props();
 
   let heading: HTMLElement;
   let before = untrack(() => title);
@@ -22,7 +28,7 @@
 <div class={{ frame: true, isLost: session.isLost }}>
   <header>{m.app_name()}</header>
   <p class="lost" role="status">{session.isLost ? m.server_lost() : ""}</p>
-  <main class={{ isWide }}>
+  <main class={{ isWide, isTop }}>
     <h1 bind:this={heading} tabindex="-1">{title}</h1>
     {@render children()}
   </main>
@@ -80,7 +86,7 @@
 
   /* With room to spare the column sits in the middle. On a phone it stays up, clear of the keyboard. */
   @media (min-width: 40rem) {
-    main:not(.isWide) {
+    main:not(.isWide, .isTop) {
       margin-block: auto;
     }
   }

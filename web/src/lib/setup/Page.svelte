@@ -14,9 +14,10 @@
     code: string;
     /** The restore is this page's own, so what is inside says how it goes. */
     isOurs?: boolean;
+    isTop?: boolean;
     children: Snippet;
   };
-  let { setup, title, code, isOurs = false, children }: Props = $props();
+  let { setup, title, code, isOurs = false, isTop = false, children }: Props = $props();
 
   let refusal = $derived(setup.data?.message ?? setup.problem?.message);
   let stand = $derived.by(() => {
@@ -33,7 +34,7 @@
 </script>
 
 {#if stand}
-  <Frame title={shownTitle}>
+  <Frame title={shownTitle} {isTop}>
     {#if stand === "done"}
       <p>{m.set_up_done_text()}</p>
       <a class="button" href="/sign-in">{m.sign_in_button()}</a>
