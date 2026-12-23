@@ -5,7 +5,7 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
-import type { Newest } from './newest';
+import type { NewestRelease } from './newestRelease';
 
 /**
  * What the server knows about newer versions of itself. Times are milliseconds since 1970.
@@ -23,7 +23,7 @@ export interface Updates {
   failing_since?: number | null;
   /** The server looks for updates. False: the setting `updates.check` is off, and all below is none. */
   is_on: boolean;
-  newest?: Newest | null;
+  newest?: NewestRelease | null;
   /** The version that runs here. */
   version: string;
 }

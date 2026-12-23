@@ -47,7 +47,7 @@ export * from './me';
 export * from './myPlayback';
 export * from './newAccount';
 export * from './newApiKey';
-export * from './newest';
+export * from './newestRelease';
 export * from './newHousehold';
 export * from './newInvite';
 export * from './newLibrary';

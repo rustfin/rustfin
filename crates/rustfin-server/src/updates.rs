@@ -22,8 +22,8 @@ use crate::{
 /// Fixed, and not a setting: whoever can change settings could make the server call any address.
 const RELEASES: &str = "https://api.github.com/repos/rustfin/rustfin/releases?per_page=100";
 const WHOLE_ANSWER: Duration = Duration::from_secs(30);
-/// Room for 100 releases with 80 KB each.
-const LARGEST_ANSWER: usize = 8 * 1024 * 1024;
+/// Room for 100 releases with 160 KB each.
+const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
 const MOST_REDIRECTS: usize = 3;
 const LONGEST_TAG: usize = 64;
 const FAILING_COUNTS_AFTER: i64 = 7 * DAY;
@@ -284,6 +284,8 @@ async fn show(_by: OrKey<Admin>, State(app): State<App>) -> Result<Json<Updates>
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use serde_json::{Value, json};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -509,7 +511,10 @@ mod tests {
             .unwrap();
         let expected =
             json!({"kind": "security_update", "version": "0.100.0", "released_at": RELEASED_AT});
-        assert_eq!(server.other_warnings(&admin).await, [expected.clone()]);
+        assert_eq!(
+            server.other_warnings(&admin).await,
+            slice::from_ref(&expected)
+        );
         server.start_again().await;
         assert_eq!(server.other_warnings(&admin).await, [expected]);
 
@@ -599,7 +604,10 @@ mod tests {
         assert_eq!(server.other_warnings(&admin).await, [""; 0]);
         days(1);
         let expected = json!({"kind": "update_check_failing", "since": since});
-        assert_eq!(server.other_warnings(&admin).await, [expected.clone()]);
+        assert_eq!(
+            server.other_warnings(&admin).await,
+            slice::from_ref(&expected)
+        );
         // Off for a month in the middle of it: nothing until it has tried again.
         days(30);
         assert_eq!(server.other_warnings(&admin).await, [""; 0]);

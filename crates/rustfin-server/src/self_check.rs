@@ -260,6 +260,8 @@ async fn list_warnings(_by: Admin, State(app): State<App>) -> Result<Json<Vec<Sh
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use serde_json::{Value, json};
 
     use super::*;
@@ -329,7 +331,10 @@ mod tests {
         let expected = json!({"kind": "weak_admin_password", "id": robin, "name": "robin"});
         for meets in [None, Some("regular")] {
             judged(meets).await;
-            assert_eq!(server.other_warnings(&admin).await, [expected.clone()]);
+            assert_eq!(
+                server.other_warnings(&admin).await,
+                slice::from_ref(&expected)
+            );
             // Judged again, and it is a good one.
             server.sign_in("robin", ADMIN_PASSWORD).await;
             assert_eq!(server.other_warnings(&admin).await, [""; 0]);

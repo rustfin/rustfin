@@ -8296,7 +8296,7 @@
           }
         ]
       },
-      "Newest": {
+      "NewestRelease": {
         "type": "object",
         "required": [
           "version",
@@ -8995,7 +8995,7 @@
           "newest": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/Newest",
+                "$ref": "#/components/schemas/NewestRelease",
                 "description": "The newest release. None: the server knows of none that is at least as new as the version here."
               },
               {

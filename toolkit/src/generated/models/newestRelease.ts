@@ -6,7 +6,7 @@
  * OpenAPI spec version: 1
  */
 
-export interface Newest {
+export interface NewestRelease {
   /** It fixes a security problem that the version here has, itself or in a release in between. */
   is_security_update: boolean;
   released_at: number;
