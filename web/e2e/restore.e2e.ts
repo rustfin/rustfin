@@ -386,8 +386,12 @@ test("a command on the machine holds set-up too, and only it can cancel", async 
   // This page knows the code already.
   await button(page, "Cancel the restore").click();
   await expect(problem(page)).toHaveText("No restore waits for an answer here.");
+  await field(page, "Setup code").fill("0000");
   command.stdin.write("stop\n");
   await expect(title(page)).toHaveText("Choose a backup", SOON);
+  // What was typed there never takes the place of the code that worked.
+  await choose(page).click();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
 });
 
 test("a restore that fails changes nothing, and the page says so", async ({ page, own, old }) => {
@@ -399,14 +403,13 @@ test("a restore that fails changes nothing, and the page says so", async ({ page
   await openPlan(page, own);
   await answer(page, "No").check();
   await button(page, "Restore").click();
-  await expect(title(page)).toHaveText("Restoring the backup");
+  await expect(title(page)).toHaveText("Restoring the backup", SOON);
   await own.died();
   // A proxy in front of the server answers with a page of its own.
   await page.route("**/v1/setup", (route) => route.fulfill({ status: 502, body: "<h1>502</h1>" }));
-  await page.clock.fastForward(110_000);
-  await expect(title(page)).toHaveText("Restoring the backup");
   await expect(page.getByText("This takes longer than usual.")).toHaveCount(0);
-  await page.clock.fastForward(10_000);
+  await page.clock.fastForward(120_000);
+  await expect(title(page)).toHaveText("Restoring the backup");
   await expect(page.getByText("This takes longer than usual.")).toBeVisible();
   await page.unroute("**/v1/setup");
   writeFileSync(join(own.config, "restore/rustfin.db"), "damaged in the meantime");
@@ -432,6 +435,30 @@ test("a start whose answer gets lost is followed all the same", async ({ page, o
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
   await expect(page.locator("code")).toHaveText("rustfin recover-admin <name>");
+});
+
+test("once it starts, neither Cancel nor leaving stops it", async ({ page, own, old }) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await answer(page, "No").check();
+  const cancelled: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/cancel")) cancelled.push(request.url());
+  });
+  let send = () => {};
+  const isLate = new Promise<void>((resolve) => (send = resolve));
+  await page.route("**/v1/setup/restore/start", async (route) => {
+    await isLate;
+    await route.continue();
+  });
+  await button(page, "Restore").click();
+  await expect(button(page, "Starting...")).toBeVisible();
+  await button(page, "Cancel").click();
+  await page.getByRole("link", { name: "Set up a new server instead" }).click();
+  await expect(title(page)).toHaveText("A backup is being restored");
+  send();
+  await expect(title(page)).toHaveText("Already set up", SOON);
+  expect(cancelled).toEqual([]);
 });
 
 test("who isn't known to be at home reads the same as on the set-up page", async ({ page, own }) => {
@@ -499,12 +526,13 @@ async function* everyState(page: Page, own: Server, old: Server, layout = "norma
   yield "the question";
   // First as if it failed. The server only hears of it the second time.
   await page.route("**/v1/setup/restore/start", (route) => route.fulfill({ json: {} }));
-  await page.route("**/v1/setup", (route) => route.abort());
   await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restoring the backup", SOON);
+  // The server still answers for a moment before it stops. That is no failure.
+  for (let i = 0; i < 2; i++) await page.waitForResponse("**/v1/setup", SOON);
   await expect(title(page)).toHaveText("Restoring the backup");
   yield "restoring";
   await createClient({ baseUrl: own.url }).cancelSetupRestore({ code: own.code });
-  await page.unroute("**/v1/setup");
   await expect(title(page)).toHaveText("Restore failed", SOON);
   yield "failed";
   await page.unroute("**/v1/setup/restore/start");
