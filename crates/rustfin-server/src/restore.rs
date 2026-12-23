@@ -2639,6 +2639,14 @@ mod tests {
         assert!(!slow.is_restoring().await && !slow.is_locked());
         is_refused(&three).await;
         assert_eq!(slow.cancel().await, 409, "there is nothing left to cancel");
+
+        // Whoever wanted a plan that waited too long wants nothing of the next check.
+        let [old, new] = [(); 2].map(|()| db::random_id());
+        assert!(slow.prepare_as(&old, 0).await.body["plan"].is_object());
+        slow.server.app.clock.move_on(Duration::from_secs(15 * 60));
+        assert!(slow.prepare_as(&new, 0).await.body["plan"].is_object());
+        assert_eq!(slow.cancel_as(&new).await, 204);
+        assert!(!slow.is_restoring().await);
     }
 
     #[tokio::test]
@@ -2730,6 +2738,15 @@ mod tests {
         slow.until(|stage| !matches!(stage, Some(Stage::Checks { .. })))
             .await;
         assert!(!slow.server.config().join(WORK).exists() && !slow.is_locked());
+
+        // The rest of a check ends with the program, and nobody waits for that.
+        let slow = Slow::new().await;
+        let (answer, ()) = tokio::join!(slow.prepare(0), async {
+            slow.until_asked_by(1).await;
+            slow.server.app.restores.stop().await;
+        });
+        assert_eq!(answer.body["error"], "service_unavailable");
+        assert!(slow.is_locked(), "the check still stands still");
     }
 
     #[tokio::test]
