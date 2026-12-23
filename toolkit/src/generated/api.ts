@@ -1675,9 +1675,10 @@ const restart = ( options?: CallOptions) =>
 /**
  * A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
  * for the same backup, which goes on with the same check. If that failed in between, you hear it then.
- * Once there is a plan, asking again gives the same one. Then call `startRestore` or `cancelRestore`
- * within 15 minutes. Cancelling also works during the check. After that, a new check only starts when
- * the cancelled one has ended, and until then `plan` is `null` too.
+ * Once there is a plan, asking again gives the same one, or checks again if someone's access on this
+ * server changed since. Then call `startRestore` or `cancelRestore` within 15 minutes. Cancelling also
+ * works during the check. After that, a new check only starts when the cancelled one has ended, and until
+ * then `plan` is `null` too.
  * @summary Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It
 changes nothing. For admins, after their own password.
  */

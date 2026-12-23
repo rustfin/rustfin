@@ -5186,7 +5186,7 @@
     "/v1/restore": {
       "post": {
         "summary": "Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It\nchanges nothing. For admins, after their own password.",
-        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nfor the same backup, which goes on with the same check. If that failed in between, you hear it then.\nOnce there is a plan, asking again gives the same one. Then call `startRestore` or `cancelRestore`\nwithin 15 minutes. Cancelling also works during the check. After that, a new check only starts when\nthe cancelled one has ended, and until then `plan` is `null` too.",
+        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nfor the same backup, which goes on with the same check. If that failed in between, you hear it then.\nOnce there is a plan, asking again gives the same one, or checks again if someone's access on this\nserver changed since. Then call `startRestore` or `cancelRestore` within 15 minutes. Cancelling also\nworks during the check. After that, a new check only starts when the cancelled one has ended, and until\nthen `plan` is `null` too.",
         "operationId": "prepareRestore",
         "requestBody": {
           "content": {
