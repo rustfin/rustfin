@@ -92,15 +92,15 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 
 | Warning | What to do |
 |---|---|
-| `backups_on_same_disk` * | Set `folders.backups` to a folder on another disk: see the [backup guide](docs/backup.md) |
+| `backups_on_same_disk` * | Set `folders.backups` to a folder on another disk: see the [backup guide](docs/backup.md). The server only looks at its start, so restart it when a disk is attached or lost later |
 | `copy_is_behind`, `copy_is_newer` | See "The access record" in the [backup guide](docs/backup.md) |
 | `data_will_be_lost` * | The config folder is inside the container. Attach a folder or volume to `/config`. Docker set to keep containers on btrfs or zfs looks like a normal disk, so there this warning is missing |
 | `data_on_network_share` * | The database can break on a network share. Stop the server, move the config folder to a local disk, and name it in `folders.config` |
-| `weak_admin_password` | The server can only judge a password when it is set or used to sign in. That admin signs in once more, and sets a new password if the warning stays |
+| `weak_admin_password` | The server can only judge a password when it is set or used to sign in. That admin signs in once more, and sets a new password if the warning stays. Admins who are switched off don't count |
 | `outside_without_https` | Someone came from outside over plain `http://`, where others on the way can read passwords. It can also have been a stranger who tried the address: then your server can be reached that way. Let people in through a reverse proxy with HTTPS, and close the way around it. A trusted proxy that uses HTTPS already has to say so with `X-Forwarded-Proto`. If it was a network of your own, such as Tailscale, add it to `http.home_networks`. Goes away 7 days after the last visit. Visitors the server can't place don't count, which can be everyone in Docker |
 | `network_too_wide` * | `http.home_networks` or `http.trusted_proxies` has `0.0.0.0/0` or `::/0`, which is everyone. List only your own networks or proxies |
 | `security_update` | Update the server |
-| `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off |
+| `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |
 
 ### Updates
 

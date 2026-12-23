@@ -26,7 +26,7 @@ use crate::{
     updates,
 };
 
-const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+pub const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 const OUTSIDE_COUNTS_FOR: i64 = 7 * DAY;
 
 pub fn routes() -> OpenApiRouter<App> {
@@ -63,7 +63,7 @@ pub enum Warning {
     /// The data is on a network share, where the database can break.
     DataOnNetworkShare,
     /// An admin's password didn't meet the rule for admins when it was set or last used to sign in, or
-    /// it was never judged. There is one warning for each such admin.
+    /// it was never judged. There is one warning for each such admin who is switched on.
     #[serde(rename_all = "snake_case")]
     WeakAdminPassword {
         /// The admin's account.
@@ -93,7 +93,8 @@ pub enum Warning {
     /// The server looks for updates, but got no answer it could use for at least 7 days.
     #[serde(rename_all = "snake_case")]
     UpdateCheckFailing {
-        /// The first time it failed.
+        /// The first time it failed. It starts again after more than 25 hours without a look, as when the
+        /// server was off.
         since: i64,
     },
 }
@@ -115,7 +116,7 @@ impl Warning {
             Self::SecurityUpdate { version, .. } => return format!(
                 "The version that runs here has a security problem that is fixed in Rustfin {version}. Update the server."
             ),
-            Self::UpdateCheckFailing { .. } => "The server could not look for updates for at least 7 days, so it would not know about a security update. Check that it can reach api.github.com: the job \"look for updates\" says what went wrong.",
+            Self::UpdateCheckFailing { .. } => "The server could not look for updates for at least 7 days, so it would not know about a security update. Check that it can reach api.github.com: the job \"look for updates\" says what went wrong. Or set updates.check to false.",
         }
         .to_owned()
     }
@@ -141,7 +142,8 @@ impl SelfCheck {
     pub fn new(settings: &Settings) -> Self {
         let (http, folders) = (&settings.http, &settings.folders);
         let mut since_start = Vec::new();
-        // Once: a share that is gone can hold up whoever looks at it.
+        // Once, because a share that is gone can hold up whoever looks at it. So a disk that is attached or
+        // lost later needs a restart to be seen.
         let disk = |folder: &Path| fs::metadata(folder).map(|data| data.dev()).ok();
         if disk(&folders.config) == disk(&folders.backups()) {
             since_start.push(Warning::BackupsOnSameDisk);
@@ -201,9 +203,9 @@ impl SelfCheck {
         Ok(news)
     }
 
-    pub async fn watch(&self, app: &App) {
+    pub async fn watch(&self, app: &App, every: Duration) {
         loop {
-            sleep(LOOK_EVERY).await;
+            sleep(every).await;
             self.look(app).await;
         }
     }
@@ -215,6 +217,7 @@ async fn warnings(app: &App) -> sqlx::Result<Vec<Warning>> {
     let weak: Vec<(String, String)> = sqlx::query_as(
         "SELECT id, name FROM accounts
          WHERE role = 'admin' AND password_hash IS NOT NULL AND password_meets IS NOT 'admin'
+             AND id NOT IN (SELECT account_id FROM account_off)
          ORDER BY name_key",
     )
     .fetch_all(&app.db)
@@ -225,7 +228,13 @@ async fn warnings(app: &App) -> sqlx::Result<Vec<Warning>> {
         .fetch_optional(&app.db)
         .await?
         .flatten();
-    if let Some(last_at) = last.filter(|at| app.clock.now() - at < OUTSIDE_COUNTS_FOR) {
+    let now = app.clock.now();
+    if last.is_some_and(|at| at > now) {
+        // The clock was ahead then. Left like this, the warning would stay until that time and 7 days more.
+        app.self_check.outside_without_https(&app.db, now);
+    }
+    let last = last.map(|at| at.min(now));
+    if let Some(last_at) = last.filter(|at| now - at < OUTSIDE_COUNTS_FOR) {
         found.push(Warning::OutsideWithoutHttps { last_at });
     }
     found.extend(updates::warnings(app).await?);
@@ -340,6 +349,18 @@ mod tests {
             assert_eq!(server.other_warnings(&admin).await, [""; 0]);
         }
 
+        // Who is switched off can't sign in, so can't do anything about it.
+        judged(None).await;
+        let off = format!("POST /v1/accounts/{robin}/switch-off");
+        let on = off.replace("-off", "-on");
+        assert_eq!(server.ask(&admin, &off, Value::Null).await.status, 200);
+        assert_eq!(server.other_warnings(&admin).await, [""; 0]);
+        assert_eq!(server.ask(&admin, &on, Value::Null).await.status, 200);
+        assert_eq!(
+            server.other_warnings(&admin).await,
+            slice::from_ref(&expected)
+        );
+
         // One that is weak stays a warning until there is another.
         let weak = PASSWORD.into();
         let weak = server.app.passwords.make(&weak, "robin", Role::Regular);
@@ -354,6 +375,15 @@ mod tests {
         let new = json!({"current": PASSWORD, "new": "nine red kites over the hill"});
         let answer = server.ask(&token, "POST /v1/me/password", new).await;
         assert_eq!(answer.status, 204);
+        assert_eq!(server.other_warnings(&admin).await, [""; 0]);
+
+        // Without a password there is none to judge, and nobody who could sign in again.
+        judged(None).await;
+        sqlx::query("UPDATE accounts SET password_hash = NULL, password_stamp = NULL WHERE id = ?")
+            .bind(&robin)
+            .execute(&server.app.db)
+            .await
+            .unwrap();
         assert_eq!(server.other_warnings(&admin).await, [""; 0]);
     }
 
@@ -422,6 +452,8 @@ mod tests {
         assert!(second - first >= HOUR);
 
         server.start_again().await;
+        // The start gave it the real time, and this visit was an hour later.
+        server.app.clock.move_on(Duration::from_secs(60 * 60));
         assert_eq!(server.other_warnings(&admin).await, [expected(second)]);
         let left = second + 7 * DAY - server.app.clock.now();
         server
@@ -430,6 +462,27 @@ mod tests {
             .move_on(Duration::from_millis((left - HOUR) as u64));
         assert_eq!(server.other_warnings(&admin).await, [expected(second)]);
         server.app.clock.move_on(Duration::from_secs(60 * 60));
+        assert_eq!(server.other_warnings(&admin).await, [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_visit_while_the_clock_was_ahead_is_no_warning_for_longer() {
+        let mut server = TestServer::new().await;
+        let admin = server.admin().await;
+        let days = |days: u64| Duration::from_secs(days * 24 * 60 * 60);
+        server.app.clock.move_on(days(30));
+        server
+            .ask_from(OUTSIDE, "GET /v1/server", Value::Null, &[])
+            .await;
+        let ahead = saved_after(&server, 0).await;
+        // With the right time again.
+        server.start_again().await;
+        let found = server.other_warnings(&admin).await;
+        assert!(found[0]["last_at"].as_i64().unwrap() <= server.app.clock.now());
+        while saved(&server).await == Some(ahead) {
+            sleep(Duration::from_millis(5)).await;
+        }
+        server.app.clock.move_on(days(7));
         assert_eq!(server.other_warnings(&admin).await, [""; 0]);
     }
 
@@ -473,5 +526,17 @@ mod tests {
             judged(Some("admin")).await;
             assert_eq!(news().await, [""; 0]);
         }
+
+        // The server looks by itself again and again, not just once. A test that hangs here has failed.
+        let app = server.app.clone();
+        let watch = async move { app.self_check.watch(&app, Duration::from_millis(5)).await };
+        let watch = tokio::spawn(watch);
+        for count in [2, 1, 2] {
+            judged((count == 1).then_some("admin")).await;
+            while server.app.self_check.logged.lock().await.len() != count {
+                sleep(Duration::from_millis(5)).await;
+            }
+        }
+        watch.abort();
     }
 }

@@ -222,7 +222,7 @@ async fn serve(settings: Settings) -> Result<bool> {
     });
     let checks = tokio::spawn({
         let app = app.clone();
-        async move { app.self_check.watch(&app).await }
+        async move { app.self_check.watch(&app, self_check::LOOK_EVERY).await }
     });
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let stop = async move {

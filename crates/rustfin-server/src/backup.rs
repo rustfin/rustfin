@@ -727,6 +727,16 @@ mod tests {
         let invite = json!({"libraries": [films]});
         let answer = server.ask(&admin, "POST /v1/invites", invite).await;
         assert_eq!(answer.status, 201);
+        // Something about this machine: a visit from outside.
+        let visit = server.ask_from([203, 0, 113, 5], "GET /v1/server", Value::Null, &[]);
+        assert_eq!(visit.await.status, 200);
+        let is_saved = "SELECT count(*) FROM self_check";
+        while sqlx::query_scalar::<_, i64>(is_saved)
+            .fetch_one(&server.app.db)
+            .await
+            .unwrap()
+            == 0
+        {}
         db::upkeep(server.app.db.clone()).await.unwrap();
         let hashes: Vec<Vec<u8>> = sqlx::query_scalar(
             "SELECT token_hash FROM sessions UNION ALL SELECT token_hash FROM links",

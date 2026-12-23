@@ -561,6 +561,34 @@ fn it_asks_github_only_when_it_may_and_goes_on_without_certificates() {
     server.stop("-TERM");
 }
 
+#[tokio::test]
+async fn a_new_warning_is_in_the_log_right_after_the_look_for_updates() {
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = TempDir::new().unwrap();
+    let port = free_port();
+    let mut command = rustfin(dir.path(), port);
+    let proxy = format!("http://{}", github.local_addr().unwrap());
+    command.env("HTTPS_PROXY", proxy);
+    command.env("RUSTFIN_UPDATES__CHECK", "true");
+    let mut server = Server::run(&mut command, dir.path(), port);
+    // The look waits for its answer, and what comes next is after the look at the start.
+    let (asked, _) = github.accept().unwrap();
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    let db = database(dir.path()).await;
+    sqlx::query("UPDATE accounts SET password_meets = NULL")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    drop(asked);
+    let log = server.log.as_mut().unwrap().lines();
+    let mut until_done = log
+        .map(|line| line.unwrap())
+        .take_while(|line| !line.contains("job failed"));
+    assert!(until_done.any(|line| line.contains("An admin's password")));
+    server.stop("-TERM");
+}
+
 /// Reads an answer up to the end of its headers.
 fn read_head(answer: &mut impl BufRead) -> String {
     let mut head = String::new();
@@ -995,6 +1023,8 @@ async fn a_restore_killed_at_any_step_changes_nothing_or_everything() {
                 );
                 assert_eq!(change, before.1, "{step}: a restore is no change of access");
                 assert!(settings.contains("one.example"), "{step}: {settings}");
+                // The variable had it off when the backup was made.
+                assert!(settings.contains("check = false"), "{step}: {settings}");
                 // What was replaced is all there, and undoes it.
                 run(dir, &["restore", "replaced"], "yes");
                 Server::start(dir).stop("-TERM");

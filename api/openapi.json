@@ -9126,7 +9126,7 @@
           },
           {
             "type": "object",
-            "description": "An admin's password didn't meet the rule for admins when it was set or last used to sign in, or\nit was never judged. There is one warning for each such admin.",
+            "description": "An admin's password didn't meet the rule for admins when it was set or last used to sign in, or\nit was never judged. There is one warning for each such admin who is switched on.",
             "required": [
               "id",
               "name",
