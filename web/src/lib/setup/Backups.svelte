@@ -40,7 +40,11 @@
   function about(backup: Backup) {
     if (!backup.made_at) return m.backup_unreadable();
     const { made_at, name, version } = backup;
-    const facts = m.backup_about({ size: size(backup.size), version: version ?? "" });
+    // In place of a line that was there, so that no row moves.
+    const facts =
+      choosing === name
+        ? m.backup_choosing_about()
+        : m.backup_about({ size: size(backup.size), version: version ?? "" });
     return isReplaced(backup)
       ? m.backup_replaced_about({ time: moment(made_at), facts })
       : m.backup_file({ facts, name });
@@ -56,15 +60,20 @@
         isOver={!backup.made_at}
         problem={refused?.name === backup.name ? refused.message : undefined}
       >
-        <!-- Only one at a time: the others wait until this one is checked. -->
-        {#if backup.made_at && (!choosing || choosing === backup.name)}
+        {#if backup.made_at}
+          <!-- Only one at a time: the others wait until this one is checked. The chosen one keeps the focus. -->
           <button
             class="second"
             type="button"
-            aria-label={choosing ? undefined : m.backup_choose_name({ name: nameOf(backup) })}
+            disabled={!!choosing && choosing !== backup.name}
+            aria-disabled={choosing === backup.name}
+            aria-label={choosing === backup.name
+              ? m.backup_choosing_name()
+              : m.backup_choose_name({ name: nameOf(backup) })}
             onclick={once(() => take(backup.name))}
           >
-            {choosing ? m.backup_choosing() : m.backup_choose()}
+            <span class={{ isAway: choosing === backup.name }}>{m.backup_choose()}</span>
+            <span class={{ isAway: choosing !== backup.name }}>{m.backup_choosing()}</span>
           </button>
         {/if}
       </Row>
@@ -80,7 +89,20 @@
 <style>
   /* On a phone it stands under the words. */
   .second {
+    display: grid;
+    align-items: center;
     margin-block: var(--rf-space-s);
+  }
+
+  /* Both words in one place, so that the button is as wide with either. */
+  span {
+    grid-area: 1 / 1;
+  }
+
+  /* They keep their room, or everything below would move. */
+  .isAway,
+  button:disabled {
+    visibility: hidden;
   }
 
   ul + div {

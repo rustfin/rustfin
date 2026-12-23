@@ -12,11 +12,12 @@
     /** `no`: nothing was taken away. `yes`: something was, or nobody knows. Empty until it is answered. */
     answer: string;
     send: () => Promise<void>;
-    cancel: () => void;
+    cancel: () => Promise<void>;
   };
   let { plan, answer = $bindable(), send, cancel }: Props = $props();
 
   let isUnsure = $derived(answer === "yes");
+  let recordTime = $derived(moment(plan.record_at ?? 0));
   let gone = $derived(
     plan.gone_names.length === plan.gone
       ? m.restore_gone_names({ names: list(plan.gone_names) })
@@ -40,7 +41,7 @@
   {#if plan.asks}
     <Choice
       name="answer"
-      label={m.restore_question({ time: moment(plan.record_at ?? 0) })}
+      label={m.restore_question({ time: recordTime })}
       hint={m.restore_question_hint()}
       options={[
         { value: "no", label: m.restore_answer_no() },
@@ -51,7 +52,11 @@
   {/if}
   <!-- Always there: a screen reader only reads what appears in a place it knows. -->
   <div class="after" role="status">
-    {#if isUnsure}<p>{m.restore_all_off()}</p>{/if}
+    {#if isUnsure}
+      <p>{m.restore_all_off()}</p>
+    {:else if answer === "no"}
+      <p>{m.restore_all_back({ time: recordTime })}</p>
+    {/if}
     {#if isUnsure || plan.recovery_command}<p><Words text={m.restore_no_admin()} /></p>{/if}
   </div>
   <p class="hint">{m.restore_until({ time: moment(plan.answer_by) })}</p>
