@@ -116,7 +116,7 @@ test("a new machine starts from a backup, once the question is answered", async 
   await expect(title(page)).toBeFocused();
   const row = page.getByRole("listitem");
   await expect(row).toHaveCount(1);
-  await expect(row).toContainText(/\d+(\.\d)?\skB, Rustfin \d+\.\d+\.\d+, rustfin-[\d-]+\.zip/);
+  await expect(row).toContainText(/\d+(\.\d)?\skB, Rustfin \d+\.\d+\.\d+\srustfin-[\d-]+\.zip/);
   // It says which one, also to someone who only hears the button.
   await expect(choose(page)).toHaveAccessibleName(/^Choose: \w+\s\d+,\s\d{4},\s\d+:\d\d/);
   await choose(page).click();
@@ -412,7 +412,7 @@ test("a restore that fails changes nothing, and the page says so", async ({ page
   writeFileSync(join(own.config, "restore/rustfin.db"), "damaged in the meantime");
   delete own.settings.KILL_RUSTFIN_AT;
   await own.start();
-  await expect(title(page)).toHaveText("The restore failed", SOON);
+  await expect(title(page)).toHaveText("Restore failed", SOON);
   await expect(page.getByText("Nothing has changed.")).toBeVisible();
   await button(page, "Back to the backups").click();
   await expect(choose(page)).toBeVisible();
@@ -439,6 +439,9 @@ test("who isn't known to be at home reads the same as on the set-up page", async
   await page.goto("/set-up/restore");
   await expect(page.getByText("The server can't tell if you are at home. Run")).toBeVisible();
   await expect(field(page, "Setup code")).toHaveCount(0);
+  // The long command in it breaks, and the page doesn't grow.
+  await page.setViewportSize({ width: 320, height: 568 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   own.run("setup-code");
   await button(page, "Try again").click();
   await expect(field(page, "Setup code")).toBeVisible();
@@ -502,7 +505,7 @@ async function* everyState(page: Page, own: Server, old: Server, layout = "norma
   yield "restoring";
   await createClient({ baseUrl: own.url }).cancelSetupRestore({ code: own.code });
   await page.unroute("**/v1/setup");
-  await expect(title(page)).toHaveText("The restore failed", SOON);
+  await expect(title(page)).toHaveText("Restore failed", SOON);
   yield "failed";
   await page.unroute("**/v1/setup/restore/start");
   await button(page, "Back to the backups").click();
