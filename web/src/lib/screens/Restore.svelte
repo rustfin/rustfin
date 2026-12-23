@@ -70,7 +70,7 @@
   const letGo = () =>
     refusalOf(() =>
       ask((client) =>
-        client.cancelSetupRestore({ code }, { keepalive: true, signal: AbortSignal.timeout(3_000) }),
+        client.cancelSetupRestore({ code }, { keepalive: true, signal: AbortSignal.timeout(5_000) }),
       ),
     );
 
