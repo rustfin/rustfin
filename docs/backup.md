@@ -55,7 +55,7 @@ A backup is old the moment it is made. If you remove someone and then restore an
 rustfin restore <name>
 ```
 
-It first checks the backup and says what it would do: the date, who will be gone, and whether an admin will be able to sign in. Nothing changes until you answer, and after 15 minutes without an answer it stops. The backup has to be in the backups folder.
+It first checks the backup and says what it would do: the date, who will be gone, and whether an admin will be able to sign in. Nothing changes until you answer, and after 15 minutes without an answer it stops. A large backup can take several minutes to check, and the 15 minutes start after that. The backup has to be in the backups folder.
 
 After your yes, a running server stops answering, starts again with the restored data and is back within seconds. If another `rustfin` command is using the data, such as a backup, it waits for that first. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
 
@@ -65,7 +65,9 @@ Admins can also restore through `/v1/restore`.
 
 Put the backup and the `access-record-<server ID>.json` from beside it in the new server's backups folder. Open the server's address, and instead of setting it up, choose "Restore a backup instead". The page asks for the setup code, shows the backups, and says the same as the command before you decide.
 
-Until you answer, nobody can set the server up. Cancelling, leaving the page or 15 minutes without an answer end that. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
+A large backup can take several minutes to check. Leave the page open: it goes on by itself, also when the connection is gone for a moment.
+
+From the moment you choose a backup, nobody can set the server up. Cancelling, leaving the page or 15 minutes without an answer to the question end that. Cancelling also works during the check, from another browser with the setup code: set-up is free right away. The server still finishes that check and throws away what it finds, and until then no other backup can be checked. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
 
 The page waits while the server starts again. Then sign in with an account from the backup.
 
