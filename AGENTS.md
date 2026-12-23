@@ -112,10 +112,11 @@ docker build -t rustfin docker
   | `src/lib/layout.ts`, `tv.ts` | Choosing the TV layout, and its arrow keys |
   | `src/lib/session.svelte.ts` | Every call to the server (`ask`), who is signed in, live updates, and which page someone may see |
   | `src/lib/problem.ts` | The words for each refusal, by its code |
-  | `src/lib/Form.svelte`, `Field.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte` | What screens are made of |
+  | `src/lib/Form.svelte`, `Field.svelte`, `Choice.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte` | What screens are made of |
   | `src/lib/link-secret.ts`, `OpenedLink.svelte` | The secret of an invite or a reset link, and what its page says when the link doesn't work |
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
   | `src/lib/account/` | The parts of the signed-in page |
+  | `src/lib/setup/` | What the set-up page and the page that restores a backup share, and the parts of that one. `Page.svelte` goes around both, and says when setup is closed, refused or held by a restore |
   | `src/routes/` | One folder per address. It names a screen, and says who may see it |
   | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
   | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server. `server.ts` starts one: `server` is shared and set up, a test that changes something takes `testAlone`, which starts its own. `Server.proxy()` shows it at an address at home, on plain `http://` |
@@ -199,7 +200,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 - **New files** go in `FILES` in `backup.rs`. A restore takes these names only, in this order.
 - **A new column of the access record** goes in `Line` in `record.rs`, and `narrow` in `restore.rs` applies it: a person gets only what both sides allow. The test `every_column_of_the_record_counts` fails until both are done.
 - **A new key or certificate** never goes in a backup. The first one also adds to the plan of a restore what to type in again on a new machine.
-- There is one way to restore: `prepare`, `decide` (writes `ready.json`), and `finish` at the next start. The command, the setup page and `/v1` all take it. The table at the top of `restore.rs` says what each start does with what it finds. Put `step("...")` after anything new that writes to disk: a test kills the program at every step.
+- There is one way to restore: `prepare`, `decide` (writes `ready.json`), and `finish` at the next start. The command, the page for a new server (`Restore.svelte`) and `/v1` all take it. The table at the top of `restore.rs` says what each start does with what it finds. Put `step("...")` after anything new that writes to disk: a test kills the program at every step.
 - A command opens the database with `db::open_existing`, and as long as it has it open no restore swaps the data. So close it before you ask a question, and open it again after. Only `rustfin restore` keeps it: nobody else can restore then anyway.
 - Others may write in the backups folder. Make files there with `backup::new_file`, which follows no link, and read them with `backup::open_plain`, which waits for no pipe.
 - Applying the record writes the `access_record` table itself. That is the only place that may.
@@ -226,7 +227,7 @@ The server makes one by itself: the look for updates. Its address is fixed in `u
 6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.
 7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. A list that needs the password waits for a press, and loads again with `ask(..., true)`, which never opens the dialog: `Invites.svelte` does. Never show a status or a code.
 8. Put fields in `Form` and `Field`: they show what went wrong, how long to wait, and which field to correct. A command in a text goes between backticks.
-9. When a button goes away with what it changed, put the focus on the heading of its section.
+9. When a button goes away with what it changed, put the focus on the heading of its section. When a page goes on to its next step, give its `Frame` another title: the focus then goes there by itself.
 10. Add the screen and its dialogs to the accessibility and narrow phone tests in `e2e/`.
 
 ## Secrets and logs
