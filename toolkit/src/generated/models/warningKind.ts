@@ -46,6 +46,9 @@ export type WarningKind = {
   version: string;
 } | {
   kind: 'update_check_failing';
-  /** The first time it failed. */
+  /**
+     * The first time it failed. It starts again after more than 25 hours without a look, as when the
+     * server was off.
+     */
   since: number;
 };

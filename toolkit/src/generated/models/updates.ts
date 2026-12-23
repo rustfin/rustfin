@@ -17,7 +17,8 @@ export interface Updates {
      */
   checked_at?: number | null;
   /**
-     * The first time it failed after that. None: it works, or it didn't look yet.
+     * The first time it failed after that. It starts again after more than 25 hours without a look, as
+     * when the server was off. None: it works, or it didn't look yet.
      * @nullable
      */
   failing_since?: number | null;

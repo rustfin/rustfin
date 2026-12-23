@@ -6936,7 +6936,7 @@
             }
           },
           "503": {
-            "description": "No answer in time",
+            "description": "Too busy, or no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -8986,7 +8986,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The first time it failed after that. None: it works, or it didn't look yet."
+            "description": "The first time it failed after that. It starts again after more than 25 hours without a look, as\nwhen the server was off. None: it works, or it didn't look yet."
           },
           "is_on": {
             "type": "boolean",
@@ -9232,7 +9232,7 @@
               "since": {
                 "type": "integer",
                 "format": "int64",
-                "description": "The first time it failed."
+                "description": "The first time it failed. It starts again after more than 25 hours without a look, as when the\nserver was off."
               }
             }
           }
