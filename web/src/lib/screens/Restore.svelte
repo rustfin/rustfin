@@ -15,6 +15,12 @@
   import { moment } from "../words.ts";
   import Words from "../Words.svelte";
 
+  /** Longer than the server takes to say that it is still checking. */
+  const ANSWERS_WITHIN = 30_000;
+  const PAUSE = 1_000;
+  /** How long a check goes on without an answer from the server. */
+  const LOST_FOR = 60_000;
+
   const setup = new Setup();
   /** Stays here, for every step. */
   let code = $state("");
@@ -32,6 +38,7 @@
   let isStarting = false;
   /** It was sent, but no answer came, so nobody knows whether it started. */
   let mayHaveStarted = false;
+  /** During the check that runs now. */
   let hasLeft = false;
 
   const TITLES = {
@@ -56,15 +63,48 @@
     if (choosing) return;
     choosing = backup;
     ended = "";
+    hasLeft = false;
     try {
-      plan = await setup.use(() => ask((client) => client.prepareSetupRestore({ code, backup })));
+      const checked = await setup.use(() => check(backup));
+      if (!checked) return;
+      plan = checked;
       answer = "";
       mayHaveStarted = needsRecovery = false;
-      if (hasLeft) await letGo();
     } finally {
       choosing = undefined;
     }
   }
+
+  /**
+   * Asks until the backup is checked. The server says every 20 seconds that it isn't yet, so that nothing
+   * between here and there gives up on it. Returns nothing when the page was left.
+   */
+  async function check(backup: string) {
+    let lostFor = 0;
+    while (!hasLeft) {
+      const asked = Date.now();
+      try {
+        const signal = AbortSignal.timeout(ANSWERS_WITHIN);
+        const reply = await ask((client) =>
+          client.prepareSetupRestore({ code, backup }, { signal }),
+        );
+        // It heard of the leaving before it heard of this.
+        if (hasLeft) return void (await letGo());
+        if (reply.plan) return reply.plan;
+        lostFor = 0;
+        if (Date.now() - asked < PAUSE) await pause();
+      } catch (problem) {
+        const isLost =
+          problem instanceof Problem && ["no_answer", "service_unavailable"].includes(problem.code);
+        // A phone that sleeps stands still in the middle of a request. That is no hour without an answer.
+        lostFor += Math.min(Date.now() - asked, ANSWERS_WITHIN) + PAUSE;
+        if (!isLost || hasLeft || lostFor > LOST_FOR) throw problem;
+        await pause();
+      }
+    }
+  }
+
+  const pause = () => new Promise((resolve) => setTimeout(resolve, PAUSE));
 
   /** Also when the page is going away: `keepalive` lets the browser send it all the same. */
   const letGo = () =>
@@ -142,14 +182,14 @@
   /** Without this nobody could set the server up for 15 minutes. */
   async function leave() {
     hasLeft = true;
-    if (plan && !outcome && !isStarting) await letGo();
+    if ((choosing || plan) && !outcome && !isStarting) await letGo();
   }
   // The next page waits for it, or it would say that a backup is being restored.
   onNavigate(leave);
 </script>
 
-<!-- To another website, or a tab that is closed. A browser can also show this same page again. -->
-<svelte:window onpagehide={() => void leave()} onpageshow={() => (hasLeft = false)} />
+<!-- To another website, or a tab that is closed. -->
+<svelte:window onpagehide={() => void leave()} />
 
 <Page
   {setup}

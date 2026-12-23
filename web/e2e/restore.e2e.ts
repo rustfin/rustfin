@@ -319,48 +319,189 @@ test("leaving the question gives set-up free, whichever way", async ({ page, own
   await expect.poll(() => isRestoring(own)).toBe(false);
 });
 
-test("leaving while the backup is still checked gives set-up free too", async ({
+/** Checks stand still from now on, as with a large backup. Returns what lets them go on. */
+function holdChecks(server: Server) {
+  const file = join(server.config, "hold-check");
+  writeFileSync(file, "");
+  return () => rmSync(file);
+}
+
+for (const [way, leave, next] of [
+  ["back", (page: Page) => page.goBack(), "Set up Rustfin"],
+  [
+    "the link",
+    (page: Page) => page.getByRole("link", { name: "Set up a new server instead" }).click(),
+    "Set up Rustfin",
+  ],
+  ["another website", (page: Page) => page.goto("about:blank"), undefined],
+] as const)
+  test(`leaving during a long check gives set-up free at once: ${way}`, async ({
+    page,
+    own,
+    old,
+  }) => {
+    await move(old, own);
+    cpSync(join(own.backups, zipIn(own)), join(own.backups, "another.zip"));
+    await page.goto("/set-up");
+    await page.getByRole("link", { name: "Restore a backup instead" }).click();
+    await expect(title(page)).toHaveText("Restore a backup");
+    await field(page, "Setup code").fill(own.code);
+    await button(page, "Show backups").click();
+    const goOn = holdChecks(own);
+    await expect(choose(page)).toHaveCount(2);
+    const places = async () => {
+      await page.evaluate(() => document.fonts.ready);
+      const parts = await page.locator("h1, li, li button").all();
+      return Promise.all(parts.map((part) => part.boundingBox()));
+    };
+    const before = await places();
+    await choose(page).first().click();
+    const pressed = button(page, "Wait... This can take a while.");
+    await expect(pressed).toBeFocused();
+    await expect(pressed).toHaveAttribute("aria-disabled", "true");
+    await expect(page.getByRole("listitem").filter({ has: pressed })).toContainText(
+      "This can take a while.",
+    );
+    await expect(choose(page)).toHaveCount(0);
+    expect(await places()).toEqual(before);
+    await expect.poll(() => isRestoring(own)).toBe(true);
+    await leave(page);
+    if (next) await expect(title(page)).toHaveText(next);
+    await expect.poll(() => isRestoring(own)).toBe(false);
+    // The server still checks it, and that is in nobody's way.
+    await own.claim();
+    goOn();
+    await page.goto("/sign-in");
+    await expect(title(page)).toHaveText("Sign in");
+  });
+
+test("a check that the server only hears of after the page was left is cancelled too", async ({
   page,
   own,
   old,
 }) => {
   await move(old, own);
-  cpSync(join(own.backups, zipIn(own)), join(own.backups, "another.zip"));
-  await page.goto("/set-up");
-  await page.getByRole("link", { name: "Restore a backup instead" }).click();
-  await expect(title(page)).toHaveText("Restore a backup");
-  await field(page, "Setup code").fill(own.code);
-  await button(page, "Show backups").click();
-  // The server has checked it, and the answer is still on its way.
+  await openList(page, own);
   let arrive = () => {};
   const isLate = new Promise<void>((resolve) => (arrive = resolve));
   await page.route("**/v1/setup/restore", async (route) => {
-    const response = await route.fetch();
     await isLate;
-    await route.fulfill({ response });
+    await route.continue();
   });
-  await expect(choose(page)).toHaveCount(2);
-  const places = async () => {
-    await page.evaluate(() => document.fonts.ready);
-    const parts = await page.locator("h1, li, li button").all();
-    return Promise.all(parts.map((part) => part.boundingBox()));
-  };
-  const before = await places();
-  await choose(page).first().click();
-  const pressed = button(page, "Wait... This can take a while.");
-  await expect(pressed).toBeFocused();
-  await expect(pressed).toHaveAttribute("aria-disabled", "true");
-  await expect(page.getByRole("listitem").filter({ has: pressed })).toContainText(
-    "This can take a while.",
-  );
-  await expect(choose(page)).toHaveCount(0);
-  expect(await places()).toEqual(before);
-  await expect.poll(() => isRestoring(own)).toBe(true);
-  await page.goBack();
-  await expect(title(page)).toHaveText("A backup is being restored");
-  arrive();
-  await expect(title(page)).toHaveText("Set up Rustfin", SOON);
+  const cancelled = () => page.waitForResponse("**/v1/setup/restore/cancel");
+  await choose(page).click();
+  const [early] = await Promise.all([
+    cancelled(),
+    page.getByRole("link", { name: "Set up a new server instead" }).click(),
+  ]);
+  expect(early.status()).toBe(409);
+  const [late] = await Promise.all([cancelled(), arrive()]);
+  expect(late.status()).toBe(204);
   expect(await isRestoring(own)).toBe(false);
+});
+
+test("a page that was left between two questions doesn't ask again", async ({ page, own, old }) => {
+  await move(old, own);
+  await openList(page, own);
+  let asked = 0;
+  await page.route("**/v1/setup/restore", (route) => {
+    asked += 1;
+    return route.fulfill({ json: { plan: null } });
+  });
+  await Promise.all([page.waitForResponse("**/v1/setup/restore"), choose(page).click()]);
+  await page.getByRole("link", { name: "Set up a new server instead" }).click();
+  await expect(title(page)).toHaveText("Set up Rustfin");
+  const before = asked;
+  // Longer than the pause between two questions.
+  await page.waitForTimeout(1_500);
+  expect(asked).toBe(before);
+});
+
+test("a long check goes on until there is a plan, also when answers get lost", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openList(page, own);
+  const goOn = holdChecks(own);
+  const asked: number[] = [];
+  await page.route("**/v1/setup/restore", async (route) => {
+    asked.push(Date.now());
+    // The server's own answer after 20 seconds, but early.
+    if (asked.length <= 2) return route.fulfill({ json: { plan: null } });
+    if (asked.length === 3)
+      return route.fulfill({ status: 503, json: { error: "service_unavailable" } });
+    if (asked.length === 4) {
+      goOn();
+      // The plan is on its way, and gets lost.
+      await route.fetch();
+      return route.abort();
+    }
+    await expect(choose(page)).toHaveCount(0);
+    await expect(problem(page)).toHaveCount(0);
+    return route.continue();
+  });
+  await choose(page).click();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  expect(asked).toHaveLength(5);
+  // However fast the answers come, there is a pause between two questions.
+  for (const [i, at] of asked.slice(1).entries()) expect(at - asked[i]!).toBeGreaterThan(900);
+});
+
+test("after a minute without an answer the page says so, but a phone may sleep", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await page.clock.install();
+  await openList(page, own);
+  holdChecks(own);
+  let asked = 0;
+  await page.route("**/v1/setup/restore", async (route) => {
+    asked += 1;
+    if (asked === 1) {
+      // It arrives, and nothing comes back.
+      void route.fetch().catch(() => {});
+      await expect.poll(() => isRestoring(own)).toBe(true);
+    }
+    if (asked === 2) return route.fulfill({ json: { plan: null } });
+    // It stood still for an hour the first two times.
+    await page.clock.fastForward(asked < 4 ? 3_600_000 : 30_000);
+    await route.abort();
+  });
+  await choose(page).click();
+  await expect(title(page)).toHaveText("A backup is being restored", SOON);
+  expect(asked).toBe(4);
+  await button(page, "Cancel the restore").click();
+  await expect(title(page)).toHaveText("Choose a backup");
+  expect(await isRestoring(own)).toBe(false);
+});
+
+test("a second browser can cancel a check, and the first doesn't start it again", async ({
+  page,
+  own,
+  old,
+  browser,
+}) => {
+  await move(old, own);
+  await openList(page, own);
+  holdChecks(own);
+  await choose(page).click();
+  await expect.poll(() => isRestoring(own)).toBe(true);
+  const other = await otherPage(browser, own);
+  await other.goto("/set-up");
+  await expect(title(other)).toHaveText("A backup is being restored");
+  await field(other, "Setup code").fill(own.code);
+  await button(other, "Cancel the restore").click();
+  await expect(title(other)).toHaveText("Set up Rustfin");
+  await expect(problem(page.getByRole("listitem"))).toHaveText(
+    "The restore was cancelled. Nothing has changed.",
+  );
+  await expect(choose(page)).toBeVisible();
+  expect(await isRestoring(own)).toBe(false);
+  await other.context().close();
 });
 
 test("a second browser waits, goes on by itself, and can cancel", async ({
@@ -379,7 +520,7 @@ test("a second browser waits, goes on by itself, and can cancel", async ({
   // Nothing is taken away while someone types. The server refuses, and then the page says why.
   await button(other, "Set up").click();
   await expect(title(other)).toHaveText("A backup is being restored");
-  await expect(other.getByText("set-up opens again within 15 minutes")).toBeVisible();
+  await expect(other.getByText("within 15 minutes, set-up opens again")).toBeVisible();
   await expect(title(other)).toBeFocused();
   await field(other, "Setup code").fill("0000-0000-0000-0000");
   await button(other, "Cancel the restore").click();
@@ -519,21 +660,6 @@ test("a cancel that doesn't arrive can be sent again", async ({ page, own, old }
   expect(await isRestoring(own)).toBe(false);
 });
 
-test("a check that outlasts the server's limit can be cancelled", async ({ page, own, old }) => {
-  await move(old, own);
-  await openList(page, own);
-  // The server gives up on the answer, not on the check.
-  await page.route("**/v1/setup/restore", async (route) => {
-    await route.fetch();
-    await route.fulfill({ status: 503, json: { error: "service_unavailable" } });
-  });
-  await choose(page).click();
-  await expect(title(page)).toHaveText("A backup is being restored", SOON);
-  await button(page, "Cancel the restore").click();
-  await expect(title(page)).toHaveText("Choose a backup");
-  expect(await isRestoring(own)).toBe(false);
-});
-
 test("once it starts, neither Cancel nor leaving stops it", async ({ page, own, old }) => {
   await move(old, own);
   await openPlan(page, own);
@@ -613,8 +739,8 @@ async function* everyState(page: Page, own: Server, old: Server, layout = "norma
   yield "the list";
   // A new server knows nobody by name. This is how it looks when it does.
   await page.route("**/v1/setup/restore", async (route) => {
-    const plan = await (await route.fetch()).json();
-    await route.fulfill({ json: { ...plan, gone: 2, gone_names: ["sam", long] } });
+    const { plan } = await (await route.fetch()).json();
+    await route.fulfill({ json: { plan: { ...plan, gone: 2, gone_names: ["sam", long] } } });
   });
   await choose(page).click();
   await expect(page.getByText(`so they will be gone: sam and ${long}.`)).toBeVisible(SOON);

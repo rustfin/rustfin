@@ -37,7 +37,7 @@
 
   "held_title": "A backup is being restored",
   "held_text": "Until that is done, nobody can set up this server. This page goes on by itself.",
-  "held_until": "If nobody answers its last question, set-up opens again within 15 minutes. You can also cancel it.",
+  "held_until": "If nobody answers its last question within 15 minutes, set-up opens again. You can also cancel it.",
   "held_button": "Cancel the restore",
   "held_busy": "Cancelling...",
 
