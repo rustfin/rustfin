@@ -1073,7 +1073,7 @@ mod tests {
             .ask(&admin, "POST /v1/restore", json!({"backup": "old.zip"}))
             .await;
         assert_eq!(plan.status, 200, "{}", plan.body);
-        let answer = json!({"id": plan.body["id"]});
+        let answer = json!({"id": plan.body["plan"]["id"]});
         assert_eq!(
             server
                 .ask(&admin, "POST /v1/restore/start", answer)

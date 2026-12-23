@@ -34,7 +34,7 @@ use crate::{
     clock::{self, MINUTE},
     db,
     logging::Secret,
-    restore::{self, Plan, RestoreAnswer, RestoreStarted},
+    restore::{self, PreparedRestore, RestoreAnswer, RestoreStarted},
     self_check::Warning,
     settings::{Http, LogFormat, Settings},
     sign_in::{self, Me},
@@ -412,6 +412,8 @@ async fn set_up(
     sign_in::sign_in_new(&app, &visitor, &headers, (id, name), password).await
 }
 
+pub const ALREADY_SET_UP: &str = "This server is already set up. Sign in.";
+
 /// Whether this visitor may set the server up: it isn't yet, they are at home, and have the code.
 async fn may_set_up(
     app: &App,
@@ -422,9 +424,7 @@ async fn may_set_up(
 ) -> Result<(), Failure> {
     let status = Status::read(db).await?;
     if status.setup_done {
-        return Err(
-            Failure::from(ErrorCode::Conflict).message("This server is already set up. Sign in.")
-        );
+        return Err(Failure::from(ErrorCode::Conflict).message(ALREADY_SET_UP));
     }
     if let Some(refused) = status.refuses(app, visitor, headers) {
         return Err(Failure::from(ErrorCode::Forbidden).message(refused.message()));
@@ -484,8 +484,13 @@ struct SetupRestore {
 }
 
 /// Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.
-/// Needs the setup code. Nobody can set the server up until it is started or cancelled, or 15 minutes
-/// went by.
+/// Needs the setup code. Nobody can set the server up until it is started or cancelled, or the plan
+/// waited 15 minutes for an answer.
+///
+/// A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
+/// for the same backup, which goes on with the same check. If that failed in between, you hear it then.
+/// Once there is a plan, asking again gives the same one. After `cancelSetupRestore`, a new check only
+/// starts when the cancelled one has ended, and until then `plan` is `null` too.
 #[utoipa::path(
     post,
     path = "/setup/restore",
@@ -493,10 +498,10 @@ struct SetupRestore {
     security(()),
     request_body = SetupRestore,
     responses(
-        (status = 200, description = "What it would do", body = Plan),
+        (status = 200, description = "What it would do, or that it is still being checked", body = PreparedRestore),
         (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
         (status = 404, description = "No such backup", body = ApiError),
-        (status = 409, description = "Already set up, the backup can't be used, or another restore is running", body = ApiError),
+        (status = 409, description = "Already set up, the backup can't be used, another restore is running, or this one was cancelled", body = ApiError),
         (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,
@@ -507,11 +512,11 @@ async fn prepare_restore(
     State(app): State<App>,
     headers: HeaderMap,
     Input(sent): Input<SetupRestore>,
-) -> Result<Json<Plan>, Failure> {
+) -> Result<Json<PreparedRestore>, Failure> {
     let mut db = app.db.acquire().await?;
     may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
     drop(db);
-    restore::prepare_for(&app, sent.backup).await
+    restore::prepare_for(&app, sent.backup, true).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -562,7 +567,8 @@ async fn start_restore(
     restore::start_for(&app, answer, None, visitor.address).await
 }
 
-/// Cancel the prepared restore, so that the server can be set up again. Needs the setup code.
+/// Cancel the restore, also while the backup is still being checked, so that the server can be set up
+/// again. Needs the setup code.
 #[utoipa::path(
     post,
     path = "/setup/restore/cancel",
@@ -572,7 +578,7 @@ async fn start_restore(
     responses(
         (status = 204, description = "Cancelled: nothing has changed"),
         (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
-        (status = 409, description = "Already set up, or no restore waits for an answer", body = ApiError),
+        (status = 409, description = "Already set up, or no backup is being checked and no restore waits for an answer", body = ApiError),
         (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,

@@ -65,6 +65,7 @@ export * from './place';
 export * from './playbackEnding';
 export * from './playbackPass';
 export * from './playWay';
+export * from './preparedRestore';
 export * from './reason';
 export * from './recordFrom';
 export * from './refused';

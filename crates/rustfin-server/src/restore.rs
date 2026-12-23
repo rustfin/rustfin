@@ -15,7 +15,11 @@ use std::{
     io::{self, BufRead},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -24,8 +28,9 @@ use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool, types};
 use tokio::{
-    sync::{Mutex, oneshot},
+    sync::{Mutex, oneshot, watch},
     task::spawn_blocking,
+    time::{Instant, timeout_at},
 };
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -35,12 +40,13 @@ use crate::{
     activity::What,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Input, InputErrors},
     backup::{self, DATABASE, MANIFEST, Manifest, SETTINGS, read_json, refused},
-    clock::{self, MINUTE},
+    clock::{self, Clock, MINUTE},
     db,
     edit_settings::{self, replace},
     record::{self, Keeper, Line, Record, lock_file},
     sessions::ConfirmedAdmin,
     settings::Settings,
+    setup::ALREADY_SET_UP,
 };
 
 /// The folder with the data that the last restore replaced, and its name in the list of backups.
@@ -52,6 +58,9 @@ const OLD: &str = "old";
 const LOCK: &str = ".restore.lock";
 /// How long a prepared restore waits for an answer. Until then nobody can set the server up.
 const ANSWER_WITHIN: i64 = 15 * MINUTE;
+/// How long a request waits for a check. Well under `REQUEST_TIMEOUT` in `http.rs`, and under what proxies
+/// and phones allow: a large backup takes longer than any of them.
+const SAY_AFTER: Duration = Duration::from_secs(20);
 const RECOVERY: &str = "rustfin recover-admin <name>";
 const RUNNING: &str = "A restore is running already. Wait until it is done, or cancel it.";
 
@@ -73,6 +82,14 @@ fn step(_name: &str) {
         // SAFETY: it only sends this process a signal.
         unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
         std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// For the tests of a check that takes long: it stands still here for as long as they keep this file.
+async fn hold(_config: &Path) {
+    #[cfg(debug_assertions)]
+    while _config.join("hold-check").exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -408,10 +425,38 @@ struct Pending {
     _lock: File,
 }
 
+/// Tells everyone who waits for a check how it ended. Gone without a word: ask again.
+type Ended = watch::Sender<Option<Result<Plan, Failure>>>;
+
+/// How far the restore is that someone asked this server for.
+enum Stage {
+    Checks {
+        name: String,
+        ended: Ended,
+    },
+    /// It can't be stopped halfway, and until it ends the folder is in use. What it finds is thrown away.
+    Cancelled {
+        ended: Ended,
+    },
+    /// Nobody was waiting to hear it.
+    Refused {
+        name: String,
+        failure: Failure,
+    },
+    Waits {
+        name: String,
+        pending: Pending,
+    },
+}
+
 pub struct Restores {
     pub settings: Settings,
     keeper: Arc<Keeper>,
-    pending: Mutex<Option<Pending>>,
+    /// Never locked while a check runs, or while someone waits for one.
+    stage: Mutex<Option<Stage>>,
+    /// The same as `Stage::Cancelled`. For `is_running`, which can't wait for the lock: it is called inside
+    /// a write to the database, and `decide` waits for that write with the lock.
+    is_cancelled: AtomicBool,
 }
 
 fn exists(path: &Path) -> bool {
@@ -436,7 +481,8 @@ impl Restores {
         Self {
             settings: settings.clone(),
             keeper,
-            pending: Mutex::default(),
+            stage: Mutex::default(),
+            is_cancelled: AtomicBool::default(),
         }
     }
 
@@ -445,15 +491,18 @@ impl Restores {
     }
 
     /// Whether someone prepares a restore, waits for the answer, or has given it. Also in another
-    /// process, such as `rustfin restore`.
+    /// process, such as `rustfin restore`. A check that was cancelled doesn't count, though it still has
+    /// the file lock.
     pub fn is_running(&self) -> bool {
+        // Before the file lock: the check can end between the two.
+        let is_cancelled = self.is_cancelled.load(SeqCst);
         let config = &self.settings.folders.config;
         let is_free = || {
             lock_file(config, LOCK)?
                 .try_lock_shared()
                 .map_err(io::Error::from)
         };
-        is_decided(config) || is_free().is_err()
+        is_decided(config) || (!is_cancelled && is_free().is_err())
     }
 
     async fn lock(&self) -> Result<File> {
@@ -479,11 +528,16 @@ impl Restores {
 
     /// Unpacks and checks a backup beside today's data, which stays as it is. `live`: none when the
     /// database of this machine is damaged.
-    async fn prepare(&self, live: Option<&SqlitePool>, name: &str, now: i64) -> Result<Pending> {
+    async fn prepare(
+        &self,
+        live: Option<&SqlitePool>,
+        name: &str,
+        clock: &Clock,
+    ) -> Result<Pending> {
         let lock = self.lock().await?;
         let work = self.work();
         backup::new_folder(&work)?;
-        let prepared = self.prepare_in(&work, live, name, now, lock).await;
+        let prepared = self.prepare_in(&work, live, name, clock, lock).await;
         if prepared.is_err() {
             backup::remove_folder(&work)?;
         }
@@ -511,7 +565,7 @@ impl Restores {
         work: &Path,
         live: Option<&SqlitePool>,
         name: &str,
-        now: i64,
+        clock: &Clock,
         lock: File,
     ) -> Result<Pending> {
         let folders = &self.settings.folders;
@@ -530,6 +584,7 @@ impl Restores {
             spawn_blocking(move || backup::unpack(&from, &to)).await??
         };
         step("unpacked");
+        hold(&folders.config).await;
         let new = db::open_copy(&database).await?;
         backup::check_database(&new, &backup).await?;
         let taken = read_json(&work.join(SETTINGS))?;
@@ -561,7 +616,8 @@ impl Restores {
         let has_record = choice.from != RecordFrom::Nowhere;
         let plan = Plan {
             id: db::random_id(),
-            answer_by: now + ANSWER_WITHIN,
+            // From now, however long all of this took.
+            answer_by: clock.now() + ANSWER_WITHIN,
             backup_made_at: backup.made_at,
             record_from: choice.from,
             record_at: has_record.then_some(choice.record.changed_at),
@@ -648,18 +704,19 @@ impl Restores {
 
     /// Gives up a prepared restore that nobody answered.
     pub async fn expire(&self, now: i64) {
-        let mut pending = self.pending.lock().await;
-        if pending.as_ref().is_some_and(|p| now >= p.plan.answer_by) {
-            self.throw_away(&mut pending);
+        let mut stage = self.stage.lock().await;
+        let is_late = |s: &mut Stage| matches!(s, Stage::Waits { pending, .. } if now >= pending.plan.answer_by);
+        if let Some(Stage::Waits { pending, .. }) = stage.take_if(is_late) {
+            self.throw_away(pending);
         }
     }
 
-    fn throw_away(&self, pending: &mut Option<Pending>) {
+    fn throw_away(&self, pending: Pending) {
         // First the folder, then the lock.
         if let Err(error) = backup::remove_folder(&self.work()) {
             tracing::warn!(%error, "can't remove a restore that was given up");
         }
-        *pending = None;
+        drop(pending);
     }
 
     /// Stops the server once a restore is decided, here or by a command.
@@ -935,17 +992,17 @@ pub async fn restore_by_command(settings: Settings, name: String) -> Result<()> 
     };
     let restores = Restores::new(&settings, Arc::new(Keeper::new(&settings.folders)));
     let pending = restores
-        .prepare(live.as_deref(), &name, clock::now())
+        .prepare(live.as_deref(), &name, &Clock::default())
         .await?;
     let question = describe(&pending.plan);
     println!("{question}");
     let Some(answer) = read_answer() else {
-        restores.throw_away(&mut Some(pending));
+        restores.throw_away(pending);
         bail!("no answer in 15 minutes, so nothing was restored");
     };
     let is_yes = answer == "yes";
     if !is_yes && !(pending.plan.asks && answer == "no") {
-        restores.throw_away(&mut Some(pending));
+        restores.throw_away(pending);
         println!("Nothing was restored.");
         return Ok(());
     }
@@ -1021,32 +1078,117 @@ pub fn routes() -> OpenApiRouter<App> {
 
 const CANT_USE: &str = "This backup can't be restored: it is damaged, or not a backup of Rustfin. Nothing has changed. The server's log says more.";
 
-/// Unpacks a backup and says what restoring it would do, for the setup page and for admins.
-pub async fn prepare_for(app: &App, name: String) -> Result<Json<Plan>, Failure> {
-    let folders = &app.restores.settings.folders;
-    app.restores.expire(app.clock.now()).await;
-    let is_there = match &*name {
-        REPLACED => folders.config.join(REPLACED).join(MANIFEST).exists(),
-        name => backup::find(folders, name).is_ok(),
-    };
-    if !is_there {
-        return Err(backup::no_backup());
+/// How far a check is.
+#[derive(Serialize, ToSchema)]
+pub struct PreparedRestore {
+    /// None: it is still being checked. Ask again for the same backup.
+    plan: Option<Plan>,
+}
+
+/// Checks a backup and says what restoring it would do, for the setup page and for admins. Whoever asks
+/// for the same one again joins the check, or gets the same plan. `is_setup`: the caller only had the
+/// setup code, which counts for nothing once the server is set up.
+pub async fn prepare_for(
+    app: &App,
+    name: String,
+    is_setup: bool,
+) -> Result<Json<PreparedRestore>, Failure> {
+    let restores = &app.restores;
+    let until = Instant::now() + SAY_AFTER;
+    loop {
+        // Each time: it can happen while this waits for a cancelled check to end.
+        if is_setup && is_set_up(&mut *app.db.acquire().await?).await? {
+            return Err(Failure::from(ErrorCode::Conflict).message(ALREADY_SET_UP));
+        }
+        restores.expire(app.clock.now()).await;
+        let mut stage = restores.stage.lock().await;
+        let mut ended = match &*stage {
+            Some(Stage::Waits { name: is, pending }) if *is == name => {
+                let plan = Some(pending.plan.clone());
+                return Ok(Json(PreparedRestore { plan }));
+            }
+            Some(Stage::Checks { name: is, ended }) if *is == name => ended.subscribe(),
+            Some(Stage::Cancelled { ended }) => ended.subscribe(),
+            Some(Stage::Waits { .. } | Stage::Checks { .. }) => {
+                return Err(Failure::from(ErrorCode::Conflict).message(RUNNING));
+            }
+            Some(Stage::Refused { .. }) | None => {
+                if let Some(Stage::Refused { name: is, failure }) = stage.take()
+                    && is == name
+                {
+                    return Err(failure);
+                }
+                let folders = &restores.settings.folders;
+                let is_there = match &*name {
+                    REPLACED => folders.config.join(REPLACED).join(MANIFEST).exists(),
+                    name => backup::find(folders, name).is_ok(),
+                };
+                if !is_there {
+                    return Err(backup::no_backup());
+                }
+                let (tell, ended) = watch::channel(None);
+                *stage = Some(Stage::Checks {
+                    name: name.clone(),
+                    ended: tell,
+                });
+                // Its own task, so a visitor who leaves can't stop it halfway.
+                tokio::spawn(check(app.clone(), name.clone()));
+                ended
+            }
+        };
+        drop(stage);
+        let is_late = timeout_at(until, ended.changed()).await.is_err();
+        // Under the lock, or a check that ends right now could take us for someone who still listens.
+        let stage = restores.stage.lock().await;
+        if let Some(answer) = ended.borrow().clone() {
+            return answer.map(|plan| Json(PreparedRestore { plan: Some(plan) }));
+        }
+        drop(ended);
+        drop(stage);
+        if is_late {
+            return Ok(Json(PreparedRestore { plan: None }));
+        }
     }
-    // Its own task, so a visitor who leaves can't stop it halfway.
-    let app = app.clone();
-    let prepared = tokio::spawn(async move {
-        let restores = &app.restores;
-        let pending = restores
-            .prepare(Some(&app.db), &name, app.clock.now())
-            .await;
-        let pending = pending.map_err(|error| backup::failed(error, CANT_USE))?;
-        let plan = pending.plan.clone();
-        *restores.pending.lock().await = Some(pending);
-        Ok(Json(plan))
+}
+
+async fn check(app: App, name: String) {
+    let preparing = tokio::spawn({
+        let (app, name) = (app.clone(), name.clone());
+        async move {
+            let restores = &app.restores;
+            restores.prepare(Some(&app.db), &name, &app.clock).await
+        }
     });
-    prepared
-        .await
-        .map_err(|_| Failure::from(ErrorCode::InternalServerError))?
+    let prepared = match preparing.await {
+        Ok(prepared) => prepared.map_err(|error| backup::failed(error, CANT_USE)),
+        // A fault of ours must not hold everything until the next start.
+        Err(_) => Err(ErrorCode::InternalServerError.into()),
+    };
+    let restores = &app.restores;
+    let mut stage = restores.stage.lock().await;
+    let Some(Stage::Checks { ended, .. }) = stage.take() else {
+        if let Ok(pending) = prepared {
+            restores.throw_away(pending);
+        }
+        // Only now, when the file lock is free.
+        restores.is_cancelled.store(false, SeqCst);
+        return;
+    };
+    let answer = match prepared {
+        Ok(pending) => {
+            let plan = pending.plan.clone();
+            *stage = Some(Stage::Waits { name, pending });
+            Ok(plan)
+        }
+        Err(failure) => {
+            if ended.receiver_count() == 0 {
+                let failure = failure.clone();
+                *stage = Some(Stage::Refused { name, failure });
+            }
+            Err(failure)
+        }
+    };
+    ended.send_replace(Some(answer));
 }
 
 /// What the last page says.
@@ -1075,11 +1217,12 @@ pub async fn start_for(
 ) -> Result<Json<RestoreStarted>, Failure> {
     let restores = &app.restores;
     restores.expire(app.clock.now()).await;
-    let mut waiting = restores.pending.lock().await;
-    let asks = match &*waiting {
-        Some(pending) if pending.plan.id == answer.id => pending.plan.asks,
+    // Until it is decided, so that a second click waits here.
+    let mut stage = restores.stage.lock().await;
+    let asks = match &*stage {
+        Some(Stage::Waits { pending, .. }) if pending.plan.id == answer.id => pending.plan.asks,
         // The second click.
-        None if is_decided(&restores.settings.folders.config) => {
+        _ if is_decided(&restores.settings.folders.config) => {
             return Err(
                 Failure::from(ErrorCode::Conflict).message("The restore is running already.")
             );
@@ -1095,7 +1238,9 @@ pub async fn start_for(
             "Say whether nothing was revoked since the date of the access record.",
         ));
     }
-    let pending = waiting.take().ok_or(ErrorCode::InternalServerError)?;
+    let Some(Stage::Waits { pending, .. }) = stage.take() else {
+        return Err(ErrorCode::InternalServerError.into());
+    };
     let is_confirmed = answer.nothing_revoked == Some(true);
     let decided = restores.decide(pending, Some(&app.db), is_confirmed, by, Some(address));
     let recovery_command = decided.await.map_err(|error| {
@@ -1107,15 +1252,30 @@ pub async fn start_for(
     Ok(Json(RestoreStarted { recovery_command }))
 }
 
-/// Cancels the restore that waits for an answer here.
+/// Cancels the restore that this server checks, or that waits for an answer here.
 pub async fn cancel_for(app: &App) -> Result<StatusCode, Failure> {
-    let mut waiting = app.restores.pending.lock().await;
-    if waiting.is_none() {
-        return Err(
-            Failure::from(ErrorCode::Conflict).message("No restore waits for an answer here.")
-        );
+    let restores = &app.restores;
+    let mut stage = restores.stage.lock().await;
+    match stage.take() {
+        Some(Stage::Checks { ended, .. }) => {
+            // Whoever waits for it hears so, or they would start it again.
+            let failure = Failure::from(ErrorCode::Conflict)
+                .message("The restore was cancelled. Nothing has changed.");
+            ended.send_replace(Some(Err(failure)));
+            *stage = Some(Stage::Cancelled {
+                ended: Ended::default(),
+            });
+            restores.is_cancelled.store(true, SeqCst);
+        }
+        Some(Stage::Waits { pending, .. }) => restores.throw_away(pending),
+        Some(Stage::Refused { .. }) => {}
+        other => {
+            *stage = other;
+            return Err(
+                Failure::from(ErrorCode::Conflict).message("No restore waits for an answer here.")
+            );
+        }
     }
-    app.restores.throw_away(&mut waiting);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1128,17 +1288,22 @@ struct RestoreChoice {
 }
 
 /// Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It
-/// changes nothing. Then call `startRestore` or `cancelRestore` within 15 minutes. For admins, after
-/// their own password.
+/// changes nothing. For admins, after their own password.
+///
+/// A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
+/// for the same backup, which goes on with the same check. If that failed in between, you hear it then.
+/// Once there is a plan, asking again gives the same one. Then call `startRestore` or `cancelRestore`
+/// within 15 minutes. Cancelling also works during the check. After that, a new check only starts when
+/// the cancelled one has ended, and until then `plan` is `null` too.
 #[utoipa::path(
     post,
     path = "/restore",
     operation_id = "prepareRestore",
     request_body = RestoreChoice,
     responses(
-        (status = 200, description = "What it would do", body = Plan),
+        (status = 200, description = "What it would do, or that it is still being checked", body = PreparedRestore),
         (status = 404, description = "No such backup", body = ApiError),
-        (status = 409, description = "The backup can't be used, or another restore is running", body = ApiError),
+        (status = 409, description = "The backup can't be used, another restore is running, or this one was cancelled", body = ApiError),
         GuardErrors,
         InputErrors,
         CommonErrors,
@@ -1148,8 +1313,8 @@ async fn prepare(
     _by: ConfirmedAdmin,
     State(app): State<App>,
     Input(sent): Input<RestoreChoice>,
-) -> Result<Json<Plan>, Failure> {
-    prepare_for(&app, sent.backup).await
+) -> Result<Json<PreparedRestore>, Failure> {
+    prepare_for(&app, sent.backup, false).await
 }
 
 /// Restore the prepared backup. For admins, after their own password.
@@ -1178,14 +1343,14 @@ async fn start(
     start_for(&app, sent, Some(who), by.session.address).await
 }
 
-/// Cancel the prepared restore. For admins, after their own password.
+/// Cancel the restore, also while the backup is still being checked. For admins, after their own password.
 #[utoipa::path(
     delete,
     path = "/restore",
     operation_id = "cancelRestore",
     responses(
         (status = 204, description = "Cancelled: nothing has changed"),
-        (status = 409, description = "No restore waits for an answer", body = ApiError),
+        (status = 409, description = "No backup is being checked, and no restore waits for an answer", body = ApiError),
         GuardErrors,
         CommonErrors,
     )
@@ -1268,7 +1433,8 @@ mod tests {
             let plan = self
                 .ask("POST /v1/restore", json!({"backup": name}))
                 .await
-                .body;
+                .body["plan"]
+                .take();
             let answer = json!({"id": plan["id"], "nothing_revoked": nothing_revoked});
             let started = self.ask("POST /v1/restore/start", answer).await.body;
             self.server.start_again().await;
@@ -1671,13 +1837,14 @@ mod tests {
     }
 
     async fn restore_new(server: &mut TestServer, name: &str, answer: Value) -> (Value, Value) {
-        let plan = with_code(server, "POST /v1/setup/restore", json!({"backup": name})).await;
+        let mut plan = with_code(server, "POST /v1/setup/restore", json!({"backup": name})).await;
         assert_eq!(plan.status, 200, "{}", plan.body);
-        let sent = json!({"id": plan.body["id"], "nothing_revoked": answer});
+        let plan = plan.body["plan"].take();
+        let sent = json!({"id": plan["id"], "nothing_revoked": answer});
         let started = with_code(server, "POST /v1/setup/restore/start", sent).await;
         assert_eq!(started.status, 200, "{}", started.body);
         server.start_again().await;
-        (plan.body, started.body)
+        (plan, started.body)
     }
 
     #[tokio::test]
@@ -1905,7 +2072,8 @@ mod tests {
         let mut server = new_machine(old).await;
         let plan = with_code(&server, "POST /v1/setup/restore", json!({"backup": backup}))
             .await
-            .body;
+            .body["plan"]
+            .take();
         let sent = json!({"id": plan["id"], "nothing_revoked": true});
         with_code(&server, "POST /v1/setup/restore/start", sent).await;
         // Until the server stops, nobody can set it up.
@@ -1971,7 +2139,11 @@ mod tests {
         let plan = prepare().await;
         assert_eq!((plan.status, restoring().await), (200, json!(true)));
         assert_eq!(set_up().await.status, 409);
-        assert_eq!(prepare().await.status, 409, "two at once");
+        assert_eq!(
+            prepare().await.body,
+            plan.body,
+            "an answer that got lost can be asked for again"
+        );
         let cancelled = with_code(&server, "POST /v1/setup/restore/cancel", json!({})).await;
         assert_eq!((cancelled.status, restoring().await), (204, json!(false)));
         assert!(!server.config().join(WORK).exists());
@@ -1986,7 +2158,7 @@ mod tests {
         .await;
         assert_eq!((bad.status, restoring().await), (409, json!(false)));
 
-        let plan = prepare().await.body;
+        let plan = prepare().await.body["plan"].take();
         server.app.clock.move_on(Duration::from_secs(14 * 60 + 50));
         assert_eq!(set_up().await.status, 409);
         server.app.clock.move_on(Duration::from_secs(10));
@@ -1999,6 +2171,229 @@ mod tests {
         assert_eq!(set_up().await.status, 200, "the same code");
     }
 
+    /// A new machine whose checks stand still until `go_on`, and two names for the same backup.
+    struct Slow {
+        server: TestServer,
+        names: [String; 2],
+    }
+
+    impl Slow {
+        async fn new() -> Self {
+            let old = TestServer::new().await;
+            let name = old.back_up().await;
+            let server = new_machine(&old).await;
+            let backups = server.backups();
+            fs::copy(backups.join(&name), backups.join("other.zip")).unwrap();
+            let slow = Self {
+                server,
+                names: [name, "other.zip".to_owned()],
+            };
+            slow.stand_still();
+            slow
+        }
+
+        fn stand_still(&self) {
+            fs::write(self.server.config().join("hold-check"), "").unwrap();
+        }
+
+        fn go_on(&self) {
+            fs::remove_file(self.server.config().join("hold-check")).unwrap();
+        }
+
+        async fn prepare(&self, which: usize) -> Answer {
+            let sent = json!({"backup": self.names[which]});
+            with_code(&self.server, "POST /v1/setup/restore", sent).await
+        }
+
+        async fn cancel(&self) -> u16 {
+            let what = "POST /v1/setup/restore/cancel";
+            with_code(&self.server, what, json!({})).await.status
+        }
+
+        async fn is_restoring(&self) -> bool {
+            let answer = self.server.ask_with("GET /v1/setup", Value::Null, &[]);
+            answer.await.body["restoring"] == true
+        }
+
+        async fn until(&self, is_so: impl Fn(Option<&Stage>) -> bool) {
+            while !is_so(self.server.app.restores.stage.lock().await.as_ref()) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+
+        /// Until this many wait for the check.
+        async fn until_asked_by(&self, count: usize) {
+            self.until(|stage| match stage {
+                Some(Stage::Checks { ended, .. } | Stage::Cancelled { ended }) => {
+                    ended.receiver_count() == count
+                }
+                _ => false,
+            })
+            .await;
+        }
+
+        /// Asks, and lets the seconds pass at once when it waits.
+        async fn prepare_in_vain(&self, which: usize) {
+            let (answer, ()) = tokio::join!(self.prepare(which), async {
+                self.until_asked_by(1).await;
+                tokio::time::pause();
+            });
+            tokio::time::resume();
+            assert_eq!(
+                (answer.status, answer.body),
+                (200, json!({"plan": null})),
+                "before the server's own limit"
+            );
+        }
+
+        /// The check that stands still will fail.
+        async fn damage(&self) {
+            let database = self.server.config().join(WORK).join(DATABASE);
+            while !database.exists() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            // Another file in its place: the first may still be written.
+            fs::remove_file(&database).unwrap();
+            fs::write(database, "damaged in the meantime").unwrap();
+        }
+
+        fn is_locked(&self) -> bool {
+            let lock = lock_file(self.server.config(), LOCK).unwrap();
+            lock.try_lock().is_err()
+        }
+    }
+
+    #[tokio::test]
+    async fn asking_again_joins_a_long_check_and_gets_the_same_plan() {
+        let slow = Slow::new().await;
+        slow.prepare_in_vain(0).await;
+        assert!(slow.is_restoring().await);
+        assert_eq!(slow.prepare(1).await.status, 409, "another one");
+        // The time to answer only starts when there is something to answer.
+        slow.server.app.clock.move_on(Duration::from_secs(20 * 60));
+        let (one, two, ()) = tokio::join!(slow.prepare(0), slow.prepare(0), async {
+            slow.until_asked_by(2).await;
+            slow.go_on();
+        });
+        assert!(one.body["plan"]["id"].is_string(), "{}", one.body);
+        assert_eq!(one.body, two.body);
+        assert_eq!(one.body, slow.prepare(0).await.body);
+        assert_eq!(slow.prepare(1).await.status, 409, "another one");
+        slow.server
+            .app
+            .clock
+            .move_on(Duration::from_secs(14 * 60 + 30));
+        assert!(slow.is_restoring().await);
+        slow.server.app.clock.move_on(Duration::from_secs(30));
+        assert!(!slow.is_restoring().await);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_nobody_heard_is_kept_for_one_who_asks_again() {
+        let slow = Slow::new().await;
+        let fail = async || {
+            slow.stand_still();
+            slow.prepare_in_vain(0).await;
+            slow.damage().await;
+            slow.go_on();
+            slow.until(|stage| matches!(stage, Some(Stage::Refused { .. })))
+                .await;
+            assert!(!slow.is_restoring().await);
+        };
+        fail().await;
+        let refused = slow.prepare(0).await;
+        assert_eq!(refused.body["message"], CANT_USE);
+        // The next one gets a check of its own.
+        assert!(slow.prepare(0).await.body["plan"].is_object());
+        assert_eq!(slow.cancel().await, 204);
+
+        fail().await;
+        assert!(slow.prepare(1).await.body["plan"].is_object());
+        assert_eq!(slow.cancel().await, 204);
+        assert!(slow.prepare(0).await.body["plan"].is_object());
+        assert_eq!(slow.cancel().await, 204);
+
+        fail().await;
+        assert_eq!(slow.cancel().await, 204);
+        assert!(slow.prepare(0).await.body["plan"].is_object());
+        assert_eq!(slow.cancel().await, 204);
+
+        // Everyone who waits hears it, and then it isn't kept.
+        slow.stand_still();
+        let (one, two, ()) = tokio::join!(slow.prepare(0), slow.prepare(0), async {
+            slow.until_asked_by(2).await;
+            slow.damage().await;
+            slow.go_on();
+        });
+        assert_eq!(one.body["message"], CANT_USE);
+        assert_eq!(one.body, two.body);
+        assert!(slow.prepare(0).await.body["plan"].is_object());
+    }
+
+    #[tokio::test]
+    async fn a_check_that_is_cancelled_holds_nothing_and_never_becomes_a_plan() {
+        let slow = Slow::new().await;
+        let (joined, ()) = tokio::join!(slow.prepare(0), async {
+            slow.until_asked_by(1).await;
+            assert_eq!(slow.cancel().await, 204);
+        });
+        assert_eq!(joined.status, 409, "or it would start it again");
+        assert!(!slow.is_restoring().await);
+        assert_eq!(slow.cancel().await, 409, "there is nothing left to cancel");
+        // Its files are still being written, so nobody else may start.
+        assert!(slow.is_locked());
+        for which in [0, 1] {
+            slow.prepare_in_vain(which).await;
+            assert!(!slow.is_restoring().await);
+        }
+        // Only a new check of the same backup has a plan now.
+        slow.damage().await;
+        let (again, ()) = tokio::join!(slow.prepare(0), async {
+            slow.until_asked_by(1).await;
+            slow.go_on();
+        });
+        assert!(again.body["plan"].is_object(), "{}", again.body);
+        assert!(slow.is_restoring().await);
+    }
+
+    #[tokio::test]
+    async fn a_server_set_up_during_a_cancelled_check_stays_as_it_is() {
+        let slow = Slow::new().await;
+        slow.prepare_in_vain(0).await;
+        let sent = json!({"name": "robin", "password": ADMIN_PASSWORD});
+        let set_up = async || with_code(&slow.server, "POST /v1/setup", sent.clone()).await;
+        assert_eq!(set_up().await.status, 409);
+        assert_eq!(slow.cancel().await, 204);
+        // Someone else, who only knows the setup code, waits for a check of their own.
+        let (late, ()) = tokio::join!(slow.prepare(1), async {
+            slow.until_asked_by(1).await;
+            assert_eq!(set_up().await.status, 200);
+            slow.go_on();
+        });
+        assert_eq!(late.body["message"], ALREADY_SET_UP);
+        slow.until(|stage| stage.is_none()).await;
+        assert!(!is_decided(slow.server.config()) && !slow.server.config().join(WORK).exists());
+        assert!(!slow.is_locked());
+        assert_eq!(off(&slow.server).await, json!({"robin": []}));
+        // And a check from now on counts again.
+        let robin = slow.server.sign_in("robin", ADMIN_PASSWORD).await;
+        let chosen = json!({"backup": slow.names[0]});
+        let plan = slow.server.ask(&robin, "POST /v1/restore", chosen).await;
+        assert!(plan.body["plan"].is_object(), "{}", plan.body);
+        assert!(slow.server.app.restores.is_running());
+    }
+
+    #[tokio::test]
+    async fn a_restore_by_another_process_refuses_ours() {
+        let slow = Slow::new().await;
+        let lock = lock_file(slow.server.config(), LOCK).unwrap();
+        lock.try_lock().unwrap();
+        assert!(slow.is_restoring().await);
+        assert_eq!(slow.prepare(0).await.body["message"], RUNNING);
+        assert_eq!(slow.cancel().await, 409);
+        assert!(slow.is_restoring().await);
+    }
+
     /// The command that makes an admin doesn't ask whether a restore is waiting.
     #[tokio::test]
     async fn a_new_admin_is_never_wiped_by_a_restore_that_was_prepared_before() {
@@ -2008,9 +2403,13 @@ mod tests {
         let name = json!({"backup": backup});
         let plan = with_code(&server, "POST /v1/setup/restore", name)
             .await
-            .body;
+            .body["plan"]
+            .take();
         server.recover("robin").await;
-        let pending = server.app.restores.pending.lock().await.take().unwrap();
+        let stage = server.app.restores.stage.lock().await.take();
+        let Some(Stage::Waits { pending, .. }) = stage else {
+            panic!("there is no plan");
+        };
         assert_eq!(json!(pending.plan.id), plan["id"]);
         let decided = server
             .app
@@ -2098,7 +2497,10 @@ mod tests {
         let restores = &full.server.app.restores;
         let error = db::open_existing(full.server.config()).await.unwrap_err();
         assert!(db::is_damaged(&error));
-        let pending = restores.prepare(None, &backup, clock::now()).await.unwrap();
+        let pending = restores
+            .prepare(None, &backup, &Clock::default())
+            .await
+            .unwrap();
         assert_eq!(pending.plan.record_from, RecordFrom::ThisMachine);
         restores
             .decide(pending, None, true, None, None)
@@ -2117,13 +2519,14 @@ mod tests {
     async fn restore(server: &mut TestServer, name: &str) -> Value {
         let admin = server.admin().await;
         let chosen = json!({"backup": name});
-        let plan = server.ask(&admin, "POST /v1/restore", chosen).await;
+        let mut plan = server.ask(&admin, "POST /v1/restore", chosen).await;
         assert_eq!(plan.status, 200, "{}", plan.body);
-        let answer = json!({"id": plan.body["id"]});
+        let plan = plan.body["plan"].take();
+        let answer = json!({"id": plan["id"]});
         let started = server.ask(&admin, "POST /v1/restore/start", answer).await;
         assert_eq!(started.status, 200, "{}", started.body);
         server.start_again().await;
-        plan.body
+        plan
     }
 
     /// Whether robin is marked as removed, and gets in once an admin has allowed everyone.
@@ -2231,7 +2634,8 @@ mod tests {
             let chosen = json!({"backup": new});
             let plan = with_code(&machine, "POST /v1/setup/restore", chosen)
                 .await
-                .body;
+                .body["plan"]
+                .take();
             assert_eq!(
                 (&plan["record_from"], &plan["gone"]),
                 (&json!(from), &json!(0))
@@ -2286,7 +2690,7 @@ mod tests {
         let admin = server.admin().await;
         let backup = server.back_up().await;
         let chosen = json!({"backup": backup});
-        let plan = server.ask(&admin, "POST /v1/restore", chosen).await.body;
+        let plan = server.ask(&admin, "POST /v1/restore", chosen).await.body["plan"].take();
         assert_eq!(plan["recovery_command"], Value::Null);
         let new = json!({"current": ADMIN_PASSWORD, "new": NEW_PASSWORD});
         let changed = server.ask(&admin, "POST /v1/me/password", new).await;

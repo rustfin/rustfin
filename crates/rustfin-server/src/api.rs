@@ -296,7 +296,7 @@ impl ApiError {
 }
 
 /// What a handler returns when it can't do what was asked. It becomes an `ApiError`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Failure {
     pub error: ErrorCode,
     pub message: Option<&'static str>,

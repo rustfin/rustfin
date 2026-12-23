@@ -49,9 +49,9 @@ import type {
   PasswordWasReset,
   PinChange,
   PlaybackPass,
+  PreparedRestore,
   RestoreAnswer,
   RestoreChoice,
-  RestorePlan,
   RestoreStarted,
   RestoredAccount,
   Server,
@@ -751,7 +751,7 @@ export const getRestartUrl = () => {
 
 
 
-export type prepareRestoreResponse = ResponseOf<{ 200: RestorePlan; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+export type prepareRestoreResponse = ResponseOf<{ 200: PreparedRestore; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getPrepareRestoreUrl = () => {
 
@@ -883,7 +883,7 @@ export const getListSetupBackupsUrl = () => {
 
 
 
-export type prepareSetupRestoreResponse = ResponseOf<{ 200: RestorePlan; 400: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+export type prepareSetupRestoreResponse = ResponseOf<{ 200: PreparedRestore; 400: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getPrepareSetupRestoreUrl = () => {
 
@@ -1673,9 +1673,13 @@ const restart = ( options?: CallOptions) =>
   });
 
 /**
+ * A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
+ * for the same backup, which goes on with the same check. If that failed in between, you hear it then.
+ * Once there is a plan, asking again gives the same one. Then call `startRestore` or `cancelRestore`
+ * within 15 minutes. Cancelling also works during the check. After that, a new check only starts when
+ * the cancelled one has ended, and until then `plan` is `null` too.
  * @summary Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It
-changes nothing. Then call `startRestore` or `cancelRestore` within 15 minutes. For admins, after
-their own password.
+changes nothing. For admins, after their own password.
  */
 const prepareRestore = (restoreChoice: RestoreChoice, options?: CallOptions) =>
   execute<prepareRestoreResponse>({
@@ -1687,7 +1691,7 @@ const prepareRestore = (restoreChoice: RestoreChoice, options?: CallOptions) =>
   });
 
 /**
- * @summary Cancel the prepared restore. For admins, after their own password.
+ * @summary Cancel the restore, also while the backup is still being checked. For admins, after their own password.
  */
 const cancelRestore = ( options?: CallOptions) =>
   execute<cancelRestoreResponse>({
@@ -1803,9 +1807,13 @@ const listSetupBackups = (setupCode: SetupCode, options?: CallOptions) =>
   });
 
 /**
+ * A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
+ * for the same backup, which goes on with the same check. If that failed in between, you hear it then.
+ * Once there is a plan, asking again gives the same one. After `cancelSetupRestore`, a new check only
+ * starts when the cancelled one has ended, and until then `plan` is `null` too.
  * @summary Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.
-Needs the setup code. Nobody can set the server up until it is started or cancelled, or 15 minutes
-went by.
+Needs the setup code. Nobody can set the server up until it is started or cancelled, or the plan
+waited 15 minutes for an answer.
  */
 const prepareSetupRestore = (setupRestore: SetupRestore, options?: CallOptions) =>
   execute<prepareSetupRestoreResponse>({
@@ -1817,7 +1825,8 @@ const prepareSetupRestore = (setupRestore: SetupRestore, options?: CallOptions) 
   });
 
 /**
- * @summary Cancel the prepared restore, so that the server can be set up again. Needs the setup code.
+ * @summary Cancel the restore, also while the backup is still being checked, so that the server can be set up
+again. Needs the setup code.
  */
 const cancelSetupRestore = (setupCode: SetupCode, options?: CallOptions) =>
   execute<cancelSetupRestoreResponse>({

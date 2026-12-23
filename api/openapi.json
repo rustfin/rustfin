@@ -5185,7 +5185,8 @@
     },
     "/v1/restore": {
       "post": {
-        "summary": "Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It\nchanges nothing. Then call `startRestore` or `cancelRestore` within 15 minutes. For admins, after\ntheir own password.",
+        "summary": "Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It\nchanges nothing. For admins, after their own password.",
+        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nfor the same backup, which goes on with the same check. If that failed in between, you hear it then.\nOnce there is a plan, asking again gives the same one. Then call `startRestore` or `cancelRestore`\nwithin 15 minutes. Cancelling also works during the check. After that, a new check only starts when\nthe cancelled one has ended, and until then `plan` is `null` too.",
         "operationId": "prepareRestore",
         "requestBody": {
           "content": {
@@ -5199,11 +5200,11 @@
         },
         "responses": {
           "200": {
-            "description": "What it would do",
+            "description": "What it would do, or that it is still being checked",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RestorePlan"
+                  "$ref": "#/components/schemas/PreparedRestore"
                 }
               }
             }
@@ -5249,7 +5250,7 @@
             }
           },
           "409": {
-            "description": "The backup can't be used, or another restore is running",
+            "description": "The backup can't be used, another restore is running, or this one was cancelled",
             "content": {
               "application/json": {
                 "schema": {
@@ -5311,7 +5312,7 @@
         }
       },
       "delete": {
-        "summary": "Cancel the prepared restore. For admins, after their own password.",
+        "summary": "Cancel the restore, also while the backup is still being checked. For admins, after their own password.",
         "operationId": "cancelRestore",
         "responses": {
           "204": {
@@ -5338,7 +5339,7 @@
             }
           },
           "409": {
-            "description": "No restore waits for an answer",
+            "description": "No backup is being checked, and no restore waits for an answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -6209,7 +6210,8 @@
     },
     "/v1/setup/restore": {
       "post": {
-        "summary": "Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.\nNeeds the setup code. Nobody can set the server up until it is started or cancelled, or 15 minutes\nwent by.",
+        "summary": "Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.\nNeeds the setup code. Nobody can set the server up until it is started or cancelled, or the plan\nwaited 15 minutes for an answer.",
+        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nfor the same backup, which goes on with the same check. If that failed in between, you hear it then.\nOnce there is a plan, asking again gives the same one. After `cancelSetupRestore`, a new check only\nstarts when the cancelled one has ended, and until then `plan` is `null` too.",
         "operationId": "prepareSetupRestore",
         "requestBody": {
           "content": {
@@ -6223,11 +6225,11 @@
         },
         "responses": {
           "200": {
-            "description": "What it would do",
+            "description": "What it would do, or that it is still being checked",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RestorePlan"
+                  "$ref": "#/components/schemas/PreparedRestore"
                 }
               }
             }
@@ -6263,7 +6265,7 @@
             }
           },
           "409": {
-            "description": "Already set up, the backup can't be used, or another restore is running",
+            "description": "Already set up, the backup can't be used, another restore is running, or this one was cancelled",
             "content": {
               "application/json": {
                 "schema": {
@@ -6340,7 +6342,7 @@
     },
     "/v1/setup/restore/cancel": {
       "post": {
-        "summary": "Cancel the prepared restore, so that the server can be set up again. Needs the setup code.",
+        "summary": "Cancel the restore, also while the backup is still being checked, so that the server can be set up\nagain. Needs the setup code.",
         "operationId": "cancelSetupRestore",
         "requestBody": {
           "content": {
@@ -6377,7 +6379,7 @@
             }
           },
           "409": {
-            "description": "Already set up, or no restore waits for an answer",
+            "description": "Already set up, or no backup is being checked and no restore waits for an answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -8524,6 +8526,23 @@
           "id": {
             "type": "string",
             "description": "Of the playback session, for `getPlayback`, `stopPlayback` and `renewPass`."
+          }
+        }
+      },
+      "PreparedRestore": {
+        "type": "object",
+        "description": "How far a check is.",
+        "properties": {
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RestorePlan",
+                "description": "None: it is still being checked. Ask again for the same backup."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

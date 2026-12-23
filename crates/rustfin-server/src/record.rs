@@ -657,7 +657,10 @@ mod tests {
             let plan = server.ask(&admin, "POST /v1/restore", chosen).await;
             assert_eq!(plan.status, 200, "{}", plan.body);
             server.ask(&admin, "DELETE /v1/restore", Value::Null).await;
-            plan.body["record_from"].as_str().unwrap().to_owned()
+            plan.body["plan"]["record_from"]
+                .as_str()
+                .unwrap()
+                .to_owned()
         };
         let admins = |copy: &Record| {
             let mut lines = copy.accounts.iter();
