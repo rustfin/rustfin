@@ -1328,7 +1328,7 @@
       },
       "post": {
         "summary": "Make a backup: the accounts and all else in the database, and the settings that aren't about this\nmachine. Never sign-ins, links, or keys and certificates. For admins, after their own password.",
-        "description": "It answers when the backup is done. With a very large database that can take longer than a request\nmay (`service_unavailable`): the backup is made all the same, and then it is in the list.",
+        "description": "It answers when the backup is done. With a very large database that can take longer than a request\nmay (`service_unavailable`): the backup is made all the same, and then it is in the list. A server that\nis told to stop also finishes it first, unless it is killed meanwhile: Docker does that after 10 seconds.",
         "operationId": "addBackup",
         "responses": {
           "201": {
@@ -5186,7 +5186,7 @@
     "/v1/restore": {
       "post": {
         "summary": "Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It\nchanges nothing. For admins, after their own password.",
-        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nfor the same backup, which goes on with the same check. If that failed in between, you hear it then.\nOnce there is a plan, asking again gives the same one, or checks again if someone's access on this\nserver changed since. Then call `startRestore` or `cancelRestore` within 15 minutes. Cancelling also\nworks during the check. After that, a new check only starts when the cancelled one has ended, and until\nthen `plan` is `null` too.",
+        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nwith the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you\nhear it then. Once there is a plan, asking again gives the same one, or checks again if someone's access\non this server changed since. Another attempt for the same backup joins too. Then call `startRestore` or\n`cancelRestore` within 15 minutes. Cancelling also works during the check. A cancelled attempt is refused\nfrom then on: the server remembers the last 100, until it stops. A new one waits until the cancelled\ncheck has ended, and until then `plan` is `null` too.",
         "operationId": "prepareRestore",
         "requestBody": {
           "content": {
@@ -5312,11 +5312,34 @@
         }
       },
       "delete": {
-        "summary": "Cancel the restore, also while the backup is still being checked. For admins, after their own password.",
+        "summary": "Cancel a restore, also while the backup is still being checked. For admins, after their own password.",
+        "description": "With an `attempt` only that one ends, now or when it only arrives later. A restore that another attempt\nwants too goes on.",
         "operationId": "cancelRestore",
+        "parameters": [
+          {
+            "name": "attempt",
+            "in": "query",
+            "description": "The `attempt` of `prepareRestore`. None: the restore ends for everyone who wants it.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
         "responses": {
           "204": {
-            "description": "Cancelled: nothing has changed"
+            "description": "Cancelled. With an `attempt` also when there was nothing to cancel"
+          },
+          "400": {
+            "description": "Something after the ? is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "401": {
             "description": "Not signed in",
@@ -5339,7 +5362,7 @@
             }
           },
           "409": {
-            "description": "No backup is being checked, and no restore waits for an answer",
+            "description": "The restore has started already. Without an `attempt` also: no backup is being checked, and no restore waits for an answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -5350,6 +5373,16 @@
           },
           "413": {
             "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not an `attempt`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6211,7 +6244,7 @@
     "/v1/setup/restore": {
       "post": {
         "summary": "Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.\nNeeds the setup code. Nobody can set the server up until it is started or cancelled, or the plan\nwaited 15 minutes for an answer.",
-        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nfor the same backup, which goes on with the same check. If that failed in between, you hear it then.\nOnce there is a plan, asking again gives the same one. After `cancelSetupRestore`, a new check only\nstarts when the cancelled one has ended, and until then `plan` is `null` too.",
+        "description": "A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again\nwith the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you\nhear it then. Once there is a plan, asking again gives the same one. Another attempt for the same backup\njoins too. An attempt that `cancelSetupRestore` ended is refused from then on: the server remembers the\nlast 100, until it stops. A new one waits until the cancelled check has ended, and until then `plan` is\n`null` too.",
         "operationId": "prepareSetupRestore",
         "requestBody": {
           "content": {
@@ -6342,13 +6375,14 @@
     },
     "/v1/setup/restore/cancel": {
       "post": {
-        "summary": "Cancel the restore, also while the backup is still being checked, so that the server can be set up\nagain. Needs the setup code.",
+        "summary": "Cancel a restore, also while the backup is still being checked, so that the server can be set up again.\nNeeds the setup code.",
+        "description": "With an `attempt` only that one ends, now or when it only arrives later. A restore that another attempt\nwants too goes on.",
         "operationId": "cancelSetupRestore",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SetupCode"
+                "$ref": "#/components/schemas/SetupRestoreCancel"
               }
             }
           },
@@ -6356,7 +6390,7 @@
         },
         "responses": {
           "204": {
-            "description": "Cancelled: nothing has changed"
+            "description": "Cancelled. With an `attempt` also when there was nothing to cancel"
           },
           "400": {
             "description": "Not valid JSON",
@@ -6379,7 +6413,7 @@
             }
           },
           "409": {
-            "description": "Already set up, or no backup is being checked and no restore waits for an answer",
+            "description": "Already set up, or the restore has started already. Without an `attempt` also: no backup is being checked, and no restore waits for an answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -8599,9 +8633,15 @@
       "RestoreChoice": {
         "type": "object",
         "required": [
+          "attempt",
           "backup"
         ],
         "properties": {
+          "attempt": {
+            "type": "string",
+            "description": "A random ID that the app makes up for each try, and sends again each time it asks again.",
+            "pattern": "^[A-Za-z0-9_-]{16,64}$"
+          },
           "backup": {
             "type": "string",
             "description": "The `name` of a backup in the list.",
@@ -8811,13 +8851,41 @@
         "type": "object",
         "required": [
           "code",
+          "attempt",
           "backup"
         ],
         "properties": {
+          "attempt": {
+            "type": "string",
+            "description": "A random ID that the app makes up for each try, and sends again each time it asks again.",
+            "pattern": "^[A-Za-z0-9_-]{16,64}$"
+          },
           "backup": {
             "type": "string",
             "description": "The `name` of a backup in the list.",
             "maxLength": 255
+          },
+          "code": {
+            "type": "string",
+            "description": "The setup code from the server's console.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetupRestoreCancel": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "attempt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `attempt` of `prepareSetupRestore`. None: the restore ends for everyone who wants it.",
+            "pattern": "^[A-Za-z0-9_-]{16,64}$"
           },
           "code": {
             "type": "string",

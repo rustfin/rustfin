@@ -478,6 +478,9 @@ struct SetupRestore {
     /// The setup code from the server's console.
     #[schema(value_type = String, max_length = 64)]
     code: Secret,
+    /// A random ID that the app makes up for each try, and sends again each time it asks again.
+    #[schema(pattern = "^[A-Za-z0-9_-]{16,64}$")]
+    attempt: String,
     /// The `name` of a backup in the list.
     #[schema(max_length = 255)]
     backup: String,
@@ -488,9 +491,11 @@ struct SetupRestore {
 /// waited 15 minutes for an answer.
 ///
 /// A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
-/// for the same backup, which goes on with the same check. If that failed in between, you hear it then.
-/// Once there is a plan, asking again gives the same one. After `cancelSetupRestore`, a new check only
-/// starts when the cancelled one has ended, and until then `plan` is `null` too.
+/// with the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you
+/// hear it then. Once there is a plan, asking again gives the same one. Another attempt for the same backup
+/// joins too. An attempt that `cancelSetupRestore` ended is refused from then on: the server remembers the
+/// last 100, until it stops. A new one waits until the cancelled check has ended, and until then `plan` is
+/// `null` too.
 #[utoipa::path(
     post,
     path = "/setup/restore",
@@ -516,7 +521,7 @@ async fn prepare_restore(
     let mut db = app.db.acquire().await?;
     may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
     drop(db);
-    restore::prepare_for(&app, sent.backup, true).await
+    restore::prepare_for(&app, sent.attempt, sent.backup, true).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -567,18 +572,32 @@ async fn start_restore(
     restore::start_for(&app, answer, None, visitor.address).await
 }
 
-/// Cancel the restore, also while the backup is still being checked, so that the server can be set up
-/// again. Needs the setup code.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetupRestoreCancel {
+    /// The setup code from the server's console.
+    #[schema(value_type = String, max_length = 64)]
+    code: Secret,
+    /// The `attempt` of `prepareSetupRestore`. None: the restore ends for everyone who wants it.
+    #[schema(pattern = "^[A-Za-z0-9_-]{16,64}$")]
+    attempt: Option<String>,
+}
+
+/// Cancel a restore, also while the backup is still being checked, so that the server can be set up again.
+/// Needs the setup code.
+///
+/// With an `attempt` only that one ends, now or when it only arrives later. A restore that another attempt
+/// wants too goes on.
 #[utoipa::path(
     post,
     path = "/setup/restore/cancel",
     operation_id = "cancelSetupRestore",
     security(()),
-    request_body = SetupCode,
+    request_body = SetupRestoreCancel,
     responses(
-        (status = 204, description = "Cancelled: nothing has changed"),
+        (status = 204, description = "Cancelled. With an `attempt` also when there was nothing to cancel"),
         (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
-        (status = 409, description = "Already set up, or no backup is being checked and no restore waits for an answer", body = ApiError),
+        (status = 409, description = "Already set up, or the restore has started already. Without an `attempt` also: no backup is being checked, and no restore waits for an answer", body = ApiError),
         (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,
@@ -588,12 +607,12 @@ async fn cancel_restore(
     visitor: Visitor,
     State(app): State<App>,
     headers: HeaderMap,
-    Input(sent): Input<SetupCode>,
+    Input(sent): Input<SetupRestoreCancel>,
 ) -> Result<StatusCode, Failure> {
     let mut db = app.db.acquire().await?;
     may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
     drop(db);
-    restore::cancel_for(&app).await
+    restore::cancel_for(&app, sent.attempt).await
 }
 
 fn check_code(app: &App, visitor: &Visitor, typed: &Secret) -> Result<(), Failure> {

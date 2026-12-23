@@ -76,6 +76,11 @@ impl Tv {
     }
 }
 
+/// What to send to prepare a restore, as a new attempt.
+pub fn choice(backup: &str) -> Value {
+    json!({"attempt": crate::db::random_id(), "backup": backup})
+}
+
 impl TestServer {
     /// With `alex`, an admin.
     pub async fn new() -> Self {

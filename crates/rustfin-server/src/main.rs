@@ -46,10 +46,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use tokio::{
-    runtime::Runtime,
-    signal::unix::{SignalKind, signal},
-};
+use tokio::signal::unix::{SignalKind, signal};
 
 use settings::Settings;
 
@@ -57,7 +54,6 @@ use settings::Settings;
 const REQUESTS_GRACE: Duration = Duration::from_secs(4);
 const JOBS_GRACE: Duration = Duration::from_secs(4);
 const DATABASE_GRACE: Duration = Duration::from_secs(1);
-const FILES_GRACE: Duration = Duration::from_millis(500);
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -154,16 +150,8 @@ fn main() -> ExitCode {
 }
 
 /// Returns whether to start again.
-fn serve(settings: Settings) -> Result<bool> {
-    let runtime = Runtime::new()?;
-    let starts_again = runtime.block_on(serve_until_stopped(settings));
-    // By itself it would wait until a large backup is unpacked. Everything that writes files can be cut off
-    // anywhere: a power cut does the same.
-    runtime.shutdown_timeout(FILES_GRACE);
-    starts_again
-}
-
-async fn serve_until_stopped(settings: Settings) -> Result<bool> {
+#[tokio::main]
+async fn serve(settings: Settings) -> Result<bool> {
     // Listened for from the start: in a container nothing else would act on a stop during startup.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -190,6 +178,8 @@ async fn serve_until_stopped(settings: Settings) -> Result<bool> {
         return Ok(true);
     }
     let db = db::open(&settings.folders.config).await?;
+
+    backup::clean_up(&settings.folders, &backup::server_id(&db).await?);
 
     let app = api::App::new(&settings, db.clone());
     app.record.save(&db).await?;
@@ -236,6 +226,7 @@ async fn serve_until_stopped(settings: Settings) -> Result<bool> {
         let app = app.clone();
         async move { app.self_check.watch(&app, self_check::LOOK_EVERY).await }
     });
+    let (stopping, backups) = (app.restores.clone(), app.backups.clone());
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let stop = async move {
         tokio::select! {
@@ -245,6 +236,7 @@ async fn serve_until_stopped(settings: Settings) -> Result<bool> {
         }
         tracing::info!("stopping");
         live.stop();
+        stopping.stop().await;
     };
     http::serve(listener, router, stop, REQUESTS_GRACE).await?;
     // They hold connections to the database.
@@ -252,6 +244,12 @@ async fn serve_until_stopped(settings: Settings) -> Result<bool> {
         task.abort();
     }
     jobs.stop(JOBS_GRACE).await;
+    // Without a limit, because it was promised. Docker ends it after 10 seconds all the same, and then the
+    // next start cleans up.
+    if backups.try_write().is_err() {
+        tracing::info!("waiting until a backup is made");
+        let _ = backups.write().await;
+    }
     if tokio::time::timeout(DATABASE_GRACE, db.close())
         .await
         .is_err()

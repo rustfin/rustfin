@@ -15,6 +15,7 @@ import type {
   ApiError,
   ApiKey,
   Backup,
+  CancelRestoreParams,
   CheckedLink,
   Credentials,
   Device,
@@ -59,6 +60,7 @@ import type {
   SettingChange,
   SetupCode,
   SetupRestore,
+  SetupRestoreCancel,
   SetupRestoreStart,
   SetupStatus,
   StillIn,
@@ -763,14 +765,14 @@ export const getPrepareRestoreUrl = () => {
 
 
 
-export type cancelRestoreResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+export type cancelRestoreResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
 
-export const getCancelRestoreUrl = () => {
-
-
+export const getCancelRestoreUrl = (params?: CancelRestoreParams,) => {
 
 
-  return `/v1/restore`
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/restore?${stringifiedParams}` : `/v1/restore`
 }
 
 
@@ -1146,7 +1148,8 @@ const listBackups = ( options?: CallOptions) =>
 
 /**
  * It answers when the backup is done. With a very large database that can take longer than a request
- * may (`service_unavailable`): the backup is made all the same, and then it is in the list.
+ * may (`service_unavailable`): the backup is made all the same, and then it is in the list. A server that
+ * is told to stop also finishes it first, unless it is killed meanwhile: Docker does that after 10 seconds.
  * @summary Make a backup: the accounts and all else in the database, and the settings that aren't about this
 machine. Never sign-ins, links, or keys and certificates. For admins, after their own password.
  */
@@ -1674,11 +1677,12 @@ const restart = ( options?: CallOptions) =>
 
 /**
  * A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
- * for the same backup, which goes on with the same check. If that failed in between, you hear it then.
- * Once there is a plan, asking again gives the same one, or checks again if someone's access on this
- * server changed since. Then call `startRestore` or `cancelRestore` within 15 minutes. Cancelling also
- * works during the check. After that, a new check only starts when the cancelled one has ended, and until
- * then `plan` is `null` too.
+ * with the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you
+ * hear it then. Once there is a plan, asking again gives the same one, or checks again if someone's access
+ * on this server changed since. Another attempt for the same backup joins too. Then call `startRestore` or
+ * `cancelRestore` within 15 minutes. Cancelling also works during the check. A cancelled attempt is refused
+ * from then on: the server remembers the last 100, until it stops. A new one waits until the cancelled
+ * check has ended, and until then `plan` is `null` too.
  * @summary Prepare a restore: checks the backup beside today's data, and says what restoring it would do. It
 changes nothing. For admins, after their own password.
  */
@@ -1692,11 +1696,13 @@ const prepareRestore = (restoreChoice: RestoreChoice, options?: CallOptions) =>
   });
 
 /**
- * @summary Cancel the restore, also while the backup is still being checked. For admins, after their own password.
+ * With an `attempt` only that one ends, now or when it only arrives later. A restore that another attempt
+ * wants too goes on.
+ * @summary Cancel a restore, also while the backup is still being checked. For admins, after their own password.
  */
-const cancelRestore = ( options?: CallOptions) =>
+const cancelRestore = (params?: CancelRestoreParams, options?: CallOptions) =>
   execute<cancelRestoreResponse>({
-    url: getCancelRestoreUrl(),
+    url: getCancelRestoreUrl(params),
     method: 'DELETE',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
@@ -1809,9 +1815,11 @@ const listSetupBackups = (setupCode: SetupCode, options?: CallOptions) =>
 
 /**
  * A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
- * for the same backup, which goes on with the same check. If that failed in between, you hear it then.
- * Once there is a plan, asking again gives the same one. After `cancelSetupRestore`, a new check only
- * starts when the cancelled one has ended, and until then `plan` is `null` too.
+ * with the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you
+ * hear it then. Once there is a plan, asking again gives the same one. Another attempt for the same backup
+ * joins too. An attempt that `cancelSetupRestore` ended is refused from then on: the server remembers the
+ * last 100, until it stops. A new one waits until the cancelled check has ended, and until then `plan` is
+ * `null` too.
  * @summary Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.
 Needs the setup code. Nobody can set the server up until it is started or cancelled, or the plan
 waited 15 minutes for an answer.
@@ -1826,14 +1834,16 @@ const prepareSetupRestore = (setupRestore: SetupRestore, options?: CallOptions) 
   });
 
 /**
- * @summary Cancel the restore, also while the backup is still being checked, so that the server can be set up
-again. Needs the setup code.
+ * With an `attempt` only that one ends, now or when it only arrives later. A restore that another attempt
+ * wants too goes on.
+ * @summary Cancel a restore, also while the backup is still being checked, so that the server can be set up again.
+Needs the setup code.
  */
-const cancelSetupRestore = (setupCode: SetupCode, options?: CallOptions) =>
+const cancelSetupRestore = (setupRestoreCancel: SetupRestoreCancel, options?: CallOptions) =>
   execute<cancelSetupRestoreResponse>({
     url: getCancelSetupRestoreUrl(),
     method: 'POST',
-    body: setupCode,
+    body: setupRestoreCancel,
     contentType: 'application/json',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },

@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, ChildStderr, Command, Output, Stdio},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -1039,51 +1040,107 @@ async fn a_restore_killed_at_any_step_changes_nothing_or_everything() {
     }
 }
 
-/// A large backup takes long to unpack, and Docker kills a container that doesn't stop in time.
-#[tokio::test]
-async fn a_stop_does_not_wait_until_a_backup_is_unpacked() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("config");
-    Server::start(dir.path()).stop("-TERM");
-    let recovered = recover_admin(dir.path(), "alex", PASSWORD);
-    assert!(recovered.status.success());
-    let made = rustfin(dir.path(), 1).arg("backup").output().unwrap();
-    assert!(made.status.success());
-    let mut files = fs::read_dir(config.join("backups")).unwrap();
-    let zip = files.find_map(|file| {
-        let name = file.unwrap().file_name().into_string().unwrap();
-        name.ends_with(".zip").then_some(name)
-    });
-    // It stands still there until the test is over.
-    fs::write(config.join("hold-unpacking"), "").unwrap();
-
-    let mut server = Server::start(dir.path());
-    let answer = server.sign_in("alex", PASSWORD);
-    let mut asking = server.connect();
-    let body = format!(r#"{{"backup":"{}"}}"#, zip.unwrap());
-    write!(
-        asking,
-        "POST /v1/restore HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        token(&answer),
+/// Asks as alex, in a thread of its own, because the answer can take long.
+fn ask_beside(server: &Server, token: &str, what: &str, body: &str) -> JoinHandle<String> {
+    let head = format!(
+        "{what} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
-    )
-    .unwrap();
-    // Far more than it needs: without the limit it never stops.
+    );
+    let mut stream = server.connect();
+    std::thread::spawn(move || {
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    })
+}
+
+/// Only so that a fault fails instead of standing still.
+fn wait_until(mut is_so: impl FnMut() -> bool) {
     let limit = Instant::now() + Duration::from_secs(120);
-    let mut wait_until = |is_so: &mut dyn FnMut(&mut Server) -> bool| {
-        while !is_so(&mut server) {
-            assert!(Instant::now() < limit);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    while !is_so() {
+        assert!(Instant::now() < limit, "it never got there");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A large backup takes long to unpack, and Docker kills a container that doesn't stop in time.
+#[test]
+fn a_stop_does_not_wait_until_a_backup_is_unpacked() {
+    let changed = Changed::new();
+    let config = changed.path().join("config");
+    // It stands still there until the server stops.
+    fs::write(config.join("hold-unpacking"), "").unwrap();
+    let mut server = Server::start(changed.path());
+    let answer = server.sign_in("alex", PASSWORD);
+    let backup = &changed.backup;
+    let body = format!(r#"{{"attempt":"0123456789abcdef","backup":"{backup}"}}"#);
+    let asking = ask_beside(&server, token(&answer), "POST /v1/restore", &body);
+    wait_until(|| config.join("restore").exists());
+    server.signal("-TERM");
+    wait_until(|| server.process.try_wait().unwrap().is_some());
+    // It never says that the backup is damaged.
+    let answer = asking.join().unwrap();
+    assert!(answer.contains(" 503 "), "{answer}");
+    let mut log = String::new();
+    let rest = server.log.as_mut().unwrap();
+    rest.read_to_string(&mut log).unwrap();
+    assert!(!log.contains("failed") && !log.contains("damaged"), "{log}");
+    assert!(changed.is_tidy());
+}
+
+#[test]
+fn a_backup_that_is_being_made_is_finished_before_a_restart() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("config");
+    let mut server = Server::start(dir.path());
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    let answer = server.sign_in("alex", PASSWORD);
+    let alex = token(&answer);
+    let hold = config.join("hold-backup");
+    fs::write(&hold, "").unwrap();
+    let asking = ask_beside(&server, alex, "POST /v1/backups", "");
+    wait_until(|| config.join("making-backup/rustfin.db").exists());
+    assert!(call(&server, alex, "POST /v1/restart", "").contains(" 204 "));
+    let log = server.log.as_mut().unwrap();
+    let mut lines = log.by_ref().lines().map(Result::unwrap);
+    let next = lines.find(|line| line.contains("waiting until") || line.contains("is listening"));
+    assert!(next.unwrap().contains("waiting until a backup is made"));
+    // The request itself was cut off.
+    assert_eq!(asking.join().unwrap(), "");
+    fs::remove_file(&hold).unwrap();
+    server.wait_for_line("is listening on");
+    let list = call(&server, alex, "GET /v1/backups", "");
+    assert!(list.contains("rustfin-") && list.contains(".zip"), "{list}");
+    let activity = call(&server, alex, "GET /v1/activity", "");
+    assert!(activity.contains("backup_made"), "{activity}");
+    assert!(!config.join("making-backup").exists());
+    server.stop("-TERM");
+}
+
+#[test]
+fn a_start_removes_what_is_left_of_a_backup_that_was_cut_off() {
+    let changed = Changed::new();
+    let dir = changed.path();
+    let mut command = rustfin(dir, 1);
+    command.arg("backup").env("KILL_RUSTFIN_AT", "packed");
+    assert!(!command.output().unwrap().status.success());
+    let left = || {
+        let backups = fs::read_dir(dir.join("config/backups")).unwrap();
+        let names = backups.map(|file| file.unwrap().file_name().into_string().unwrap());
+        let new = names.filter(|name| name.starts_with(".rustfin-") && name.ends_with(".new"));
+        let work = dir.join("config/making-backup/rustfin.db");
+        (new.count(), work.exists())
     };
-    wait_until(&mut |_| config.join("restore").exists());
-    wait_until(&mut |server| {
-        server.signal("-TERM");
-        let ended = server.process.try_wait().unwrap();
-        ended.is_some_and(|status| status.success())
-    });
-    Server::start(dir.path()).stop("-TERM");
-    assert!(!config.join("restore").exists());
+    assert_eq!(left(), (1, true));
+    // As if the command was still at it.
+    let making = hold(dir, ".backup.lock");
+    Server::start(dir).stop("-TERM");
+    assert_eq!(left(), (1, true));
+    drop(making);
+    Server::start(dir).stop("-TERM");
+    assert_eq!(left(), (0, false));
+    assert!(dir.join("config/backups").join(&changed.backup).exists());
 }
 
 #[tokio::test]
