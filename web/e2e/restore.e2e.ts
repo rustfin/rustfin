@@ -1,0 +1,573 @@
+// Restoring a backup from the set-up page: real backups, and a server that really stops and comes back.
+import { expect, type Page } from "@playwright/test";
+import { createClient } from "@rustfin/toolkit";
+import { readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  ALEX,
+  button,
+  COMPUTER,
+  expectAccessible,
+  field,
+  otherPage,
+  PHONE,
+  problem,
+  reachedByArrows,
+  ROBIN,
+  Server,
+  testAlone,
+  title,
+  TV,
+} from "./server.ts";
+
+/** `old` has alex, robin, and a backup without sam, who joined later. `own` is a new machine. */
+const test = testAlone.extend<{ old: Server }>({
+  old: async ({ own }, use) => {
+    // Or it would come back at another port after the restore.
+    await own.startAgain();
+    const old = new Server();
+    try {
+      await old.start();
+      await old.claim();
+      await add(old, ROBIN.name);
+      old.run("backup");
+      await add(old, "sam");
+      await use(old);
+    } finally {
+      await old.remove();
+    }
+  },
+});
+
+/** The server stops and starts again, and other tests run beside this one. */
+const SOON = { timeout: 30_000 };
+const LIST = /^access-record-/;
+const QUESTION = /^Since .+, was anyone removed, or was anything taken away from anyone\?$/;
+const ALL_OFF = "Then every account is off until an admin allows it.";
+const NO_ADMIN = "No admin will be able to sign in.";
+const ENDED = "Nothing was restored. The restore was cancelled, or waited too long for an answer.";
+
+async function add(server: Server, name: string) {
+  const app = await server.app();
+  const added = await app.addAccount({ name, password: ROBIN.password, role: "regular" });
+  expect(added.status).toBe(201);
+}
+
+/** Everything beside the old server's backups goes to the new one. */
+async function move(old: Server, own: Server, withList = true) {
+  await old.takeBackupsTo(own);
+  if (!withList)
+    for (const name of readdirSync(own.backups).filter((name) => LIST.test(name)))
+      rmSync(join(own.backups, name));
+}
+
+const choose = (page: Page) => page.getByRole("button", { name: /^Choose: / });
+const answer = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
+const isRestoring = async (server: Server) => {
+  const reply = await createClient({ baseUrl: server.url }).getSetup();
+  return reply.status === 200 && reply.data.restoring;
+};
+
+async function openList(page: Page, own: Server) {
+  await page.goto("/set-up/restore");
+  await field(page, "Setup code").fill(own.code);
+  await button(page, "Show backups").click();
+  await expect(title(page)).toHaveText("Choose a backup");
+}
+
+async function openPlan(page: Page, own: Server) {
+  await openList(page, own);
+  await choose(page).click();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+}
+
+async function signInAs(page: Page, { name, password }: typeof ALEX) {
+  await page.getByRole("link", { name: "Go to the sign-in page" }).click();
+  await field(page, "Name").fill(name);
+  await field(page, "Password").fill(password);
+  await button(page, "Sign in").click();
+}
+
+test("a new machine starts from a backup, once the question is answered", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  const said: string[] = [];
+  page.on("console", (line) => said.push(line.text()));
+  const asked: string[] = [];
+  page.on("request", (request) => asked.push(request.url()));
+
+  await page.goto("/set-up");
+  await page.getByRole("link", { name: "Restore a backup instead" }).click();
+  await expect(page).toHaveURL("/set-up/restore");
+  await expect(title(page)).toHaveText("Restore a backup");
+  await button(page, "Show backups").click();
+  await expect(problem(page)).toHaveText("Type the setup code.");
+  await field(page, "Setup code").fill("0000-0000-0000-0000");
+  await button(page, "Show backups").click();
+  await expect(problem(page)).toHaveText("That is not the setup code.");
+  await expect(field(page, "Setup code")).toBeFocused();
+  await field(page, "Setup code").fill(own.code.toLowerCase().replaceAll("-", " "));
+  await button(page, "Show backups").click();
+
+  await expect(title(page)).toHaveText("Choose a backup");
+  await expect(title(page)).toBeFocused();
+  const row = page.getByRole("listitem");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText(/\d+(\.\d)?\skB, Rustfin \d+\.\d+\.\d+, rustfin-[\d-]+\.zip/);
+  // It says which one, also to someone who only hears the button.
+  await expect(choose(page)).toHaveAccessibleName(/^Choose: \w+\s\d+,\s\d{4},\s\d+:\d\d/);
+  await choose(page).click();
+
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  await expect(title(page)).toBeFocused();
+  await expect(page.getByText("Everyone has to sign in again")).toBeVisible();
+  await expect(
+    page.getByText("Accounts that are newer than the backup, and will be gone: 1."),
+  ).toBeVisible();
+  await expect(page.getByText("no list of who may do what")).toHaveCount(0);
+  await expect(page.getByText(NO_ADMIN)).toHaveCount(0);
+  await expect(page.getByText("You can answer until")).toBeVisible();
+  const question = page.getByRole("radiogroup", { name: QUESTION });
+  await expect(question).toHaveAccessibleDescription(/all API keys stop working/);
+  for (const name of ["No", "Yes, or I'm not sure"])
+    await expect(answer(page, name)).not.toBeChecked();
+  // Nothing starts without an answer.
+  await button(page, "Restore").click();
+  await expect(problem(page)).toHaveText("Answer this question first.");
+  await expect(answer(page, "No")).toBeFocused();
+  // What the other answer means shows only while it is chosen.
+  await answer(page, "Yes, or I'm not sure").check();
+  await expect(page.getByText(ALL_OFF)).toBeVisible();
+  await expect(page.getByText(NO_ADMIN)).toBeVisible();
+  await answer(page, "No").check();
+  await expect(page.getByText(ALL_OFF)).toHaveCount(0);
+  await expect(page.getByText(NO_ADMIN)).toHaveCount(0);
+
+  await button(page, "Restore").dblclick();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  await expect(title(page)).toBeFocused();
+  await expect(page.getByText("Sign in with a name and password from the backup.")).toBeVisible();
+  await expect(page.getByText("recover-admin")).toHaveCount(0);
+  expect(asked.filter((url) => url.endsWith("/restore/start"))).toHaveLength(1);
+  expect(asked.some((url) => url.endsWith("/restore/cancel"))).toBe(false);
+
+  // The code was nowhere but in the field and in what was sent.
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  for (const text of [...said, ...asked, page.url(), stored]) expect(text).not.toContain(own.code);
+  await signInAs(page, ROBIN);
+  await expect(page.getByText("You are signed in as robin")).toBeVisible();
+});
+
+test("not being sure switches everyone off, and the last page says what to run", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await answer(page, "Yes, or I'm not sure").check();
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  await expect(page.getByText("No admin can sign in yet. First run")).toBeVisible();
+  await expect(page.locator("code")).toHaveText("rustfin recover-admin <name>");
+  await signInAs(page, ALEX);
+  await expect(problem(page)).toBeVisible();
+  await expect(page).toHaveURL("/sign-in");
+});
+
+test("without a list of who may do what there is no question, and everyone is off", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own, false);
+  await openPlan(page, own);
+  await expect(page.getByText("This server has no list of who may do what now.")).toBeVisible();
+  await expect(page.getByText(NO_ADMIN)).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByText("will be gone")).toHaveCount(0);
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  await expect(page.locator("code")).toHaveText("rustfin recover-admin <name>");
+});
+
+test("a machine that kept its own list asks nothing, and keeps everyone on", async ({
+  page,
+  old,
+}) => {
+  await old.loseDatabase();
+  await page.goto(`${old.url}/set-up/restore`);
+  await field(page, "Setup code").fill(old.code);
+  await button(page, "Show backups").click();
+  await choose(page).click();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByText("API keys")).toHaveCount(0);
+  await expect(page.getByText(NO_ADMIN)).toHaveCount(0);
+  await expect(page.getByText("will be gone: 1.")).toBeVisible();
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  await signInAs(page, ALEX);
+  await expect(page.getByText("You are signed in as alex, an admin")).toBeVisible();
+});
+
+test("without backups it says where to put one, and looks again", async ({ page, own, old }) => {
+  await openList(page, own);
+  await expect(problem(page)).toContainText("There is no backup to choose yet.");
+  await expect(page.locator("code")).toHaveText(["backups", "access-record-….json"]);
+  await button(page, "Try again").click();
+  await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
+  // One that is no backup stays in the list, but can't be chosen.
+  writeFileSync(join(own.backups, "holiday.zip"), "no backup");
+  await button(page, "Try again").click();
+  const broken = page.getByRole("listitem").filter({ hasText: "holiday.zip" });
+  await expect(broken).toContainText("This file can't be read as a backup.");
+  await expect(broken.getByRole("button")).toHaveCount(0);
+  await expect(problem(page)).toContainText("There is no backup to choose yet.");
+  await old.takeBackupsTo(own);
+  await button(page, "Try again").click();
+  await expect(choose(page)).toHaveCount(1);
+  await expect(problem(page)).toHaveCount(0);
+  await expect(page.getByRole("listitem")).toHaveCount(2);
+});
+
+test("a backup that turns out to be damaged says so in its row, and holds nothing", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openList(page, own);
+  for (const name of readdirSync(own.backups).filter((name) => name.endsWith(".zip")))
+    writeFileSync(join(own.backups, name), "damaged since the list was made");
+  await choose(page).click();
+  await expect(problem(page.getByRole("listitem"))).toContainText("This backup can't be restored");
+  await expect(choose(page)).toBeVisible();
+  expect(await isRestoring(own)).toBe(false);
+});
+
+test("cancelling goes back to the list, and set-up works right after", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openPlan(page, own);
+  expect(await isRestoring(own)).toBe(true);
+  await button(page, "Cancel").click();
+  await expect(title(page)).toHaveText("Choose a backup");
+  await expect(problem(page)).toHaveText(ENDED);
+  expect(await isRestoring(own)).toBe(false);
+  await page.getByRole("link", { name: "Set up a new server instead" }).click();
+  await expect(page).toHaveURL("/set-up");
+  await field(page, "Setup code").fill(own.code);
+  await field(page, "Your name").fill(ALEX.name);
+  await field(page, "Password").fill(ALEX.password);
+  await button(page, "Set up").click();
+  await expect(page).toHaveURL("/account");
+});
+
+test("leaving the question gives set-up free, whichever way", async ({ page, own, old }) => {
+  await move(old, own);
+  await page.goto("/set-up");
+  await page.getByRole("link", { name: "Restore a backup instead" }).click();
+  const plan = async () => {
+    await expect(title(page)).toHaveText("Restore a backup");
+    await field(page, "Setup code").fill(own.code);
+    await button(page, "Show backups").click();
+    await choose(page).click();
+    await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  };
+  await plan();
+  await page.goBack();
+  // At once, without a word about a restore that is running.
+  await expect(title(page)).toHaveText("Set up Rustfin");
+  expect(await isRestoring(own)).toBe(false);
+  await page.goForward();
+  await plan();
+  await page.getByRole("link", { name: "Set up a new server instead" }).click();
+  await expect(title(page)).toHaveText("Set up Rustfin");
+  expect(await isRestoring(own)).toBe(false);
+  // And without the router: another website, or a tab that is closed.
+  await page.goto("/set-up/restore");
+  await plan();
+  await page.goto("about:blank");
+  await expect.poll(() => isRestoring(own)).toBe(false);
+});
+
+test("leaving while the backup is still checked gives set-up free too", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await page.goto("/set-up");
+  await page.getByRole("link", { name: "Restore a backup instead" }).click();
+  await expect(title(page)).toHaveText("Restore a backup");
+  await field(page, "Setup code").fill(own.code);
+  await button(page, "Show backups").click();
+  // The server has checked it, and the answer is still on its way.
+  let arrive = () => {};
+  const isLate = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route("**/v1/setup/restore", async (route) => {
+    const response = await route.fetch();
+    await isLate;
+    await route.fulfill({ response });
+  });
+  await choose(page).click();
+  await expect(button(page, "Checking it. This can take a while...")).toBeVisible();
+  await expect.poll(() => isRestoring(own)).toBe(true);
+  await page.goBack();
+  await expect(title(page)).toHaveText("A backup is being restored");
+  arrive();
+  await expect(title(page)).toHaveText("Set up Rustfin", SOON);
+  expect(await isRestoring(own)).toBe(false);
+});
+
+test("a second browser waits, goes on by itself, and can cancel", async ({
+  page,
+  own,
+  old,
+  browser,
+}) => {
+  await move(old, own);
+  const other = await otherPage(browser, own);
+  await other.goto("/set-up");
+  await field(other, "Setup code").fill(own.code);
+  await field(other, "Your name").fill("sam");
+  await field(other, "Password").fill(ALEX.password);
+  await openPlan(page, own);
+  // Nothing is taken away while someone types. The server refuses, and then the page says why.
+  await button(other, "Set up").click();
+  await expect(title(other)).toHaveText("A backup is being restored");
+  await expect(other.getByText("set-up opens again within 15 minutes")).toBeVisible();
+  await expect(title(other)).toBeFocused();
+  await field(other, "Setup code").fill("0000-0000-0000-0000");
+  await button(other, "Cancel the restore").click();
+  await expect(problem(other)).toHaveText("That is not the setup code.");
+  await field(other, "Setup code").fill(own.code);
+  await button(other, "Cancel the restore").click();
+  await expect(title(other)).toHaveText("Set up Rustfin");
+  // Everything typed is still there.
+  await expect(field(other, "Setup code")).toHaveValue(own.code);
+  await expect(field(other, "Your name")).toHaveValue("sam");
+  await expect(field(other, "Password")).toHaveValue(ALEX.password);
+  // The first one hears of it by itself, as when the time runs out: the server says the same then.
+  await expect(title(page)).toHaveText("Choose a backup", SOON);
+  await expect(problem(page)).toHaveText(ENDED);
+
+  // The screen for restoring says it too, and follows to the end.
+  await choose(page).click();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  await other.goto("/set-up/restore");
+  await expect(title(other)).toHaveText("A backup is being restored");
+  await answer(page, "No").check();
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  await expect(title(other)).toHaveText("Already set up", SOON);
+  await other.context().close();
+});
+
+test("a command on the machine holds set-up too, and only it can cancel", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openList(page, own);
+  const [name] = readdirSync(own.backups).filter((name) => name.endsWith(".zip"));
+  const command = own.ask("restore", name!);
+  await expect.poll(() => isRestoring(own)).toBe(true);
+  await choose(page).click();
+  await expect(title(page)).toHaveText("A backup is being restored");
+  // This page knows the code already.
+  await button(page, "Cancel the restore").click();
+  await expect(problem(page)).toHaveText("No restore waits for an answer here.");
+  command.stdin.write("stop\n");
+  await expect(title(page)).toHaveText("Choose a backup", SOON);
+});
+
+test("a restore that fails changes nothing, and the page says so", async ({ page, own, old }) => {
+  await move(old, own);
+  // Stops halfway, as in a power cut, so that something can go wrong before it goes on.
+  own.settings.KILL_RUSTFIN_AT = "read the live data";
+  await own.startAgain();
+  await page.clock.install();
+  await openPlan(page, own);
+  await answer(page, "No").check();
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restoring the backup");
+  await own.died();
+  // A proxy in front of the server answers with a page of its own.
+  await page.route("**/v1/setup", (route) => route.fulfill({ status: 502, body: "<h1>502</h1>" }));
+  await page.clock.fastForward(110_000);
+  await expect(title(page)).toHaveText("Restoring the backup");
+  await expect(page.getByText("This takes longer than usual.")).toHaveCount(0);
+  await page.clock.fastForward(10_000);
+  await expect(page.getByText("This takes longer than usual.")).toBeVisible();
+  await page.unroute("**/v1/setup");
+  writeFileSync(join(own.config, "restore/rustfin.db"), "damaged in the meantime");
+  delete own.settings.KILL_RUSTFIN_AT;
+  await own.start();
+  await expect(title(page)).toHaveText("The restore failed", SOON);
+  await expect(page.getByText("Nothing has changed.")).toBeVisible();
+  await button(page, "Back to the backups").click();
+  await expect(choose(page)).toBeVisible();
+  await expect(page.getByText(ENDED)).toHaveCount(0);
+  await choose(page).click();
+  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+});
+
+test("a start whose answer gets lost is followed all the same", async ({ page, own, old }) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await answer(page, "Yes, or I'm not sure").check();
+  await page.route("**/v1/setup/restore/start", async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  await expect(page.locator("code")).toHaveText("rustfin recover-admin <name>");
+});
+
+test("who isn't known to be at home reads the same as on the set-up page", async ({ page, own }) => {
+  await page.setExtraHTTPHeaders({ "x-forwarded-for": "203.0.113.9" });
+  await page.goto("/set-up/restore");
+  await expect(page.getByText("The server can't tell if you are at home. Run")).toBeVisible();
+  await expect(field(page, "Setup code")).toHaveCount(0);
+  own.run("setup-code");
+  await button(page, "Try again").click();
+  await expect(field(page, "Setup code")).toBeVisible();
+});
+
+test("too many wrong codes say how long to wait", async ({ page, own }) => {
+  await page.goto("/set-up/restore");
+  await page.route("**/v1/setup/backups", (route) =>
+    route.fulfill({
+      status: 429,
+      headers: { "retry-after": "75" },
+      json: { error: "too_many_requests" },
+    }),
+  );
+  await field(page, "Setup code").fill(own.code);
+  await button(page, "Show backups").click();
+  await expect(problem(page)).toHaveText("Too many wrong tries.");
+  await expect(page.getByText(/^You can try again in 1:\d\d\.$/)).toBeVisible();
+});
+
+/** Every state of the screen, one after the other. */
+async function* everyState(page: Page, own: Server, old: Server, layout = "normal") {
+  const long = "w".repeat(64);
+  const status = { open: true, data_will_be_lost: true, restoring: true };
+  // Someone else restores a backup. The set-up page then says the same as this screen.
+  await page.route("**/v1/setup", (route) => route.fulfill({ json: status }));
+  await page.goto(`/set-up/restore?layout=${layout}`);
+  await expect(title(page)).toHaveText("A backup is being restored");
+  yield "held";
+  // No test can put a folder inside a container's own disk either.
+  status.restoring = false;
+  await expect(page.getByRole("heading", { name: "Attach a folder first" })).toBeVisible();
+  await button(page, "Show backups").click();
+  await expect(problem(page)).toHaveCount(1);
+  yield "the code";
+  await page.unroute("**/v1/setup");
+  await field(page, "Setup code").fill(own.code);
+  await button(page, "Show backups").click();
+  await expect(problem(page)).toContainText("There is no backup to choose yet.");
+  yield "no backups";
+  await old.takeBackupsTo(own);
+  writeFileSync(join(own.backups, `${long}.zip`), "no backup");
+  await button(page, "Try again").click();
+  await expect(choose(page)).toBeVisible();
+  yield "the list";
+  // A new server knows nobody by name. This is how it looks when it does.
+  await page.route("**/v1/setup/restore", async (route) => {
+    const plan = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...plan, gone: 2, gone_names: ["sam", long] } });
+  });
+  await choose(page).click();
+  await expect(page.getByText(`so they will be gone: sam and ${long}.`)).toBeVisible(SOON);
+  await button(page, "Restore").click();
+  await answer(page, "Yes, or I'm not sure").check();
+  yield "the question";
+  // First as if it failed. The server only hears of it the second time.
+  await page.route("**/v1/setup/restore/start", (route) => route.fulfill({ json: {} }));
+  await page.route("**/v1/setup", (route) => route.abort());
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restoring the backup");
+  yield "restoring";
+  await createClient({ baseUrl: own.url }).cancelSetupRestore({ code: own.code });
+  await page.unroute("**/v1/setup");
+  await expect(title(page)).toHaveText("The restore failed", SOON);
+  yield "failed";
+  await page.unroute("**/v1/setup/restore/start");
+  await button(page, "Back to the backups").click();
+  await choose(page).click();
+  await answer(page, "Yes, or I'm not sure").check(SOON);
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  yield "restored";
+}
+
+for (const [size, layout] of [
+  [PHONE, "normal"],
+  [COMPUTER, "normal"],
+  [TV, "normal"],
+  [TV, "tv"],
+] as const) {
+  test(`nothing stands in anyone's way at ${size.width} px, ${layout} layout`, async ({
+    page,
+    own,
+    old,
+  }) => {
+    test.slow();
+    await page.setViewportSize(size);
+    for await (const state of everyState(page, own, old, layout))
+      await test.step(state, () => expectAccessible(page));
+  });
+}
+
+test("fits a narrow phone, with room for a thumb", async ({ page, own, old }) => {
+  test.slow();
+  await page.setViewportSize({ width: 320, height: 568 });
+  for await (const state of everyState(page, own, old)) {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), state).toBe(320);
+    for (const stop of await page.locator("a, button, input:not([type=radio]), .tick").all()) {
+      const box = (await stop.boundingBox())!;
+      expect(box.height, state).toBeGreaterThanOrEqual(44);
+      expect(box.x, state).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, state).toBeLessThanOrEqual(320);
+    }
+  }
+});
+
+test("in the TV layout the arrow keys reach everything, the two answers included", async ({
+  page,
+  own,
+  old,
+}) => {
+  test.slow();
+  await page.setViewportSize(TV);
+  for await (const state of everyState(page, own, old, "tv")) {
+    const count = await page.locator("a, button, input").count();
+    if (count === 0) continue;
+    // The arrows have to find their way from wherever a page leaves the focus.
+    await page.keyboard.press("ArrowDown");
+    expect((await reachedByArrows(page)).size, state).toBe(count);
+    if (state !== "the question") continue;
+    // Moving past an answer doesn't choose it, and a remote has nothing but Enter to do that with.
+    await expect(answer(page, "Yes, or I'm not sure")).toBeChecked();
+    await answer(page, "Yes, or I'm not sure").focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(answer(page, "No")).toBeFocused();
+    await expect(answer(page, "No")).not.toBeChecked();
+    await page.keyboard.press("Enter");
+    await expect(answer(page, "No")).toBeChecked();
+    await expect(title(page)).toHaveText("Restore this backup?");
+    await answer(page, "Yes, or I'm not sure").check();
+  }
+});

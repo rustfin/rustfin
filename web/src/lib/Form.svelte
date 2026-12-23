@@ -40,7 +40,11 @@
   function refuse(message: string, field?: string) {
     error = message;
     wrong = field;
-    if (field) (form.elements.namedItem(field) as HTMLInputElement).select();
+    if (!field) return;
+    // The first answer, when it is a question.
+    const at = form.querySelector<HTMLInputElement>(`[name="${field}"]`)!;
+    at.focus();
+    at.select();
   }
 
   async function submit(event: SubmitEvent) {

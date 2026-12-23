@@ -40,8 +40,17 @@
   }
 
   .words {
-    flex: 1 1 14rem;
+    flex: 1 1 12rem;
     min-width: 0;
+  }
+
+  strong {
+    display: block;
+    text-wrap: balance;
+  }
+
+  .hint {
+    white-space: pre-line;
   }
 
   .isOver {

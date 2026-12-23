@@ -107,6 +107,31 @@ export class Loaded<T> {
     if (problem) this.data = undefined;
     this.problem = problem;
   }
+
+  /**
+   * For an effect: asks again and again until it is stopped. Whatever goes wrong changes nothing, because
+   * no answer and a proxy's error page are normal while the server starts again.
+   */
+  watch(every: number, onAnswer?: (data: T) => void) {
+    let isOver = false;
+    const look = async () => {
+      const data = await this.#call();
+      if (isOver) return;
+      this.data = data;
+      this.problem = undefined;
+      onAnswer?.(data);
+    };
+    const wait = () =>
+      setTimeout(async () => {
+        await refusalOf(look);
+        if (!isOver) timer = wait();
+      }, every);
+    let timer = wait();
+    return () => {
+      isOver = true;
+      clearTimeout(timer);
+    };
+  }
 }
 
 function begin(who: Me) {

@@ -3,4 +3,4 @@
   let { text }: { text: string } = $props();
 </script>
 
-{#each text.split("`") as part, i (i)}{#if i % 2}<code>{part}</code>{:else}{part}{/if}{/each}
+{#each text.split("`") as part, i (i)}{#if i % 2}<code class={{ long: part.length > 30 }}>{part}</code>{:else}{part}{/if}{/each}

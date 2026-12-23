@@ -1,11 +1,20 @@
 <!-- The frame of a page outside the library: the name at the top, one column below it. -->
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { type Snippet, untrack } from "svelte";
   import { m } from "#messages";
   import { session } from "./session.svelte.ts";
 
   type Props = { title: string; isWide?: boolean; children: Snippet };
   let { title, isWide = false, children }: Props = $props();
+
+  let heading: HTMLElement;
+  let before = untrack(() => title);
+
+  // The next step of a page: what had the focus is gone, and nobody who can't see it would know.
+  $effect(() => {
+    if (title !== before) heading.focus();
+    before = title;
+  });
 </script>
 
 <svelte:head><title>{title} - {m.app_name()}</title></svelte:head>
@@ -14,7 +23,7 @@
   <header>{m.app_name()}</header>
   <p class="lost" role="status">{session.isLost ? m.server_lost() : ""}</p>
   <main class={{ isWide }}>
-    <h1>{title}</h1>
+    <h1 bind:this={heading} tabindex="-1">{title}</h1>
     {@render children()}
   </main>
 </div>
