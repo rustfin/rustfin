@@ -1,11 +1,15 @@
 # syntax=docker/dockerfile:1
-# The Rustfin image: the programs CI already built, on plain Debian. Only copying is done here, so ARM needs no emulation.
+# The Rustfin image: the programs CI already built, on plain Debian. The last stage only copies, so ARM needs no emulation.
 FROM --platform=$BUILDPLATFORM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS prep
 ARG TARGETARCH
 COPY dist/ /dist/
 # 1777, so any user chosen with `--user` can write to a fresh named volume.
 RUN install -d -m 1777 /out/config /out/cache /out/transcode \
  && install -D -m 755 "/dist/rustfin-$TARGETARCH" /out/usr/local/bin/rustfin
+# The list of certificates to trust, for looking for updates over HTTPS. It is the same for every processor.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && install -D -m 644 /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/certs/ca-certificates.crt
 
 FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 LABEL org.opencontainers.image.source="https://github.com/rustfin/rustfin" org.opencontainers.image.licenses="AGPL-3.0-only"

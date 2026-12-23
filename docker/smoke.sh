@@ -12,6 +12,9 @@ clean_up() {
 }
 trap clean_up EXIT
 
+# Asking GitHub is for the one check that is about it.
+no_updates=(-e RUSTFIN_UPDATES__CHECK=false)
+
 healthy() {
   for _ in $(seq 60); do
     [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && return
@@ -50,12 +53,12 @@ stops_cleanly() {
 
 echo "== as it comes: user 1000, a named volume, and the data is still there after a new container"
 for run in first second; do
-  docker run -d --name smoke -v smoke-config:/config "$image" >/dev/null
+  docker run -d --name smoke "${no_updates[@]}" -v smoke-config:/config "$image" >/dev/null
   healthy "defaults"
   [ "$(docker exec smoke id -u)" = 1000 ]
   web_app
   console >"$dir/$run-console"
-  if grep "inside the container" "$dir/$run-console"; then echo "the volume was not seen" >&2; exit 1; fi
+  if docker logs smoke 2>&1 | grep "inside the container"; then echo "the volume was not seen" >&2; exit 1; fi
   stops_cleanly
   docker cp smoke:/config "$dir/$run" >/dev/null
   docker rm smoke >/dev/null
@@ -64,6 +67,23 @@ server_id() { sqlite3 "$dir/$1/rustfin.db" 'SELECT id FROM server'; }
 [ -n "$(server_id first)" ] && [ "$(server_id first)" = "$(server_id second)" ]
 code=$(code_in <"$dir/first-console")
 [ "$(code_in <"$dir/second-console")" = "$code" ]
+
+echo "== looking for updates: with the list of certificates in the image"
+docker run -d --name smoke "$image" >/dev/null
+docker exec smoke test -s /etc/ssl/certs/ca-certificates.crt
+for _ in $(seq 60); do
+  rm -rf "$dir/updates"
+  docker cp smoke:/config "$dir/updates" >/dev/null
+  # Empty until the job has ended. The copy can also be of a moment in the middle of a write.
+  said=$(sqlite3 "$dir/updates/rustfin.db" \
+    "SELECT iif(failures = 0, 'it worked', error) FROM jobs WHERE name = 'look for updates'" 2>/dev/null) || said=
+  [ -n "$said" ] && break
+  sleep 1
+done
+echo "$said"
+# GitHub can refuse a machine that many people share, so any other failure is fine.
+if [ -z "$said" ] || grep -qi certificate <<<"$said"; then echo "the certificates don't work" >&2; exit 1; fi
+docker rm -f smoke >/dev/null
 
 echo "== setup: the code, and whether Docker $(docker version -f '{{.Server.Version}}') shows who is asking"
 # A machine of its own, as far as Docker can tell, with addresses that are not at home.
@@ -81,10 +101,10 @@ docker network create --ipv6 smoke6 >/dev/null
 failed=0
 # An IPv6 visitor can only be told from others where the network has IPv6 too.
 while read -r network ipv6 opened; do
-  docker run -d --name smoke --network "$network" -p 8420:8420 "$image" >/dev/null
+  docker run -d --name smoke "${no_updates[@]}" --network "$network" -p 8420:8420 "$image" >/dev/null
   healthy "$network"
   said=$(console)
-  grep "is inside the container" <<<"$said"
+  docker logs smoke 2>&1 | grep "is inside the container"
   code=$(code_in <<<"$said")
   echo "-- network $network"
   comes_from "IPv4, this machine's own address" home "$runner"
@@ -105,7 +125,7 @@ NETWORKS
 [ "$failed" = 0 ]
 
 echo "== a backup, and a restore that starts again in place"
-docker run -d --name smoke -v smoke-config:/config "$image" >/dev/null
+docker run -d --name smoke "${no_updates[@]}" -v smoke-config:/config "$image" >/dev/null
 healthy "before the backup"
 recover() { docker exec -i smoke rustfin recover-admin "$1" <<<"seven green lamps by the harbour"; }
 accounts() { docker cp smoke:/config/access-record.json - | tar -xO | jq '.accounts | length'; }
@@ -128,7 +148,7 @@ docker rm smoke >/dev/null
 
 echo "== as a careful owner: another user, read-only program files and media, no extra rights"
 mkdir "$dir/config" "$dir/media" && sudo chown 12345:23456 "$dir/config"
-docker run -d --name smoke --user 12345:23456 --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run -d --name smoke "${no_updates[@]}" --user 12345:23456 --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$dir/config:/config" -v "$dir/media:/media:ro" --tmpfs /cache:mode=1777 --tmpfs /transcode:mode=1777 "$image" >/dev/null
 healthy "read-only"
 [ -z "$(sudo find "$dir/config" -mindepth 1 ! \( -uid 12345 -gid 23456 \))" ]
@@ -137,10 +157,10 @@ docker rm smoke >/dev/null
 
 echo "== a folder it can't write to is named"
 sudo chown 0:0 "$dir/config" && sudo chmod 755 "$dir/config"
-if said=$(docker run --rm -v "$dir/config:/config" "$image" 2>&1); then echo "it started" >&2; exit 1; fi
+if said=$(docker run --rm -v "$dir/config:/config" "${no_updates[@]}" "$image" 2>&1); then echo "it started" >&2; exit 1; fi
 grep -q "can't write to /config" <<<"$said" || { echo "$said" >&2; exit 1; }
 
 echo "== the plain Linux program on Debian 12"
-docker run --rm -v "$PWD/$program:/rustfin:ro" -e HOME=/tmp debian:12-slim sh -c '
+docker run --rm -v "$PWD/$program:/rustfin:ro" -e HOME=/tmp "${no_updates[@]}" debian:12-slim sh -c '
   /rustfin & for _ in $(seq 30); do /rustfin health 2>/dev/null && exit 0; sleep 1; done; exit 1'
 echo "all good"
