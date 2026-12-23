@@ -254,6 +254,7 @@ test("without backups it says where to put one, and looks again", async ({ page,
   await button(page, "Try again").click();
   await expect(choose(page)).toHaveCount(1);
   await expect(problem(page)).toHaveCount(0);
+  await expect(title(page)).toBeFocused();
   await expect(page.getByRole("listitem")).toHaveCount(2);
 });
 
@@ -779,6 +780,65 @@ test("a start whose answer gets lost is followed all the same", async ({ page, o
   await expect(title(page)).toHaveText("Already set up", SOON);
   await expect(page.getByText(UNSURE)).toBeVisible();
   await expect(page.locator("code")).toHaveText(RECOVER);
+});
+
+test("a start whose answer only comes once the server is back still says what to run", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await answer(page, "Yes, or I'm not sure").check();
+  await page.route("**/v1/setup/restore/start", async (route) => {
+    const response = await route.fetch();
+    // By the second look the page has dealt with the first.
+    for (let looks = 0; looks < 2; )
+      looks += await page
+        .waitForResponse("**/v1/setup", SOON)
+        .then((reply) => reply.json())
+        .then(({ open }) => +!open);
+    await route.fulfill({ response });
+  });
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Restored", SOON);
+  await expect(page.locator("code")).toHaveText(RECOVER);
+});
+
+test("a start that takes the server too long to answer goes by the answer that was sent", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await answer(page, "Yes, or I'm not sure").check();
+  await page.route("**/v1/setup/restore/start", async (route) => {
+    await route.fetch();
+    await answer(page, "No").check();
+    await route.fulfill({ status: 503, json: { error: "service_unavailable" } });
+  });
+  await button(page, "Restore").click();
+  await expect(title(page)).toHaveText("Already set up", SOON);
+  await expect(page.getByText(UNSURE)).toBeVisible();
+  await expect(page.locator("code")).toHaveText(RECOVER);
+});
+
+test("a start without an answer isn't under way for ever", async ({ page, own, old }) => {
+  await move(old, own);
+  await openPlan(page, own);
+  await answer(page, "No").check();
+  // It hangs. Only its own limit ends that, here early.
+  await page.route("**/v1/setup/restore/start", () => {});
+  await page.evaluate(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (after) => timeout(after === 30_000 ? 100 : after);
+  });
+  await button(page, "Restore").click();
+  await expect(problem(page)).toContainText("The server doesn't answer.");
+  await button(page, "Cancel").click();
+  await expect(title(page)).toHaveText("Choose a backup");
+  expect(await isRestoring(own)).toBe(false);
 });
 
 for (const isSetUp of [true, false])

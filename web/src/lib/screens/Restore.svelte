@@ -15,7 +15,7 @@
   import { moment } from "../words.ts";
   import Words from "../Words.svelte";
 
-  /** Longer than the server takes to say that it is still checking. */
+  /** Longer than the server takes to say that it is still checking, and as long as it takes for any answer. */
   const ANSWERS_WITHIN = 30_000;
   const PAUSE = 1_000;
   /** How long a check goes on without an answer from the server, and how long leaving is tried again. */
@@ -38,7 +38,7 @@
   /** Why there is a list again. */
   let ended = $state("");
   let isStarting = false;
-  /** It was sent, but no answer came, so nobody knows whether it started. */
+  /** It was sent, but no answer came, or that it takes too long, so nobody knows whether it started. */
   let mayHaveStarted = false;
   /** During the check that runs now. */
   let hasLeft = false;
@@ -160,18 +160,20 @@
     const sent = { code, id, nothing_revoked: asks ? answer === "no" : null };
     isStarting = true;
     try {
-      const started = await setup.use(() => ask((client) => client.startSetupRestore(sent)));
+      const signal = AbortSignal.timeout(ANSWERS_WITHIN);
+      const started = await setup.use(() =>
+        ask((client) => client.startSetupRestore(sent, { signal })),
+      );
       needsRecovery = !!started.recovery_command;
       mayHaveStarted = false;
       outcome = "restoring";
     } catch (problem) {
-      const code = problem instanceof Problem && problem.code;
-      if (code === "no_answer") {
+      if (isLost(problem)) {
         mayHaveStarted = true;
         // Another answer after this one may come too late.
-        needsRecovery ||= answer === "yes" || !!recovery_command;
+        needsRecovery ||= sent.nothing_revoked === false || !!recovery_command;
       }
-      if (code === "conflict") over((problem as Problem).message);
+      if (problem instanceof Problem && problem.code === "conflict") over(problem.message);
       throw problem;
     } finally {
       isStarting = false;
@@ -180,7 +182,8 @@
 
   /** The server says `restoring` until it stops. So when it is back and doesn't, the restore is over. */
   function follow({ open, restoring }: SetupStatus) {
-    if (open && restoring) return;
+    // The server can be back before the answer to the start is here, and that knows more.
+    if (isStarting || (open && restoring)) return;
     // Someone else can have set it up while this page had no connection.
     if (mayHaveStarted && !open) outcome = "unsure";
     else if (outcome && !mayHaveStarted) outcome = open ? "failed" : "restored";

@@ -1,6 +1,7 @@
 <!-- The backups to choose from, or where to put one. -->
 <script lang="ts">
   import type { Backup } from "@rustfin/toolkit";
+  import { untrack } from "svelte";
   import { m } from "#messages";
   import { refusalOf } from "../problem.ts";
   import Row, { once } from "../Row.svelte";
@@ -28,6 +29,15 @@
   async function look() {
     problem = (await refusalOf(again))?.message ?? "";
   }
+
+  let hasNone = $derived(!backups.some((backup) => backup.made_at));
+  let hadNone = untrack(() => hasNone);
+
+  // "Try again" is gone, and the focus would be nowhere. The heading of this list is the page's own.
+  $effect(() => {
+    if (hadNone && !hasNone) document.querySelector("h1")!.focus();
+    hadNone = hasNone;
+  });
 
   // How the server calls it. It is no file.
   const isReplaced = ({ name }: Backup) => name === "replaced";
@@ -80,7 +90,7 @@
     {/each}
   </ul>
 {/if}
-{#if !backups.some((backup) => backup.made_at)}
+{#if hasNone}
   <div>
     <TryAgain message={problem || m.backups_none()} again={look} />
   </div>
