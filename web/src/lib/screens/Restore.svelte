@@ -1,9 +1,4 @@
 <!-- The screen that starts a new server from a backup: the code, the backups, the question, and waiting for the server. -->
-<script module lang="ts">
-  /** Counts the choices in this tab: a page that was left must not cancel a newer one. */
-  let choices = 0;
-</script>
-
 <script lang="ts">
   import type { Backup, RestorePlan, SetupStatus } from "@rustfin/toolkit";
   import { onNavigate } from "$app/navigation";
@@ -31,6 +26,8 @@
   let code = $state("");
   let backups = $state.raw<Backup[]>();
   let choosing = $state<string>();
+  /** Made up for each press on a backup, so that cancelling it never ends anyone else's. */
+  let attempt = "";
   /** Holds setup on the server, until it is started or cancelled. */
   let plan = $state.raw<RestorePlan>();
   let answer = $state("");
@@ -66,8 +63,11 @@
 
   async function choose(backup: string) {
     if (choosing) return;
-    choices += 1;
     choosing = backup;
+    // Not `randomUUID`: it isn't there on plain http://.
+    attempt = [...crypto.getRandomValues(new Uint8Array(16))]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
     ended = "";
     hasLeft = false;
     try {
@@ -92,17 +92,21 @@
       try {
         const signal = AbortSignal.timeout(ANSWERS_WITHIN);
         const reply = await ask((client) =>
-          client.prepareSetupRestore({ code, backup }, { signal }),
+          client.prepareSetupRestore({ code, attempt, backup }, { signal }),
         );
-        // It heard of the leaving before it heard of this.
-        if (hasLeft) return void (await letGo());
+        if (hasLeft) return;
         if (reply.plan) return reply.plan;
         lostFor = 0;
         if (Date.now() - asked < PAUSE) await pause();
       } catch (problem) {
         // A phone that sleeps stands still in the middle of a request. That is no hour without an answer.
         lostFor += Math.min(Date.now() - asked, ANSWERS_WITHIN) + PAUSE;
-        if (!isLost(problem) || hasLeft || lostFor > LOST_FOR) throw problem;
+        if (!isLost(problem) || hasLeft) throw problem;
+        if (lostFor > LOST_FOR) {
+          // The next press is another attempt, and this one would hold setup beside it.
+          await leave();
+          throw problem;
+        }
         await pause();
       }
     }
@@ -114,10 +118,13 @@
   const pause = () => new Promise((resolve) => setTimeout(resolve, PAUSE));
 
   /** Also when the page is going away: `keepalive` lets the browser send it all the same. */
-  const letGo = () =>
+  const letGo = (mine = attempt) =>
     refusalOf(() =>
       ask((client) =>
-        client.cancelSetupRestore({ code }, { keepalive: true, signal: AbortSignal.timeout(5_000) }),
+        client.cancelSetupRestore(
+          { code, attempt: mine },
+          { keepalive: true, signal: AbortSignal.timeout(5_000) },
+        ),
       ),
     );
 
@@ -194,11 +201,8 @@
 
   /** The network can be gone for a moment, and nobody sees a problem of a page that was left. */
   async function letGoForSure() {
-    const [left, mine] = [Date.now(), choices];
-    while (isLost(await letGo()) && Date.now() - left < LOST_FOR) {
-      await pause();
-      if (mine !== choices) return;
-    }
+    const [left, mine] = [Date.now(), attempt];
+    while (isLost(await letGo(mine)) && Date.now() - left < LOST_FOR) await pause();
   }
 
   // The next page waits for it, or it would say that a backup is being restored. But not for long: without

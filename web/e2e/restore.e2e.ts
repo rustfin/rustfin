@@ -1,7 +1,7 @@
 // Restoring a backup from the set-up page: real backups, and a server that really stops and comes back.
 import { expect, type Page } from "@playwright/test";
 import { createClient } from "@rustfin/toolkit";
-import { cpSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ALEX,
@@ -375,7 +375,7 @@ for (const [way, leave, next] of [
     await expect(title(page)).toHaveText("Sign in");
   });
 
-test("a check that the server only hears of after the page was left is cancelled too", async ({
+test("a question that the server only hears of after the page was left starts nothing", async ({
   page,
   own,
   old,
@@ -389,13 +389,10 @@ test("a check that the server only hears of after the page was left is cancelled
     await route.continue();
   });
   await choose(page).click();
-  const [early] = await Promise.all([
-    cancelled(page),
-    page.getByRole("link", { name: "Set up a new server instead" }).click(),
-  ]);
-  expect(early.status()).toBe(409);
-  const [late] = await Promise.all([cancelled(page), arrive()]);
-  expect(late.status()).toBe(204);
+  const [left] = await Promise.all([cancelled(page), setUpInstead(page)]);
+  expect(left.status()).toBe(204);
+  const [late] = await Promise.all([page.waitForResponse("**/v1/setup/restore"), arrive()]);
+  expect(late.status()).toBe(409);
   expect(await isRestoring(own)).toBe(false);
 });
 
@@ -470,10 +467,11 @@ test("leaving without a network is told once it is back, and doesn't make the li
   expect(await isRestoring(own)).toBe(false);
 });
 
-test("a page whose leaving got no answer doesn't cancel what is chosen after it", async ({
+test("a page that was left without a network doesn't touch another browser's restore", async ({
   page,
   own,
   old,
+  browser,
 }) => {
   await move(old, own);
   const goOn = holdChecks(own);
@@ -481,26 +479,31 @@ test("a page whose leaving got no answer doesn't cancel what is chosen after it"
   await openListByLink(page, own);
   await choose(page).click();
   await expect.poll(() => isRestoring(own)).toBe(true);
-  let asked = 0;
   let isBack = false;
-  await page.route("**/v1/setup/restore/cancel", async (route) => {
-    asked += 1;
-    if (isBack) return route.continue();
-    // The server hears the first one, and its answer gets lost.
-    if (asked === 1) await route.fetch();
-    await route.abort();
-  });
+  await page.route("**/v1/setup/restore/cancel", (route) =>
+    isBack ? route.continue() : route.abort(),
+  );
   await setUpInstead(page);
-  await expect(title(page)).toHaveText("Set up Rustfin");
-  await openListByLink(page, own);
-  await choose(page).click();
-  isBack = true;
-  const before = asked;
-  // Longer than the pause between two tries.
-  await page.waitForTimeout(2_500);
-  expect(asked).toBe(before);
+  await expect(title(page)).toHaveText("A backup is being restored");
+  // Someone else cancels it, and starts one of their own.
+  const other = await otherPage(browser, own);
+  await other.goto("/set-up/restore");
+  await field(other, "Setup code").fill(own.code);
+  await button(other, "Cancel the restore").click();
+  await expect(title(other)).toHaveText("Restore a backup");
+  await field(other, "Setup code").fill(own.code);
+  await button(other, "Show backups").click();
+  await choose(other).click();
   goOn();
-  await expect(title(page)).toHaveText("Restore this backup?", SOON);
+  await expect(title(other)).toHaveText("Restore this backup?", SOON);
+  const late = cancelled(page);
+  isBack = true;
+  expect((await late).status()).toBe(204);
+  expect(await isRestoring(own)).toBe(true);
+  await answer(other, "No").check();
+  await button(other, "Restore").click();
+  await expect(title(other)).toHaveText("Restored", SOON);
+  await other.context().close();
 });
 
 test("a page that was left between two questions doesn't ask again", async ({ page, own, old }) => {
@@ -575,11 +578,10 @@ test("after a minute without an answer the page says so, but a phone may sleep",
     await route.abort();
   });
   await choose(page).click();
-  await expect(title(page)).toHaveText("A backup is being restored", SOON);
+  await expect(problem(page.getByRole("listitem"))).toContainText("doesn't answer", SOON);
   expect(asked).toBe(4);
-  await button(page, "Cancel the restore").click();
-  await expect(title(page)).toHaveText("Choose a backup");
-  expect(await isRestoring(own)).toBe(false);
+  // It gave its attempt up, so that the next press has nothing beside it.
+  await expect.poll(() => isRestoring(own)).toBe(false);
 });
 
 test("a second browser can cancel a check, and the first doesn't start it again", async ({
@@ -605,6 +607,37 @@ test("a second browser can cancel a check, and the first doesn't start it again"
   await expect(choose(page)).toBeVisible();
   expect(await isRestoring(own)).toBe(false);
   await other.context().close();
+});
+
+test("a page that comes back after someone else cancelled says so, and starts nothing", async ({
+  page,
+  own,
+  old,
+}) => {
+  await move(old, own);
+  await openList(page, own);
+  const goOn = holdChecks(own);
+  let isBack = false;
+  let asked = 0;
+  await page.route("**/v1/setup/restore", async (route) => {
+    if (isBack) return route.continue();
+    asked += 1;
+    // The server hears the first one, and the network goes away.
+    if (asked === 1) void route.fetch().catch(() => {});
+    await expect.poll(() => isRestoring(own)).toBe(asked === 1);
+    if (asked === 1) await createClient({ baseUrl: own.url }).cancelSetupRestore({ code: own.code });
+    return route.abort();
+  });
+  await choose(page).click();
+  await expect.poll(() => asked).toBeGreaterThan(1);
+  // The check it asked for is over, so a new one could start at once.
+  goOn();
+  await expect.poll(() => existsSync(join(own.config, "restore"))).toBe(false);
+  isBack = true;
+  await expect(problem(page.getByRole("listitem"))).toHaveText(
+    "The restore was cancelled. Nothing has changed.",
+  );
+  expect(await isRestoring(own)).toBe(false);
 });
 
 test("a second browser waits, goes on by itself, and can cancel", async ({
@@ -814,6 +847,31 @@ test("too many wrong codes say how long to wait", async ({ page, own }) => {
   await expect(problem(page)).toHaveText("Too many wrong tries.");
   await expect(page.getByText(/^You can try again in 1:\d\d\.$/)).toBeVisible();
 });
+
+for (const address of ["/set-up", "/set-up/restore"])
+  test(`${address} says that it waits for a slow server, and only then`, async ({ page }) => {
+    let arrive = () => {};
+    const isLate = new Promise<void>((resolve) => (arrive = resolve));
+    // It stands still until the test moves it.
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1);
+    await page.route("**/v1/setup", async (route) => {
+      await isLate;
+      await route.continue();
+    });
+    await Promise.all([page.waitForRequest("**/v1/setup"), page.goto(address)]);
+    const waiting = page.getByText("Waiting for the server...");
+    await page.clock.runFor(900);
+    await expect(page.locator("main")).toHaveCount(0);
+    await page.clock.runFor(100);
+    await expect(waiting).toBeVisible();
+    await page.clock.resume();
+    await expect(title(page)).toHaveText(/^(Set up Rustfin|Restore a backup)$/);
+    await expectAccessible(page);
+    arrive();
+    await expect(field(page, "Setup code")).toBeVisible();
+    await expect(waiting).toHaveCount(0);
+  });
 
 /** Every state of the screen, one after the other. */
 async function* everyState(page: Page, own: Server, old: Server, layout = "normal") {
