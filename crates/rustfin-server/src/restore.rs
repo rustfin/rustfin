@@ -522,10 +522,9 @@ impl Progress {
 }
 
 fn remember(attempts: &mut VecDeque<String>, attempt: String) {
-    if !attempts.contains(&attempt) {
-        attempts.truncate(ATTEMPTS - 1);
-        attempts.push_front(attempt);
-    }
+    attempts.retain(|is| *is != attempt);
+    attempts.truncate(ATTEMPTS - 1);
+    attempts.push_front(attempt);
 }
 
 pub struct Restores {
@@ -958,6 +957,10 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
         }
     }
     step("read the live data");
+    if let Some(record) = &swap.record {
+        // The next start only knows the ID of the server that takes this one's place.
+        backup::clean_up(&settings.folders, &record.server);
+    }
     let new = db::open_copy(&work.join(DATABASE)).await?;
     let mut change = new.begin().await?;
     let choice = Choice::make(&keeper, live, &ready.backup, &mut change).await?;
@@ -1103,7 +1106,7 @@ pub async fn restore_by_command(settings: Settings, name: String) -> Result<()> 
         .decide(pending, live.as_deref(), is_yes, None, None)
         .await?;
     println!(
-        "The backup is ready. A running server starts again with it within a few seconds. One that is off takes it at its next start."
+        "The backup is ready. A running server starts again with it within a few seconds, or once a backup that it is making is done. One that is off takes it at its next start."
     );
     if let Some(command) = recovery {
         println!("No admin can sign in then. Once it is back, run: {command}");
@@ -1250,8 +1253,10 @@ pub async fn prepare_for(
                 return Err(Failure::from(ErrorCode::Conflict).message(RUNNING));
             }
             Some(Stage::Refused { .. }) | None => {
+                // Only for whoever asked then. The file can have been put right since.
                 if let Some(Stage::Refused { name: is, failure }) = stage.take()
                     && is == name
+                    && attempts.contains(&attempt)
                 {
                     return Err(failure);
                 }
@@ -1433,14 +1438,16 @@ pub async fn cancel_for(app: &App, attempt: Option<String>) -> Result<StatusCode
         attempts,
         cancelled,
     } = &mut *progress;
-    if let Some(attempt) = attempt {
-        attempts.retain(|is| *is != attempt);
+    if let Some(attempt) = &attempt {
+        attempts.retain(|is| is != attempt);
         // Also one that never asked: its question can still be on the way.
-        remember(cancelled, attempt);
-        if is_decided(&restores.settings.folders.config) {
-            return Err(running_already());
-        }
-    } else {
+        remember(cancelled, attempt.clone());
+    }
+    // Whatever the stage says: someone can have asked again since the start.
+    if is_decided(&restores.settings.folders.config) {
+        return Err(running_already());
+    }
+    if attempt.is_none() {
         // It was cancelled already, and nobody waits for its end to start their own.
         let is_over = matches!(stage, Some(Stage::Cancelled { .. })) && attempts.is_empty();
         if stage.is_none() || is_over {
@@ -1511,8 +1518,9 @@ async fn prepare(
 
 /// Restore the prepared backup. For admins, after their own password.
 ///
-/// The server stops within seconds, puts the backup in place and is back by itself. Everyone is signed
-/// out, and every link has ended. What was replaced is in the list of backups until the next restore.
+/// The server stops within seconds, puts the backup in place and is back by itself. If a backup is being
+/// made, it finishes that first, and answers nobody meanwhile. Everyone is signed out, and every link has
+/// ended. What was replaced is in the list of backups until the next restore.
 #[utoipa::path(
     post,
     path = "/restore/start",
@@ -2461,9 +2469,10 @@ mod tests {
             .await;
         }
 
-        /// Asks, and lets the seconds pass at once when it waits.
-        async fn prepare_in_vain(&self, which: usize) {
-            let (answer, ()) = tokio::join!(self.prepare(which), async {
+        /// Asks, and lets the seconds pass at once when it waits. Returns the attempt.
+        async fn prepare_in_vain(&self, which: usize) -> String {
+            let attempt = db::random_id();
+            let (answer, ()) = tokio::join!(self.prepare_as(&attempt, which), async {
                 self.until_asked_by(1).await;
                 tokio::time::pause();
             });
@@ -2473,6 +2482,7 @@ mod tests {
                 (200, json!({"plan": null})),
                 "before the server's own limit"
             );
+            attempt
         }
 
         /// The check that stands still will fail.
@@ -2518,26 +2528,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_that_nobody_heard_is_kept_for_one_who_asks_again() {
+    async fn a_refusal_that_nobody_heard_is_kept_for_whoever_asked() {
         let slow = Slow::new().await;
         let fail = async || {
             slow.stand_still();
-            slow.prepare_in_vain(0).await;
+            let attempt = slow.prepare_in_vain(0).await;
             slow.damage().await;
             slow.go_on();
             slow.until(|stage| matches!(stage, Some(Stage::Refused { .. })))
                 .await;
             assert!(!slow.is_restoring().await);
+            attempt
         };
-        fail().await;
-        let refused = slow.prepare(0).await;
+        let attempt = fail().await;
+        let refused = slow.prepare_as(&attempt, 0).await;
         assert_eq!(refused.body["message"], CANT_USE);
-        // The next one gets a check of its own.
+        // Once. Then there is a new check.
+        let again = slow.prepare_as(&attempt, 0).await;
+        assert!(again.body["plan"].is_object());
+        assert_eq!(slow.cancel().await, 204);
+
+        // Anyone else gets a check of their own at once: the file can have been put right since.
+        fail().await;
         assert!(slow.prepare(0).await.body["plan"].is_object());
         assert_eq!(slow.cancel().await, 204);
 
-        fail().await;
-        assert!(slow.prepare(1).await.body["plan"].is_object());
+        // And it is about that one backup.
+        let attempt = fail().await;
+        let other = slow.prepare_as(&attempt, 1).await;
+        assert!(other.body["plan"].is_object());
         assert_eq!(slow.cancel().await, 204);
         assert!(slow.prepare(0).await.body["plan"].is_object());
         assert_eq!(slow.cancel().await, 204);
@@ -2695,7 +2714,8 @@ mod tests {
             let cancelled = server.ask(&admin, &cancel, Value::Null).await;
             assert_eq!(cancelled.status, 422, "{wrong}");
         }
-        for number in 0..=ATTEMPTS {
+        // The first one is cancelled once more near the end, so the second is the oldest.
+        for number in (0..ATTEMPTS).chain([0, ATTEMPTS]) {
             let cancel = format!("DELETE /v1/restore?attempt=attempt-number-{number}");
             let cancelled = server.ask(&admin, &cancel, Value::Null).await;
             assert_eq!(cancelled.status, 204);
@@ -2705,8 +2725,10 @@ mod tests {
             let sent = json!({"attempt": attempt, "backup": "x.zip"});
             server.ask(&admin, "POST /v1/restore", sent).await.status
         };
-        assert_eq!(ask(0).await, 404, "forgotten, and there is no such backup");
-        assert_eq!((ask(1).await, ask(ATTEMPTS).await), (409, 409));
+        assert_eq!(ask(1).await, 404, "forgotten, and there is no such backup");
+        for number in [0, 2, ATTEMPTS] {
+            assert_eq!(ask(number).await, 409, "{number}");
+        }
     }
 
     #[tokio::test]
@@ -2718,7 +2740,11 @@ mod tests {
         let sent = json!({"id": plan["id"], "nothing_revoked": true});
         let started = with_code(&slow.server, "POST /v1/setup/restore/start", sent).await;
         assert_eq!(started.status, 200);
-        assert_eq!(slow.cancel_as(&attempt).await, 409);
+        for sent in [json!({"attempt": attempt}), json!({})] {
+            let what = "POST /v1/setup/restore/cancel";
+            let refused = with_code(&slow.server, what, sent).await;
+            assert_eq!(refused.body["message"], "The restore is running already.");
+        }
         assert!(is_decided(slow.server.config()));
     }
 

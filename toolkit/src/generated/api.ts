@@ -1664,7 +1664,8 @@ const resetPassword = (passwordReset: PasswordReset, options?: CallOptions) =>
   });
 
 /**
- * It stops the way it always does, so films stop too, and is back after a few seconds.
+ * It stops the way it always does, so films stop too, and is back after a few seconds. If a backup is
+ * being made, it finishes that first, and answers nobody meanwhile.
  * @summary Restart the server, so that changed settings count. For admins, after their own password.
  */
 const restart = ( options?: CallOptions) =>
@@ -1709,8 +1710,9 @@ const cancelRestore = (params?: CancelRestoreParams, options?: CallOptions) =>
   });
 
 /**
- * The server stops within seconds, puts the backup in place and is back by itself. Everyone is signed
- * out, and every link has ended. What was replaced is in the list of backups until the next restore.
+ * The server stops within seconds, puts the backup in place and is back by itself. If a backup is being
+ * made, it finishes that first, and answers nobody meanwhile. Everyone is signed out, and every link has
+ * ended. What was replaced is in the list of backups until the next restore.
  * @summary Restore the prepared backup. For admins, after their own password.
  */
 const startRestore = (restoreAnswer: RestoreAnswer, options?: CallOptions) =>

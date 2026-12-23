@@ -5114,7 +5114,7 @@
     "/v1/restart": {
       "post": {
         "summary": "Restart the server, so that changed settings count. For admins, after their own password.",
-        "description": "It stops the way it always does, so films stop too, and is back after a few seconds.",
+        "description": "It stops the way it always does, so films stop too, and is back after a few seconds. If a backup is\nbeing made, it finishes that first, and answers nobody meanwhile.",
         "operationId": "restart",
         "responses": {
           "204": {
@@ -5417,7 +5417,7 @@
     "/v1/restore/start": {
       "post": {
         "summary": "Restore the prepared backup. For admins, after their own password.",
-        "description": "The server stops within seconds, puts the backup in place and is back by itself. Everyone is signed\nout, and every link has ended. What was replaced is in the list of backups until the next restore.",
+        "description": "The server stops within seconds, puts the backup in place and is back by itself. If a backup is being\nmade, it finishes that first, and answers nobody meanwhile. Everyone is signed out, and every link has\nended. What was replaced is in the list of backups until the next restore.",
         "operationId": "startRestore",
         "requestBody": {
           "content": {

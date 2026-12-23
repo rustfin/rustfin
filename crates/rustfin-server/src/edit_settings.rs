@@ -317,7 +317,8 @@ async fn change(
 
 /// Restart the server, so that changed settings count. For admins, after their own password.
 ///
-/// It stops the way it always does, so films stop too, and is back after a few seconds.
+/// It stops the way it always does, so films stop too, and is back after a few seconds. If a backup is
+/// being made, it finishes that first, and answers nobody meanwhile.
 #[utoipa::path(
     post,
     path = "/restart",

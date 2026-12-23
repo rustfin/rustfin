@@ -59,7 +59,7 @@ rustfin restore <name>
 
 It first checks the backup and says what it would do: the date, who will be gone, and whether an admin will be able to sign in. Nothing changes until you answer, and after 15 minutes without an answer it stops. A large backup can take several minutes to check, and the 15 minutes start after that. The backup has to be in the backups folder.
 
-After your yes, a running server stops answering, starts again with the restored data and is back within seconds. If another `rustfin` command is using the data, such as a backup, it waits for that first. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
+After your yes, a running server stops answering, starts again with the restored data and is back within seconds. If it is making a backup, or another `rustfin` command is using the data, it waits for that first. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
 
 Admins can also restore through `/v1/restore`.
 
@@ -73,7 +73,7 @@ From the moment you choose a backup, nobody can set the server up. Cancelling, l
 
 If two browsers chose the same backup, leaving in one of them doesn't end it for the other. "Cancel the restore" on the set-up page of any other browser ends it for everyone, and needs the setup code. It works during the check too: set-up is free right away. The server still finishes that check and throws away what it finds, and until then no other backup can be checked. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
 
-The page waits while the server starts again. Then sign in with an account from the backup.
+The page waits while the server starts again. Then sign in with an account from the backup. If the connection was gone when you pressed "Restore", the page may find the server set up without knowing whether by your backup, and it says so.
 
 ### What everyone may do afterwards
 

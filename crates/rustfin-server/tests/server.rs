@@ -1089,12 +1089,12 @@ fn a_stop_does_not_wait_until_a_backup_is_unpacked() {
     assert!(changed.is_tidy());
 }
 
-#[test]
-fn a_backup_that_is_being_made_is_finished_before_a_restart() {
-    let dir = TempDir::new().unwrap();
-    let config = dir.path().join("config");
-    let mut server = Server::start(dir.path());
-    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+/// Asks for a restart while a backup is being made, and lets the backup go on once the server waits for it.
+/// `meanwhile` comes just before that.
+fn restart_during_a_backup(dir: &Path, meanwhile: impl Fn(&Server)) -> (Server, String) {
+    let config = dir.join("config");
+    let mut server = Server::start(dir);
+    assert!(recover_admin(dir, "alex", PASSWORD).status.success());
     let answer = server.sign_in("alex", PASSWORD);
     let alex = token(&answer);
     let hold = config.join("hold-backup");
@@ -1108,23 +1108,49 @@ fn a_backup_that_is_being_made_is_finished_before_a_restart() {
     assert!(next.unwrap().contains("waiting until a backup is made"));
     // The request itself was cut off.
     assert_eq!(asking.join().unwrap(), "");
+    meanwhile(&server);
     fs::remove_file(&hold).unwrap();
+    let alex = alex.to_owned();
+    (server, alex)
+}
+
+#[test]
+fn a_backup_that_is_being_made_is_finished_before_a_restart() {
+    let dir = TempDir::new().unwrap();
+    let (mut server, alex) = restart_during_a_backup(dir.path(), |_| {});
+    let alex = &*alex;
     server.wait_for_line("is listening on");
     let list = call(&server, alex, "GET /v1/backups", "");
     assert!(list.contains("rustfin-") && list.contains(".zip"), "{list}");
     let activity = call(&server, alex, "GET /v1/activity", "");
     assert!(activity.contains("backup_made"), "{activity}");
-    assert!(!config.join("making-backup").exists());
+    assert!(!dir.path().join("config/making-backup").exists());
     server.stop("-TERM");
+}
+
+#[test]
+fn a_stop_counts_also_after_a_restart_was_asked_for() {
+    let dir = TempDir::new().unwrap();
+    let (mut server, _) = restart_during_a_backup(dir.path(), |server| server.signal("-TERM"));
+    let mut lines = server.log.as_mut().unwrap().lines().map(Result::unwrap);
+    let again = lines.find(|line| line.contains("is listening"));
+    assert_eq!(again, None, "it started again");
+    assert_eq!(server.process.wait().unwrap().code(), Some(0));
+    // The backup is there all the same.
+    let list = run(dir.path(), &["backup", "list"], "");
+    assert!(list.contains("rustfin-") && list.contains(".zip"), "{list}");
 }
 
 #[test]
 fn a_start_removes_what_is_left_of_a_backup_that_was_cut_off() {
     let changed = Changed::new();
     let dir = changed.path();
-    let mut command = rustfin(dir, 1);
-    command.arg("backup").env("KILL_RUSTFIN_AT", "packed");
-    assert!(!command.output().unwrap().status.success());
+    let cut_off = || {
+        let mut command = rustfin(dir, 1);
+        command.arg("backup").env("KILL_RUSTFIN_AT", "packed");
+        assert!(!command.output().unwrap().status.success());
+    };
+    cut_off();
     let left = || {
         let backups = fs::read_dir(dir.join("config/backups")).unwrap();
         let names = backups.map(|file| file.unwrap().file_name().into_string().unwrap());
@@ -1141,6 +1167,16 @@ fn a_start_removes_what_is_left_of_a_backup_that_was_cut_off() {
     Server::start(dir).stop("-TERM");
     assert_eq!(left(), (0, false));
     assert!(dir.join("config/backups").join(&changed.backup).exists());
+
+    // Also when the backup of another server takes this one's place.
+    let other = Changed::new();
+    let from = other.path().join("config/backups").join(&other.backup);
+    fs::copy(from, dir.join("config/backups/other.zip")).unwrap();
+    cut_off();
+    assert_eq!(left(), (1, true));
+    run(dir, &["restore", "other.zip"], "yes");
+    Server::start(dir).stop("-TERM");
+    assert_eq!(left(), (0, false));
 }
 
 #[tokio::test]
