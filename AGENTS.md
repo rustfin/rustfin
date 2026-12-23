@@ -213,7 +213,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 
 1. Write `web/src/lib/screens/<Name>.svelte`. `Frame.svelte` gives it the title, the page's name and the column.
 2. Name it in `screens.ts`.
-3. Add its address: a folder in `src/routes/(signed-in)/` like `account/`, with only the name of the screen in it. That folder sends everyone else to the sign-in page and back. Only a page for people who aren't signed in goes beside it.
+3. Add its address: a folder in `src/routes/(signed-in)/` like `account/`, with only the name of the screen in it. That folder sends everyone else to the sign-in page and back. Only a page that works without signing in goes beside it.
 4. Add each text to `messages/en.json` and show it with `m.the_key()` from `#messages`. Never put words in a `.svelte` file, also not in `alt`, `title`, `placeholder` or `aria-label`.
 5. Take every color, font and size from `theme.css`. No `style="..."`: the page policy blocks it. Use a class or `style:`.
 6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.

@@ -156,7 +156,7 @@ test("an admin copies an invite, and someone joins with exactly what it gives", 
   await button(other, "Make the invite").click();
   await expect(other.locator("form")).toContainText(refused);
   await button(other, "Show all links").click();
-  await expect(other.locator(".problem", { hasText: refused })).toBeVisible();
+  await expect(other.locator(".error", { hasText: refused })).toBeVisible();
   await button(other, "New password for robin").click();
   for (const name of ["Make a reset link", "Require a new password"]) {
     await button(other, name).click();

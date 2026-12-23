@@ -1,7 +1,6 @@
 <!-- The form for an invite: what whoever joins with it may see. -->
 <script lang="ts">
   import type { Library, NewLink } from "@rustfin/toolkit";
-  import { SvelteSet } from "svelte/reactivity";
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
@@ -17,7 +16,7 @@
 
   const id = $props.id();
   let age = $state("");
-  const ticked = new SvelteSet<string>();
+  let ticked = $state<string[]>([]);
 
   async function send() {
     await needAddress();
@@ -25,7 +24,7 @@
       client.addInvite({
         rating_cap: age.trim() ? Number(age) : null,
         // Only those in the list: one that was removed can't be unticked any more.
-        libraries: libraries.map((library) => library.id).filter((id) => ticked.has(id)),
+        libraries: libraries.map((library) => library.id).filter((id) => ticked.includes(id)),
       }),
     );
     // First, so the browser gives the focus back to the button when the link's dialog closes.
@@ -57,12 +56,7 @@
       <p class="hint" {id}>{m.invite_libraries_hint()}</p>
       {#each libraries as library (library.id)}
         <label class="tick">
-          <input
-            type="checkbox"
-            checked={ticked.has(library.id)}
-            onchange={({ currentTarget }) =>
-              currentTarget.checked ? ticked.add(library.id) : ticked.delete(library.id)}
-          />
+          <input type="checkbox" value={library.id} bind:group={ticked} />
           {library.name}
         </label>
       {/each}

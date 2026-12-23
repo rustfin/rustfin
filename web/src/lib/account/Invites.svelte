@@ -111,7 +111,7 @@
   {:else}
     <div>
       <button class="quiet" type="button" onclick={show}>{m.links_show()}</button>
-      <p class="problem" role="alert">{problem || links.problem?.message}</p>
+      <p class="error" role="alert">{problem || links.problem?.message}</p>
     </div>
   {/if}
 </section>
@@ -121,8 +121,7 @@
 </Dialog>
 
 <style>
-  .problem {
+  .error {
     margin-top: var(--rf-space-s);
-    color: var(--rf-error);
   }
 </style>

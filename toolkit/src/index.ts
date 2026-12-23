@@ -31,6 +31,8 @@ export const background = { headers: { "Rustfin-Background": "1" } };
  *
  * It remembers who is watching from the last answer that said so (`getMe`, `signIn`, `openProfile` and
  * the like), and every call after that only works for that person. So show the person in those answers.
+ * With a token of its own it is always the token's person: who signs in, sets up or joins through it
+ * changes nothing for it.
  */
 export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions) {
   const base = baseUrl.replace(/\/+$/, "");
