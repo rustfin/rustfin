@@ -63,6 +63,7 @@ import type {
   SetupStatus,
   StillIn,
   Switched,
+  Updates,
   Warning
 } from './models';
 
@@ -950,6 +951,18 @@ export const getCreateTokenUrl = () => {
 
 
   return `/v1/tokens`
+}
+
+
+
+export type getUpdatesResponse = ResponseOf<{ 200: Updates; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetUpdatesUrl = () => {
+
+
+
+
+  return `/v1/updates`
 }
 
 
@@ -1868,6 +1881,17 @@ const createToken = (credentials: Credentials, options?: CallOptions) =>
   });
 
 /**
+ * The server looks once a day. To look now, start the job `look for updates`. It never installs anything.
+ * @summary Whether there is a newer version. For admins, and their API keys.
+ */
+const getUpdates = ( options?: CallOptions) =>
+  execute<getUpdatesResponse>({
+    url: getGetUpdatesUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary What is wrong with the server right now. Empty: nothing it knows of. For admins.
  */
 const listWarnings = ( options?: CallOptions) =>
@@ -1876,5 +1900,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };

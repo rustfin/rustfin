@@ -196,6 +196,28 @@ impl TestServer {
         self.sign_in("alex", ADMIN_PASSWORD).await
     }
 
+    /// The warnings without their messages, and without the one that a test server always has.
+    pub async fn warnings(&self, admin: &str) -> Vec<Value> {
+        let answer = self.ask(admin, "GET /v1/warnings", Value::Null).await;
+        assert_eq!(answer.status, 200);
+        let mut warnings = answer.body.as_array().unwrap().clone();
+        for warning in &mut warnings {
+            let message = warning.as_object_mut().unwrap().remove("message");
+            assert!(message.unwrap().as_str().unwrap().ends_with('.'));
+        }
+        let on_same_disk = json!({"kind": "backups_on_same_disk"});
+        assert!(warnings.contains(&on_same_disk));
+        warnings.retain(|warning| *warning != on_same_disk);
+        warnings
+    }
+
+    /// And without the one about the copy of the access record, which nothing keeps up to date here.
+    pub async fn other_warnings(&self, admin: &str) -> Vec<Value> {
+        let mut warnings = self.warnings(admin).await;
+        warnings.retain(|warning| warning["kind"] != "copy_is_behind");
+        warnings
+    }
+
     /// Adds an account and returns its ID. An admin gets the admin password.
     pub async fn add(&self, admin: &str, name: &str, role: &str) -> String {
         let password = if role == "admin" {

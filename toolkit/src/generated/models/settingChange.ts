@@ -7,6 +7,6 @@
  */
 
 export interface SettingChange {
-  /** A text or a list of texts. `null` takes the setting out of the file, so its default counts. */
+  /** A text, a list of texts, or true or false. `null` takes the setting out of the file, so its default counts. */
   value: unknown;
 }

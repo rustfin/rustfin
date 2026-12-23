@@ -35,6 +35,7 @@ use crate::{
     db,
     logging::Secret,
     restore::{self, Plan, RestoreAnswer, RestoreStarted},
+    self_check::Warning,
     settings::{Http, LogFormat, Settings},
     sign_in::{self, Me},
     tries::{self, WrongSecrets},
@@ -133,7 +134,7 @@ impl Setup {
     pub fn new(folder: &Path) -> Self {
         Self {
             folder: folder.to_owned(),
-            data_will_be_lost: db::is_in_container_layer(folder),
+            data_will_be_lost: db::warning_about(folder) == Some(Warning::DataWillBeLost),
             wrong: WrongSecrets::default(),
         }
     }
@@ -183,17 +184,7 @@ pub async fn announce(app: &App, port: u16, settings: &Settings) -> Result<()> {
     let code = || Code::saved(folder)?.map_or_else(|| Code::make(folder), Ok);
     let code = code().with_context(|| cant_use_code(folder))?;
     let format = &settings.log.format;
-    if app.setup.data_will_be_lost {
-        say(
-            format,
-            "WARN",
-            &format!(
-                "The config folder {} is inside the container: everything in it is lost when the container is replaced. Attach a folder or a volume from outside before you set up.",
-                folder.display()
-            ),
-        );
-    }
-    say(format, "INFO", &how_to(&settings.http, port, &code));
+    say(format, &how_to(&settings.http, port, &code));
     Ok(())
 }
 
@@ -238,7 +229,7 @@ fn address(http: &Http, port: u16) -> String {
 
 /// Straight to the console, because a log is kept and passed on, and the code must not be. With JSON
 /// logs the line has their form: `docker logs` mixes both, and a log reader must not trip over it.
-fn say(format: &LogFormat, level: &str, message: &str) {
+fn say(format: &LogFormat, message: &str) {
     let line = match format {
         LogFormat::Text => message.to_owned(),
         LogFormat::Json => {
@@ -247,7 +238,7 @@ fn say(format: &LogFormat, level: &str, message: &str) {
             let _ = tracing_subscriber::fmt::time::SystemTime
                 .format_time(&mut Writer::new(&mut timestamp));
             let fields = json!({"message": message});
-            json!({"timestamp": timestamp, "level": level, "fields": fields, "target": "rustfin"})
+            json!({"timestamp": timestamp, "level": "INFO", "fields": fields, "target": "rustfin"})
                 .to_string()
         }
     };

@@ -724,6 +724,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nothing_signs_in_an_account_without_a_password() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let new = json!({"name": "robin", "role": "regular"});
+        let added = server.ask(&admin, "POST /v1/accounts", new).await;
+        assert_eq!(added.body["has_password"], false);
+        for route in ["POST /v1/tokens", "POST /v1/sign-in"] {
+            for (sent, status) in [
+                (json!({"name": "robin", "password": ""}), 401),
+                (json!({"name": "robin", "password": " "}), 401),
+                (json!({"name": "robin", "password": null}), 422),
+                (json!({"name": "robin"}), 422),
+            ] {
+                let answer = server.ask_with(route, sent.clone(), &[]).await;
+                assert_eq!(answer.status, status, "{route} {sent}");
+                assert!(!answer.headers.contains_key("set-cookie"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn under_attack_a_network_with_a_signed_in_device_still_gets_in() {
         let server = TestServer::new().await;
         let admin = server.admin().await;

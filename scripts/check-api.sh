@@ -13,7 +13,7 @@ trap 'exit 1' INT TERM
 port=18420
 export RUSTFIN_HTTP__ADDRESS=127.0.0.1 RUSTFIN_HTTP__PORT=$port
 export RUSTFIN_FOLDERS__CONFIG="$folder/config" RUSTFIN_FOLDERS__CACHE="$folder/cache"
-export RUSTFIN_FOLDERS__TRANSCODE="$folder/transcode"
+export RUSTFIN_FOLDERS__TRANSCODE="$folder/transcode" RUSTFIN_UPDATES__CHECK=false
 target/debug/rustfin 2>"$folder/log" &
 server=$!
 # Its own log, not a request: another server could be the one that answers on this port.

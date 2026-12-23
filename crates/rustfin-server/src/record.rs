@@ -1,11 +1,12 @@
-//! The access record on disk: the file beside the database, its copy beside the backups, and the
-//! warnings about both. The table it comes from is kept by triggers.
+//! The access record on disk: the file beside the database, and its copy beside the backups. The table it
+//! comes from is kept by triggers.
 
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    mem,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -15,7 +16,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use tokio::{
@@ -23,17 +23,15 @@ use tokio::{
     task::spawn_blocking,
     time::Instant,
 };
-use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     accounts::Reason,
-    api::{App, CommonErrors, ErrorCode, Failure, GuardErrors},
+    api::{ErrorCode, Failure},
     backup::{new_file, open_plain},
     clock, db,
     edit_settings::replace,
     restore::{self, Case},
-    sessions::Admin,
+    self_check::Warning,
     settings::Folders,
 };
 
@@ -270,6 +268,7 @@ impl Keeper {
             return Ok(());
         }
         let (change, path) = (record.change, self.copy_path(&record.server));
+        let server_at = record.changed_at;
         let (done, answer) = oneshot::channel();
         // A thread of its own: a share that doesn't answer would hold up the stop of the server.
         std::thread::spawn(move || {
@@ -293,7 +292,14 @@ impl Keeper {
             let _ = done.send(copy());
         });
         let ahead = answer.await?.context("can't write to the backups folder")?;
-        *self.ahead.lock().expect("no panic while locked") = ahead;
+        let was_ahead = mem::replace(
+            &mut *self.ahead.lock().expect("no panic while locked"),
+            ahead,
+        );
+        if let (None, Some(copy_at)) = (was_ahead, ahead) {
+            let warning = Warning::CopyIsNewer { copy_at, server_at };
+            tracing::warn!("{}", warning.message());
+        }
         if ahead.is_none() {
             sqlx::query("UPDATE server SET copy_behind_since = NULL WHERE access_change = ?")
                 .bind(change)
@@ -327,10 +333,9 @@ impl Keeper {
                 if let Err(error) = self.copy(&db).await
                     && !self.copy_fails.swap(true, SeqCst)
                 {
-                    tracing::warn!(
-                        error = format!("{error:#}"),
-                        "the copy of the access record is behind: trying again every minute"
-                    );
+                    let since = clock::now();
+                    let warning = Warning::CopyIsBehind { since };
+                    tracing::warn!(error = format!("{error:#}"), "{}", warning.message());
                 }
             }
             has_changed = tokio::select! {
@@ -340,7 +345,8 @@ impl Keeper {
         }
     }
 
-    async fn warnings(&self, db: &SqlitePool) -> sqlx::Result<Vec<Warning>> {
+    /// The log says both when they start, so the self-check only shows them.
+    pub async fn warnings(&self, db: &SqlitePool) -> sqlx::Result<Vec<Warning>> {
         let (change, changed_at, behind_since): (i64, i64, Option<i64>) = sqlx::query_as(
             "SELECT access_change, access_changed_at, copy_behind_since FROM server",
         )
@@ -356,10 +362,6 @@ impl Keeper {
         } else if let Some(since) = behind_since.filter(|_| change > 0) {
             warnings.push(Warning::CopyIsBehind { since });
         }
-        let disk = |folder: &Path| fs::metadata(folder).map(|data| data.dev()).ok();
-        if disk(&self.config) == disk(&self.backups) {
-            warnings.push(Warning::BackupsOnSameDisk);
-        }
         Ok(warnings)
     }
 }
@@ -368,47 +370,6 @@ impl Keeper {
 struct Dated {
     change: i64,
     changed_at: i64,
-}
-
-pub fn routes() -> OpenApiRouter<App> {
-    OpenApiRouter::new().routes(routes!(list_warnings))
-}
-
-/// Something an admin should know about. Times are milliseconds since 1970.
-// Each variant has its own `rename_all`, because utoipa ignores `rename_all_fields`.
-#[derive(Debug, PartialEq, Serialize, ToSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum Warning {
-    /// The copy of the access record beside the backups misses changes. A restore on another machine
-    /// would not know about them. The server tries again every minute.
-    #[serde(rename_all = "snake_case")]
-    CopyIsBehind {
-        /// The first change it misses.
-        since: i64,
-    },
-    /// This server's data is older than the copy of the access record beside the backups, as when a
-    /// machine that was replaced is switched on again. The copy stays as it is. Restoring the newest
-    /// backup fixes it.
-    #[serde(rename_all = "snake_case")]
-    CopyIsNewer {
-        /// The last change in the copy.
-        copy_at: i64,
-        /// The last change on this server.
-        server_at: i64,
-    },
-    /// The backups are on the same disk as the data, so both are lost when it breaks.
-    BackupsOnSameDisk,
-}
-
-/// What is wrong with the server right now. Empty: nothing it knows of. For admins.
-#[utoipa::path(
-    get,
-    path = "/warnings",
-    operation_id = "listWarnings",
-    responses((status = 200, description = "The warnings", body = Vec<Warning>), GuardErrors, CommonErrors)
-)]
-async fn list_warnings(_by: Admin, State(app): State<App>) -> Result<Json<Vec<Warning>>, Failure> {
-    Ok(Json(app.record.warnings(&app.db).await?))
 }
 
 /// Whether a server can have made so many changes. A file can say anything, and a number near the largest
@@ -421,7 +382,11 @@ pub fn is_possible(change: i64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::Permissions, os::unix::fs::PermissionsExt, sync::Arc};
+    use std::{
+        fs::Permissions,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        sync::Arc,
+    };
 
     use serde_json::{Value, json};
 
@@ -440,17 +405,6 @@ mod tests {
     async fn in_database(server: &TestServer) -> Record {
         let mut db = server.app.db.acquire().await.unwrap();
         Record::of(&mut db).await.unwrap()
-    }
-
-    async fn warnings(server: &TestServer, admin: &str) -> Vec<Value> {
-        let answer = server.ask(admin, "GET /v1/warnings", Value::Null).await;
-        assert_eq!(answer.status, 200);
-        let mut warnings = answer.body.as_array().unwrap().clone();
-        // In a test the backups are always on the same disk.
-        let on_same_disk = json!({"kind": "backups_on_same_disk"});
-        assert!(warnings.contains(&on_same_disk));
-        warnings.retain(|warning| *warning != on_same_disk);
-        warnings
     }
 
     /// Setting up, joining and new passwords by link are writes of their own, without `Change`.
@@ -565,7 +519,7 @@ mod tests {
         let admin = server.admin().await;
         let (db, keeper) = (&server.app.db, &server.app.record);
         keeper.copy(db).await.unwrap();
-        assert_eq!(warnings(&server, &admin).await, [""; 0]);
+        assert_eq!(server.warnings(&admin).await, [""; 0]);
 
         // Not a folder any more, as when a share is gone.
         fs::rename(server.backups(), server.config().join("away")).unwrap();
@@ -575,7 +529,7 @@ mod tests {
         assert!(keeper.copy(db).await.is_err());
         server.add(&admin, "robin", "regular").await;
         assert!(keeper.copy(db).await.is_err());
-        let found = warnings(&server, &admin).await;
+        let found = server.warnings(&admin).await;
         assert_eq!(found[0]["kind"], "copy_is_behind");
         // Since the first change, not the last. Adding sam is a few changes in a row.
         let since = found[0]["since"].as_i64().unwrap();
@@ -584,7 +538,7 @@ mod tests {
         fs::remove_file(server.backups()).unwrap();
         fs::rename(server.config().join("away"), server.backups()).unwrap();
         keeper.copy(db).await.unwrap();
-        assert_eq!(warnings(&server, &admin).await, [""; 0]);
+        assert_eq!(server.warnings(&admin).await, [""; 0]);
         let record = in_database(&server).await;
         assert!(keeper.copy_of(&record.server).unwrap() == record);
         let mode = fs::metadata(keeper.copy_path(&record.server))
@@ -608,14 +562,14 @@ mod tests {
             fs::write(&path, &text).unwrap();
             server.app.record.copy(&server.app.db).await.unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
-            let warnings = warnings(&server, &admin).await;
+            let warnings = server.warnings(&admin).await;
             let ours = in_database(&server).await.changed_at;
             let expected = json!({"kind": "copy_is_newer", "copy_at": 5, "server_at": ours});
             assert_eq!(warnings, [expected]);
         }
         server.add(&admin, "sam", "regular").await;
         server.app.record.copy(&server.app.db).await.unwrap();
-        assert_eq!(warnings(&server, &admin).await, [""; 0]);
+        assert_eq!(server.warnings(&admin).await, [""; 0]);
     }
 
     #[tokio::test]

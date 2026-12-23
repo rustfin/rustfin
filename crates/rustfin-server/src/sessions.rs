@@ -852,7 +852,7 @@ mod tests {
     /// These work without the switch number, and for a household also while nobody is picked.
     const FROM_ANY_SCREEN: [&str; 2] = ["GET /v1/me", "POST /v1/sign-out"];
     /// An API key may call these, and nothing else.
-    const FOR_KEYS: [&str; 13] = [
+    const FOR_KEYS: [&str; 14] = [
         "GET /v1/live",
         "GET /v1/me",
         "GET /v1/libraries",
@@ -860,6 +860,7 @@ mod tests {
         "PATCH /v1/me/settings",
         "GET /v1/jobs",
         "POST /v1/jobs/{name}/start",
+        "GET /v1/updates",
         "POST /v1/me/playback",
         "GET /v1/me/playback/{id}",
         "DELETE /v1/me/playback/{id}",
@@ -868,7 +869,7 @@ mod tests {
         "DELETE /v1/playback/{id}",
     ];
     /// An admin may call these without typing their password again.
-    const WITHOUT_PASSWORD: [&str; 12] = [
+    const WITHOUT_PASSWORD: [&str; 13] = [
         "GET /v1/warnings",
         "GET /v1/accounts",
         "GET /v1/devices",
@@ -879,6 +880,7 @@ mod tests {
         "GET /v1/settings",
         "GET /v1/jobs",
         "POST /v1/jobs/{name}/start",
+        "GET /v1/updates",
         "GET /v1/playback",
         "DELETE /v1/playback/{id}",
     ];

@@ -22,7 +22,7 @@ const NETWORKS: &str =
 /// Every setting, and what it takes, for people who change it through `/v1`. None: only on the
 /// server's machine, because a wrong value could run any program or leave no way back in.
 /// The parser refuses an unknown setting too, but can't say which file it is in.
-pub const KEYS: [(&str, Option<&str>); 13] = [
+pub const KEYS: [(&str, Option<&str>); 14] = [
     ("ffmpeg_path", None),
     ("folders.backups", None),
     ("folders.cache", None),
@@ -45,11 +45,17 @@ pub const KEYS: [(&str, Option<&str>); 13] = [
         "log.level",
         Some("This takes error, warn, info, debug or trace."),
     ),
+    ("updates.check", Some("This takes true or false.")),
 ];
 
 /// The settings that go in a backup and come back with it. All others belong to the machine: a restore
 /// must not move the port, open the server to other networks, or name a program to run.
-pub const MOVING: [&str; 3] = ["http.allowed_websites", "log.format", "log.level"];
+pub const MOVING: [&str; 4] = [
+    "http.allowed_websites",
+    "log.format",
+    "log.level",
+    "updates.check",
+];
 
 type Env = HashMap<String, String>;
 /// Where each setting comes from.
@@ -75,6 +81,8 @@ pub struct Settings {
     pub folders: Folders,
     #[serde(default)]
     pub log: Log,
+    #[serde(default)]
+    pub updates: Updates,
     ffmpeg_path: Option<PathBuf>,
 }
 
@@ -121,6 +129,19 @@ pub struct Folders {
 pub struct Log {
     pub format: LogFormat,
     pub level: LogLevel,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    /// Whether to ask GitHub once a day.
+    pub check: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self { check: true }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]

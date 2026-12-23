@@ -25,7 +25,9 @@ fn rustfin(dir: &Path, port: u16) -> Command {
         .args(["-c", "umask 022; exec \"$@\"", "sh", BINARY])
         .env_clear()
         .env("RUSTFIN_HTTP__ADDRESS", "127.0.0.1")
-        .env("RUSTFIN_HTTP__PORT", port.to_string());
+        .env("RUSTFIN_HTTP__PORT", port.to_string())
+        // No test may call GitHub. The one about that puts a stand-in in its way.
+        .env("RUSTFIN_UPDATES__CHECK", "false");
     for name in ["config", "cache", "transcode"] {
         let variable = format!("RUSTFIN_FOLDERS__{}", name.to_uppercase());
         command.env(variable, dir.join(name));
@@ -453,6 +455,109 @@ fn recover_admin_lets_the_owner_back_in_while_the_server_runs() {
     }
     // And the wait is over.
     assert!(server.sign_in("alex", new).contains(" 200 "));
+    server.stop("-TERM");
+}
+
+#[test]
+fn every_start_says_what_is_wrong() {
+    let dir = TempDir::new().unwrap();
+    let port = free_port();
+    let mut command = rustfin(dir.path(), port);
+    command.env("RUSTFIN_HTTP__HOME_NETWORKS", "0.0.0.0/0");
+    for _ in 0..2 {
+        // Before it is ready, so it is there when someone looks for the setup code.
+        let output = command.stderr(Stdio::piped()).stdout(Stdio::null());
+        let mut process = output.spawn().unwrap();
+        let log = BufReader::new(process.stderr.take().unwrap());
+        let lines = log.lines().map(|line| line.unwrap());
+        let start: Vec<_> = lines
+            .take_while(|line| !line.contains("is listening on"))
+            .collect();
+        for warning in ["The setting http.home_networks has", "on the same disk"] {
+            let said = start.iter().filter(|line| line.contains(warning));
+            assert_eq!(said.count(), 1, "{warning}: {start:?}");
+        }
+        process.kill().unwrap();
+        process.wait().unwrap();
+    }
+
+    // The machine that was replaced, with a copy that knows more.
+    let server = Server::start(dir.path());
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    server.stop("-TERM");
+    let copy = || {
+        let backups = fs::read_dir(dir.path().join("config/backups")).unwrap();
+        let mut files = backups.map(|file| file.unwrap().path());
+        files.find(|file| file.extension().is_some_and(|kind| kind == "json"))
+    };
+    // The stop can have come before the copy was written.
+    let mut server = Server::start(dir.path());
+    let start = Instant::now();
+    while copy().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no copy");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    server.signal("-TERM");
+    server.process.wait().unwrap();
+    let copy = copy().unwrap();
+    let text = fs::read_to_string(&copy).unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    record["change"] = (record["change"].as_i64().unwrap() + 100).into();
+    fs::write(&copy, record.to_string()).unwrap();
+    Server::start(dir.path()).wait_for_line("older than the copy of the access record");
+}
+
+#[test]
+fn it_asks_github_only_when_it_may_and_goes_on_without_certificates() {
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", github.local_addr().unwrap());
+    let run = |check: &str, certificates: Option<&str>| {
+        let dir = TempDir::new().unwrap();
+        let port = free_port();
+        let mut command = rustfin(dir.path(), port);
+        // Everything the program sends to `https://` addresses ends here.
+        command.env("HTTPS_PROXY", &proxy);
+        command.env("RUSTFIN_UPDATES__CHECK", check);
+        if let Some(certificates) = certificates {
+            command.env("SSL_CERT_FILE", certificates);
+        }
+        let server = Server::run(&mut command, dir.path(), port);
+        assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+        (dir, server)
+    };
+    let jobs = |server: &Server| {
+        let answer = server.sign_in("alex", PASSWORD);
+        call(server, token(&answer), "GET /v1/jobs", "")
+    };
+
+    let (_dir, server) = run("false", None);
+    let list = jobs(&server);
+    assert!(
+        list.contains("database upkeep") && !list.contains("updates"),
+        "{list}"
+    );
+    server.stop("-TERM");
+
+    let (_dir, mut server) = run("true", Some("/no/such/list"));
+    let line = server.wait_for_line("job failed");
+    assert!(
+        line.contains("look for updates") && line.contains("certificates"),
+        "{line}"
+    );
+    let list = jobs(&server);
+    assert!(list.contains("look for updates"), "{list}");
+    server.stop("-TERM");
+    github.set_nonblocking(true).unwrap();
+    assert!(github.accept().is_err(), "it asked");
+
+    github.set_nonblocking(false).unwrap();
+    let (_dir, mut server) = run("true", None);
+    let (stream, _) = github.accept().unwrap();
+    let head = read_head(&mut BufReader::new(&stream));
+    assert!(head.starts_with("CONNECT api.github.com:443 "), "{head}");
+    drop(stream);
+    let line = server.wait_for_line("job failed");
+    assert!(line.contains("look for updates"), "{line}");
     server.stop("-TERM");
 }
 

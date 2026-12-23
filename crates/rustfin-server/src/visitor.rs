@@ -96,7 +96,13 @@ impl FromRequestParts<App> for Visitor {
         if let Err(error) = &machine {
             tracing::warn!(%error, "can't read this machine's networks, so no visit counts as home");
         }
-        Ok(visitors.judge(machine.ok().as_ref(), peer, &parts.headers))
+        let visitor = visitors.judge(machine.ok().as_ref(), peer, &parts.headers);
+        // Not when it isn't sure: in Docker that is often someone at home.
+        if visitor.place == Place::Outside && !visitor.https {
+            app.self_check
+                .outside_without_https(&app.db, app.clock.now());
+        }
+        Ok(visitor)
     }
 }
 

@@ -31,7 +31,7 @@ use crate::{
 
 /// Every table, and whether a backup holds it. One that isn't listed never gets in, and a test fails
 /// until it is: sign-ins, passes, links and keys to other services never belong in a backup.
-pub const TABLES: [(&str, bool); 16] = [
+pub const TABLES: [(&str, bool); 17] = [
     ("_sqlx_migrations", true),
     ("access_record", true),
     ("account_libraries", true),
@@ -46,6 +46,8 @@ pub const TABLES: [(&str, bool); 16] = [
     ("link_libraries", false),
     ("links", false),
     ("playbacks", false),
+    // What it saw is about this machine, and it finds the rest out by itself.
+    ("self_check", false),
     ("server", true),
     ("sessions", false),
     // They name files, and whoever sends a title sends its file: one from a made-up backup could be any
