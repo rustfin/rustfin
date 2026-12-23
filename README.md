@@ -39,7 +39,7 @@ cargo run -- backup                    # make a backup, see docs/backup.md
 
 **First start:**
 
-1. Start the server. In Docker, attach a folder or volume to `/config` first, or everything is lost with the container. The console says so if you forgot.
+1. Start the server. In Docker, attach a folder or volume to `/config` first, or everything is lost with the container. The log says so if you forgot.
 2. The console shows an address and a setup code. Open that address in a browser. `rustfin setup-code` shows both again (with Docker: `docker exec <container> rustfin setup-code`).
 3. Setup only works from your home network, at the server's IP address, `localhost` or `http.public_address`. If the server can't tell whether you are at home, `rustfin setup-code` lets you in for 15 minutes.
 4. Type or paste the code, and choose a name and a password. You are the first admin, and signed in. The page then shows your devices and the people on the server, and you can add more.
@@ -63,7 +63,7 @@ Several people can share a TV through a household. An admin adds one through `/v
 
 An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 
-An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates, playing titles and, for an admin, listing and starting jobs, and seeing and stopping what is being played. Everything else needs a sign-in.
+An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates, playing titles and, for an admin, listing and starting jobs, seeing whether there is an update, and seeing and stopping what is being played. Everything else needs a sign-in.
 
 Playing works through `/v1` too, but there are no titles to play yet. An app starts one with `startPlayback` and gets an address with a video pass in it, which a player, TV or Chromecast can open without signing in. Whoever has that address can watch that one title until the pass ends: when the person stops, signs out, leaves their profile or may not watch it any more, after 2 hours without use, and after 24 hours at the latest. A film sent to a Chromecast goes on when someone else is picked on the phone it came from. Admins see who is watching what through `/v1/playback`, and can stop it. If you use a reverse proxy, turn its log off for addresses that start with `/s/`: they hold the passes.
 
@@ -83,7 +83,32 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `folders.backups` | `backups` in the config folder | Backups, and a copy of the list of who may do what. Better on another disk: see the [backup guide](docs/backup.md) |
 | `log.format` | `text` | `text` or `json`, for the console. The log goes to standard error. The setup code goes to standard output, with `json` as a line of the same form |
 | `log.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`, for Rustfin's own lines. Other libraries stay at `warn`, because below it some write private data |
+| `updates.check` | `true` | `false`: never look for updates, see "Updates" |
 | `ffmpeg_path` | none | FFmpeg program (also `FFMPEG_PATH`). Not used yet |
+
+### Warnings
+
+The server looks for weak spots in how it is set up. Admins see them through `GET /v1/warnings`. The log has the same sentences: all of them at every start, and a new one within the hour. Each goes away by itself once it is fixed, and those marked with * at the next start.
+
+| Warning | What to do |
+|---|---|
+| `backups_on_same_disk` * | Set `folders.backups` to a folder on another disk: see the [backup guide](docs/backup.md) |
+| `copy_is_behind`, `copy_is_newer` | See "The access record" in the [backup guide](docs/backup.md) |
+| `data_will_be_lost` * | The config folder is inside the container. Attach a folder or volume to `/config`. Docker set to keep containers on btrfs or zfs looks like a normal disk, so there this warning is missing |
+| `data_on_network_share` * | The database can break on a network share. Stop the server, move the config folder to a local disk, and name it in `folders.config` |
+| `weak_admin_password` | The server can only judge a password when it is set or used to sign in. That admin signs in once more, and sets a new password if the warning stays |
+| `outside_without_https` | Someone came from outside over plain `http://`, where others on the way can read passwords. It can also have been a stranger who tried the address: then your server can be reached that way. Let people in through a reverse proxy with HTTPS, and close the way around it. A trusted proxy that uses HTTPS already has to say so with `X-Forwarded-Proto`. If it was a network of your own, such as Tailscale, add it to `http.home_networks`. Goes away 7 days after the last visit. Visitors the server can't place don't count, which can be everyone in Docker |
+| `network_too_wide` * | `http.home_networks` or `http.trusted_proxies` has `0.0.0.0/0` or `::/0`, which is everyone. List only your own networks or proxies |
+| `security_update` | Update the server |
+| `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off |
+
+### Updates
+
+Once a day the server asks GitHub for the list of Rustfin's releases, and warns admins when a newer one fixes a security problem. `GET /v1/updates` shows the version you have and the newest one, and the job `look for updates` looks now. The server never downloads or installs anything.
+
+GitHub sees your internet address, the time, and that a Rustfin server asks. The request has no version, no ID and nothing about you or your people. It goes to `https://api.github.com/repos/rustfin/rustfin/releases`, through a proxy if `HTTPS_PROXY` is set. Of the answer the server keeps only version numbers, dates, and which releases are for security or for testing.
+
+To switch it off, set `updates.check` to `false` and restart. Then no request is made, and nothing warns you about a security update.
 
 For a TV, open the web app once with `?layout=tv` at the end of the address. That browser remembers it, and `?layout=normal` turns it off again.
 

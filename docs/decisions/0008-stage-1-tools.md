@@ -46,7 +46,8 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | compiled (a staging run used `ring`) | |
 | DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | compiled | Own Cloudflare client: kept as fallback |
 | Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | compiled | `portmapper`: first UPnP mapping takes any free outside port |
-| Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, `json`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | compiled | |
+| Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | run | |
+| Comparing versions | [semver](https://crates.io/crates/semver) (`serde`) | 1.0.28, MIT/Apache-2.0, 2026-04-04 | run | |
 | Backup archive | [zip](https://crates.io/crates/zip) (`deflate` only) | 9.10.0, MIT, 2026-12-18 | compiled | |
 
 Written ourselves, because no crate fits: jobs, the daily log file, wrong-try limits, visitor address behind proxies, sessions, security headers. `tower-sessions` stores a bag of values behind a cookie; we need devices, profiles and header tokens. `tower_governor` picks its key before the body is read, so it cannot count per account.
@@ -82,7 +83,13 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - Call `rustls::crypto::aws_lc_rs::default_provider().install_default()` first in `main`.
 - `axum-server` timeouts are off by default. Set `first_request_timeout` and the HTTP/1 `header_read_timeout`.
 - `RustlsConfig::reload_from_pem` swaps the certificate in a running server; an open stream survived it.
-- reqwest 0.13 uses the system certificate list, so the image needs `ca-certificates`.
+- reqwest 0.13 uses the system certificate list, so the image needs `ca-certificates`. Without a list, building the client fails with an error, and doesn't panic as `Client::new()` would: build it for each request, inside the job. `SSL_CERT_FILE` names another list.
+- reqwest's own limit on redirects also follows them to `http://`, and `https_only` would keep tests from using a plain stand-in. So we have a redirect policy of our own.
+- reqwest's errors hold the address, also one that a redirect led to: `without_url()` before logging. `serde_json`'s errors can repeat what was sent: use your own text.
+- reqwest's time limit covers the whole answer, but it has no limit on size: count while reading `chunk()`.
+- reqwest uses the proxy in `HTTPS_PROXY`, also without its `system-proxy` feature. A test can see there what the real program asks for.
+- `semver`'s own order counts build numbers (`1.0.0+2`), the standard doesn't: compare with `cmp_precedence`.
+- `aws-lc-sys` built on x86-64 with only a C compiler, without CMake.
 - Renew certificates when the authority says (ARI, `Account::renewal_info`) or at 2/3 of the lifetime, never after a fixed number of days: Let's Encrypt's default drops from 90 to 64 days on 2027-02-10, then 45 in 2028 ([notice](https://letsencrypt.org/2026/10/07/64-day-certs.html)).
 - Store and reuse the ACME account.
 - Do not plan on DNS-PERSIST-01: [paused](https://community.letsencrypt.org/t/is-there-a-current-timeline-for-dns-persist-01-in-production/254629/2) with no date.
@@ -147,6 +154,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 ## Consequences
 
 - `zxcvbn` must pass `cargo deny` when added. The certificate, DNS, router and `zip` crates have not been run with these settings.
+- reqwest with rustls made the release program 5.3 MB larger: 24.3 MB instead of 19.1 MB (2026-12-22, x86-64).
 - The ARM build is not measured (`aws-lc-sys` compiles C). Try it in the first piece.
 - Live updates are not tried on a real iPhone or through nginx, Caddy or Traefik.
 - `dns-update` is young. Fallback: our own Cloudflare-only client.

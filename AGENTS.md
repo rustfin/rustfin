@@ -80,7 +80,9 @@ docker build -t rustfin docker
   | `src/activity.rs` | Who did what, when and from where, and its route |
   | `src/setup.rs` | Claiming a new server: the setup code, who may use it, the first admin, `rustfin setup-code` |
   | `src/recover.rs` | `rustfin recover-admin` |
-  | `src/record.rs` | The access record's file and its copy beside the backups, and the warnings for admins |
+  | `src/record.rs` | The access record's file and its copy beside the backups |
+  | `src/self_check.rs` | All warnings for admins, their route, and saying them in the log |
+  | `src/updates.rs` | The daily look for updates on GitHub, and its route |
   | `src/backup.rs` | What goes in a backup, making, listing and removing one, and checking one that anyone may have made |
   | `src/restore.rs` | Preparing a restore, the question before it, applying the access record, and the swap at the next start |
   | `src/review.rs` | The accounts an admin has to look at after a restore |
@@ -203,11 +205,16 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 - Applying the record writes the `access_record` table itself. That is the only place that may.
 - Everything in a backup file can be made up. Check the structure of its database before you read from it.
 
-## Adding a setting, a kind of activity or a job
+## Adding a setting, a kind of activity, a job or a warning
 
 - **A setting:** a field in `settings.rs`, a line in `KEYS` there, and a row in the table in `README.md`. In `KEYS`, `None` keeps it off `/v1`: for a path, a program, and whatever can cut an admin off. Otherwise say what it takes. It counts from the next start, and `/v1` says so. It stays with the machine at a restore unless it is in `MOVING` there.
 - **A kind of activity:** a name in `What` in `activity.rs`, given to `Change::save`. Never rename one: old lines have it.
 - **A job:** `jobs.start` in `main.rs`. Admins then see it and can start it. Never rename one either, or it forgets when it last ran.
+- **A warning:** a variant of `Warning` in `self_check.rs` with its `message`, found in `warnings` there, or in `SelfCheck::new` when it can't change before the next start. Add a row to the table in `README.md`, and a test for when it appears and when it goes away. One that never goes away teaches people to ignore all of them. The message says what is wrong and how to fix it. It goes in the log too, so it has no names, addresses or secrets: names go in the fields. If the code that finds it has to log it right away, it logs the same message, and the kind goes in `is_logged_already`.
+
+## Requests to the internet
+
+The server makes one by itself: the look for updates. Its address is fixed in `updates.rs` and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
 
 ## Adding a screen
 
@@ -253,6 +260,15 @@ Which dependency licenses each part may use (the maintainer's rule, 2026-12-17):
 ## Deploy
 
 Nothing deploys yet. There is no release and no hosted service. The private `edge` image follows `main`.
+
+### Marking a release
+
+Servers read the releases on GitHub to know about updates:
+
+- The tag is `v` and the version in `Cargo.toml`, such as `v1.2.3`. Any other tag is skipped.
+- **A release that fixes a security problem has the line `Security: yes` in its notes**, with nothing else on that line. Every older server then warns its admins, also when later releases don't have the line. Leave the line out of all others, or people learn to ignore it.
+- A beta has a version such as `1.2.0-beta.1`, or GitHub's mark "pre-release". Only servers that run a beta hear of it.
+- Taking a release back, or the line out of its notes, ends the warning after the next look, within a day.
 
 ### Rollback
 

@@ -34,6 +34,13 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Links | Invite 7 days, reset 24 hours | A week to accept; a reset is more sensitive | 24 h: NIST's limit for an emailed code. 7 days: judgement |
 | Video pass | Ends after 2 hours of silence or 24 hours | A film with a dinner break must survive | judgement |
 | Update check | Once a day | Often enough to hear of a security release | judgement |
+| Longest wait for GitHub | 30 seconds for the whole answer | An answer that trickles in must not hold the job for ever | judgement |
+| Largest answer from GitHub | 16 MiB, counted while reading | 160 KB for each of 100 releases. 100 releases of one project with many files each were 5 MB (2026-12-22) | judgement |
+| Redirects from GitHub | 3, to `https://` only | GitHub sends one when a project gets another name | judgement |
+| Longest version number | 64 characters | It is shown to admins and goes in the log | judgement |
+| "The update check fails" | After 7 days without a usable answer | Shorter would warn about an outage that goes away by itself | judgement |
+| "Someone came from outside without HTTPS" | For 7 days, saved once an hour at most | Long enough to be seen by an admin who looks once a week. A flood of visits must not become a flood of writes | judgement |
+| Self-check | Every hour, at every start, and after each look for updates | It only reads a few rows | judgement |
 
 Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jellyfin's PBKDF2-SHA512 at 210,000 rounds. Not measured on ARM or a small NAS.
 
@@ -52,6 +59,9 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Not sure means not home: default gateway, unlisted forwarded header | See the Docker trap below. Read forwarded addresses only from trusted proxies ([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For)) |
 | Tailscale's range is home only when listed | Providers use the [same range](https://www.rfc-editor.org/rfc/rfc6598) for shared addresses |
 | Setup page answers only at an IP address, `localhost` or the public address | A DNS rebinding attack needs a name |
+| The update check sends no version and no ID, and its address is not a setting | GitHub needs neither. Whoever may change settings could otherwise point the server at any address |
+| Of a release only the version, the dates and two marks are kept | Notes, names and links are text from elsewhere, and admins would trust it |
+| A visitor whose place isn't sure never causes the warning about HTTPS | In Docker that is often someone at home, and a wrong warning teaches people to ignore all of them |
 | Backups hold no sessions, passes, links, TLS keys, DNS token or provider keys | Backups end up on shares and cloud drives; a DNS token gives away the domain |
 | A backup file is treated as hostile; FFmpeg path never comes from it or `/v1` | A path to a program runs any program |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |
