@@ -112,7 +112,7 @@ docker build -t rustfin docker
   | `src/lib/layout.ts`, `tv.ts` | Choosing the TV layout, and its arrow keys |
   | `src/lib/session.svelte.ts` | Every call to the server (`ask`), who is signed in, live updates, and which page someone may see |
   | `src/lib/problem.ts` | The words for each refusal, by its code |
-  | `src/lib/Form.svelte`, `Field.svelte`, `Choice.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte` | What screens are made of |
+  | `src/lib/Form.svelte`, `Field.svelte`, `Choice.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte`, `Moving.svelte` | What screens are made of |
   | `src/lib/link-secret.ts`, `OpenedLink.svelte` | The secret of an invite or a reset link, and what its page says when the link doesn't work |
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
   | `src/lib/account/` | The parts of the signed-in page |

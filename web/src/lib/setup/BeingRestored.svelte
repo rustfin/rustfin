@@ -4,6 +4,7 @@
   import { m } from "#messages";
   import Form from "../Form.svelte";
   import { ask } from "../session.svelte.ts";
+  import Words from "../Words.svelte";
   import Code from "./Code.svelte";
   import type { Setup } from "./status.svelte.ts";
 
@@ -23,6 +24,7 @@
 <div>
   <p>{m.held_text()}</p>
   <p>{m.held_until()}</p>
+  <p><Words text={m.held_cancel()} /></p>
 </div>
 <Form
   button={m.held_button()}

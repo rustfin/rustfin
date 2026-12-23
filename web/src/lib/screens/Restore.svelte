@@ -4,6 +4,7 @@
   import { onNavigate } from "$app/navigation";
   import { m } from "#messages";
   import Form from "../Form.svelte";
+  import Moving from "../Moving.svelte";
   import { Problem, refusalOf } from "../problem.ts";
   import { ask } from "../session.svelte.ts";
   import Backups from "../setup/Backups.svelte";
@@ -246,6 +247,7 @@
     <Confirm plan={plan!} bind:answer send={start} {cancel} />
   {:else if step === "restoring"}
     <p>{m.restore_running()}</p>
+    <div><Moving /></div>
     <p class="more" role="status">{isLong ? m.restore_running_long() : ""}</p>
   {:else if step === "restored"}
     <p>{m.restore_done({ time: moment(plan!.backup_made_at) })}</p>
@@ -271,6 +273,10 @@
 <style>
   .before {
     margin-bottom: var(--rf-space-l);
+  }
+
+  div {
+    margin-block: var(--rf-space-m);
   }
 
   .more:not(:empty) {

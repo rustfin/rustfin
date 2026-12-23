@@ -50,11 +50,7 @@
   function about(backup: Backup) {
     if (!backup.made_at) return m.backup_unreadable();
     const { made_at, name, version } = backup;
-    // In place of a line that was there, so that no row moves.
-    const facts =
-      choosing === name
-        ? m.backup_choosing_about()
-        : m.backup_about({ size: size(backup.size), version: version ?? "" });
+    const facts = m.backup_about({ size: size(backup.size), version: version ?? "" });
     return isReplaced(backup)
       ? m.backup_replaced_about({ time: moment(made_at), facts })
       : m.backup_file({ facts, name });
@@ -67,6 +63,8 @@
       <Row
         name={nameOf(backup)}
         about={about(backup)}
+        busy={backup.made_at ? m.backup_choosing_about() : undefined}
+        isBusy={choosing === backup.name}
         isOver={!backup.made_at}
         problem={refused?.name === backup.name ? refused.message : undefined}
       >
@@ -101,6 +99,8 @@
   .second {
     display: grid;
     align-items: center;
+    /* Less than other buttons, so that a file name has room beside it on a phone. */
+    padding-inline: var(--rf-space-m);
     margin-block: var(--rf-space-s);
   }
 

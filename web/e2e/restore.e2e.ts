@@ -146,7 +146,7 @@ test("a new machine starts from a backup, once the question is answered", async 
   ).toBeVisible();
   await expect(page.getByText("no list of who may do what")).toHaveCount(0);
   await expect(page.getByText(NO_ADMIN)).toHaveCount(0);
-  await expect(page.getByText("You can answer until")).toBeVisible();
+  await expect(page.getByText("You can restore it until")).toBeVisible();
   const question = page.getByRole("radiogroup", { name: QUESTION });
   await expect(question).toHaveAccessibleDescription(/all API keys stop working/);
   for (const name of ["No", "Yes, or I'm not sure"])
@@ -194,7 +194,7 @@ test("not being sure switches everyone off, and the last page says what to run",
   await answer(page, "Yes, or I'm not sure").check();
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
-  await expect(page.getByText("No admin can sign in yet. First run")).toBeVisible();
+  await expect(page.getByText("No admin can sign in yet. On the server's machine, run this")).toBeVisible();
   await expect(page.locator("code")).toHaveText(RECOVER);
   await signInAs(page, ALEX);
   await expect(problem(page)).toBeVisible();
@@ -359,12 +359,11 @@ for (const [way, leave, next] of [
     };
     const before = await places();
     await choose(page).first().click();
-    const pressed = button(page, "Wait... This can take a while.");
+    const pressed = button(page, "Checking... This can take several minutes. Keep this page open.");
     await expect(pressed).toBeFocused();
     await expect(pressed).toHaveAttribute("aria-disabled", "true");
-    await expect(page.getByRole("listitem").filter({ has: pressed })).toContainText(
-      "This can take a while.",
-    );
+    await expect(page.getByText("This can take several minutes.").first()).toBeVisible();
+    await expect(page.getByText("This can take several minutes.").last()).toBeHidden();
     await expect(choose(page)).toHaveCount(0);
     expect(await places()).toEqual(before);
     await expect.poll(() => isRestoring(own)).toBe(true);
@@ -377,6 +376,29 @@ for (const [way, leave, next] of [
     await page.goto("/sign-in");
     await expect(title(page)).toHaveText("Sign in");
   });
+
+test("no row moves while a backup is checked, however long its name is", async ({ page, own, old }) => {
+  await move(old, own);
+  cpSync(join(own.backups, zipIn(own)), join(own.backups, `${"long-name-".repeat(8)}.zip`));
+  await openList(page, own);
+  await page.evaluate(() => document.fonts.ready);
+  const places = async () => {
+    const found = [];
+    for (const width of [320, 375, 390, 768, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      const parts = await page.locator("h1, li, li strong, li button").all();
+      found.push(await Promise.all(parts.map((part) => part.boundingBox())));
+    }
+    return found;
+  };
+  const before = await places();
+  holdChecks(own);
+  const row = page.getByRole("listitem").filter({ hasText: "long-name-" });
+  await row.getByRole("button").click();
+  await expect(row.getByText("Keep this page open.")).toBeVisible();
+  await expect(row.getByText("long-name-")).toBeHidden();
+  expect(await places()).toEqual(before);
+});
 
 test("a question that the server only hears of after the page was left starts nothing", async ({
   page,
@@ -688,7 +710,7 @@ test("a second browser waits, goes on by itself, and can cancel", async ({
   // Nothing is taken away while someone types. The server refuses, and then the page says why.
   await button(other, "Set up").click();
   await expect(title(other)).toHaveText("A backup is being restored");
-  await expect(other.getByText("within 15 minutes, set-up opens again")).toBeVisible();
+  await expect(other.getByText("If nobody confirms the restore within 15 minutes")).toBeVisible();
   await expect(title(other)).toBeFocused();
   await field(other, "Setup code").fill("0000-0000-0000-0000");
   await button(other, "Cancel the restore").click();
@@ -965,14 +987,21 @@ test("once it starts, neither Cancel nor leaving stops it", async ({ page, own, 
 test("who isn't known to be at home reads the same as on the set-up page", async ({ page, own }) => {
   await page.setExtraHTTPHeaders({ "x-forwarded-for": "203.0.113.9" });
   await page.goto("/set-up/restore");
-  await expect(page.getByText("The server can't tell if you are at home. Run")).toBeVisible();
+  await expect(page.getByText("The server can't tell if you are at home.")).toBeVisible();
   await expect(field(page, "Setup code")).toHaveCount(0);
+  // Nothing takes the focus in a page that was only opened.
+  await expect(title(page)).not.toBeFocused();
   // The long command in it breaks, and the page doesn't grow.
   await page.setViewportSize({ width: 320, height: 568 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   own.run("setup-code");
   await button(page, "Try again").click();
   await expect(field(page, "Setup code")).toBeVisible();
+  // The button is gone, and the title is still the same.
+  await expect(title(page)).toBeFocused();
+  await page.reload();
+  await expect(field(page, "Setup code")).toBeVisible();
+  await expect(title(page)).not.toBeFocused();
 });
 
 test("too many wrong codes say how long to wait", async ({ page, own }) => {

@@ -3,6 +3,7 @@
   import type { Snippet } from "svelte";
   import { m } from "#messages";
   import Frame from "../Frame.svelte";
+  import Moving from "../Moving.svelte";
   import TryAgain from "../TryAgain.svelte";
   import BeingRestored from "./BeingRestored.svelte";
   import type { Setup } from "./status.svelte.ts";
@@ -32,6 +33,9 @@
     return stand === "held" ? m.held_title() : title;
   });
 
+  /** The title alone can stay the same while what is below it goes. */
+  let step = $derived(stand ? `${stand}: ${shownTitle}` : "");
+
   /** Not at once, or it would flash in every visit. */
   let isSlow = $state(false);
   $effect(() => {
@@ -42,7 +46,7 @@
 </script>
 
 {#if stand || isSlow}
-  <Frame title={shownTitle} step={stand ? shownTitle : ""} {isTop}>
+  <Frame title={shownTitle} {step} {isTop}>
     {#if stand === "done"}
       <p>{m.set_up_done_text()}</p>
       <a class="button" href="/sign-in">{m.sign_in_button()}</a>
@@ -54,11 +58,16 @@
       {@render children()}
     {:else}
       <p role="status">{m.setup_waiting()}</p>
+      <div><Moving /></div>
     {/if}
   </Frame>
 {/if}
 
 <style>
+  div {
+    margin-top: var(--rf-space-m);
+  }
+
   a {
     width: 100%;
     margin-top: var(--rf-space-l);

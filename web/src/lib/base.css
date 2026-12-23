@@ -96,8 +96,11 @@ code {
   white-space: nowrap;
 }
 
-/* Longer than a line on a phone. */
+/* As long as a line on a phone, or longer. On a line of its own the words around it stay whole, and it is
+   easy to copy. */
 .long {
+  display: block;
+  margin-block: var(--rf-space-xs);
   white-space: normal;
 }
 
