@@ -766,6 +766,8 @@ mod tests {
             let count = format!("SELECT count(*) FROM {table}");
             let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count));
             let count = count.fetch_one(&copy).await.unwrap();
+            // What is about this machine by name too, because the list itself could be wrong.
+            let is_in = is_in && table != "self_check";
             assert!(is_in || count == 0, "{table}");
         }
         assert!(!server.config().join(WORK).exists());

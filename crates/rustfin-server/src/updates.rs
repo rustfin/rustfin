@@ -442,9 +442,11 @@ mod tests {
         let mut late = vec![json!(0); MOST_RELEASES];
         late.push(release("v1.0.0", ""));
         ask(&gives(&json!(late)).await).await.unwrap_err();
-        // And none is read into values: serde stops at 128 levels when it does that.
+        // And what isn't needed is never read into values: serde stops at 128 levels when it does that.
         let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
-        let body = format!("[{deep}, {}]", release("v1.0.0", ""));
+        let body = json!([release("v1.0.0", "")]).to_string();
+        let body = body.replace("\"MARKED\"", &deep);
+        assert!(body.contains(&deep));
         let (address, _) = stand_in(with_status("200 OK", &body), no_more).await;
         assert_eq!(ask(&address).await.unwrap().len(), 1);
     }
@@ -481,6 +483,7 @@ mod tests {
             ("200 OK", "<h1>MARKED</h1>", "not a list"),
             ("200 OK", "{\"MARKED\": 1}", "not a list"),
             ("200 OK", "\"MARKED\"", "not a list"),
+            ("200 OK", "[] MARKED", "not a list"),
             ("200 OK", "[{\"MARKED\": 1}]", "not a list"),
             ("200 OK", &*long, "not a list"),
             ("403 Forbidden", "MARKED", "403"),
