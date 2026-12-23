@@ -1039,6 +1039,53 @@ async fn a_restore_killed_at_any_step_changes_nothing_or_everything() {
     }
 }
 
+/// A large backup takes long to unpack, and Docker kills a container that doesn't stop in time.
+#[tokio::test]
+async fn a_stop_does_not_wait_until_a_backup_is_unpacked() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    Server::start(dir.path()).stop("-TERM");
+    let recovered = recover_admin(dir.path(), "alex", PASSWORD);
+    assert!(recovered.status.success());
+    let made = rustfin(dir.path(), 1).arg("backup").output().unwrap();
+    assert!(made.status.success());
+    let mut files = fs::read_dir(config.join("backups")).unwrap();
+    let zip = files.find_map(|file| {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        name.ends_with(".zip").then_some(name)
+    });
+    // It stands still there until the test is over.
+    fs::write(config.join("hold-unpacking"), "").unwrap();
+
+    let mut server = Server::start(dir.path());
+    let answer = server.sign_in("alex", PASSWORD);
+    let mut asking = server.connect();
+    let body = format!(r#"{{"backup":"{}"}}"#, zip.unwrap());
+    write!(
+        asking,
+        "POST /v1/restore HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        token(&answer),
+        body.len()
+    )
+    .unwrap();
+    // Far more than it needs: without the limit it never stops.
+    let limit = Instant::now() + Duration::from_secs(120);
+    let mut wait_until = |is_so: &mut dyn FnMut(&mut Server) -> bool| {
+        while !is_so(&mut server) {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_until(&mut |_| config.join("restore").exists());
+    wait_until(&mut |server| {
+        server.signal("-TERM");
+        let ended = server.process.try_wait().unwrap();
+        ended.is_some_and(|status| status.success())
+    });
+    Server::start(dir.path()).stop("-TERM");
+    assert!(!config.join("restore").exists());
+}
+
 #[tokio::test]
 async fn a_restore_by_command_restarts_the_running_server() {
     let changed = Changed::new();

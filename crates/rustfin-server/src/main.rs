@@ -46,7 +46,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::{
+    runtime::Runtime,
+    signal::unix::{SignalKind, signal},
+};
 
 use settings::Settings;
 
@@ -54,6 +57,7 @@ use settings::Settings;
 const REQUESTS_GRACE: Duration = Duration::from_secs(4);
 const JOBS_GRACE: Duration = Duration::from_secs(4);
 const DATABASE_GRACE: Duration = Duration::from_secs(1);
+const FILES_GRACE: Duration = Duration::from_millis(500);
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -150,8 +154,16 @@ fn main() -> ExitCode {
 }
 
 /// Returns whether to start again.
-#[tokio::main]
-async fn serve(settings: Settings) -> Result<bool> {
+fn serve(settings: Settings) -> Result<bool> {
+    let runtime = Runtime::new()?;
+    let starts_again = runtime.block_on(serve_until_stopped(settings));
+    // By itself it would wait until a large backup is unpacked. Everything that writes files can be cut off
+    // anywhere: a power cut does the same.
+    runtime.shutdown_timeout(FILES_GRACE);
+    starts_again
+}
+
+async fn serve_until_stopped(settings: Settings) -> Result<bool> {
     // Listened for from the start: in a container nothing else would act on a stop during startup.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
