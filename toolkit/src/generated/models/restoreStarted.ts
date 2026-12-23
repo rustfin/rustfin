@@ -11,7 +11,9 @@
  */
 export interface RestoreStarted {
   /**
-     * Run this on the server's machine once it is back, because no admin can sign in. None: one can.
+     * Run this on the server's machine once it is back, because no admin can sign in. None: one can,
+     * unless a newer access record arrives in the backups folder before the server is back: then every
+     * account is off, and `rustfin recover-admin <name>` helps.
      * @nullable
      */
   recovery_command?: string | null;

@@ -8722,7 +8722,7 @@
               "string",
               "null"
             ],
-            "description": "Run this on the server's machine once it is back, because no admin can sign in. None: one can."
+            "description": "Run this on the server's machine once it is back, because no admin can sign in. None: one can,\nunless a newer access record arrives in the backups folder before the server is back: then every\naccount is off, and `rustfin recover-admin <name>` helps."
           }
         }
       },

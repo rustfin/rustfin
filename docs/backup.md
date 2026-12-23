@@ -97,7 +97,7 @@ Which list counts depends on what the server finds:
 
 ### When no admin can sign in
 
-The command and the page say so before and after the restore. Once the server is back, run the command below. If you are too early, it refuses or waits, and changes nothing that is about to be replaced.
+The command and the page say so before and after the restore. Once the server is back, run the command below. If you are too early, it refuses or waits, and changes nothing that is about to be replaced. Run it too if a newer access record arrived in the backups folder after your yes and before the server was back: then every account is off, and nothing told you so.
 
 ```bash
 rustfin recover-admin <name>

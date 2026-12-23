@@ -505,12 +505,17 @@ enum Stage {
     },
 }
 
+struct Wanted {
+    backup: String,
+    is_setup: bool,
+}
+
 #[derive(Default)]
 struct Progress {
     stage: Option<Stage>,
-    /// Who wants what the stage has, each with the name of its backup. When that was cancelled, and after
-    /// its end: who waits to start their own.
-    attempts: HashMap<String, String>,
+    /// Who wants what the stage has. When that was cancelled, and after its end: who waits to start their
+    /// own.
+    attempts: HashMap<String, Wanted>,
     /// The last ones, until the server stops.
     cancelled: VecDeque<String>,
 }
@@ -1228,12 +1233,17 @@ pub async fn prepare_for(
         if restores.is_stopping.load(SeqCst) {
             return Err(stopping());
         }
-        // Each time: it can happen while this waits for a cancelled check to end.
+        let mut locked = restores.progress.lock().await;
+        let progress = &mut *locked;
+        // Each time: it can happen while this waits for a cancelled check to end. Under the lock, or it
+        // could still be put beside an admin's below.
         if is_setup && is_set_up(&mut *app.db.acquire().await?).await? {
             return Err(Failure::from(ErrorCode::Conflict).message(ALREADY_SET_UP));
         }
-        let mut locked = restores.progress.lock().await;
-        let progress = &mut *locked;
+        if !is_setup {
+            // There is an admin, so whoever only had the setup code can't restore any more.
+            progress.attempts.retain(|_, is| !is.is_setup);
+        }
         progress.expire(app.clock.now());
         // Under the lock, or a check that ends right now could take us for someone who still listens.
         let answer = ended.take().and_then(|ended| ended.borrow().clone());
@@ -1279,7 +1289,7 @@ pub async fn prepare_for(
                     return Err(backup::no_backup());
                 }
                 // Whoever waited for this backup gets this check too.
-                progress.attempts.retain(|_, is| *is == name);
+                progress.attempts.retain(|_, is| is.backup == name);
             }
             _ => {}
         }
@@ -1287,7 +1297,9 @@ pub async fn prepare_for(
         if is_full && !progress.attempts.contains_key(&attempt) {
             return Err(Failure::from(ErrorCode::Conflict).message(TOO_MANY));
         }
-        progress.attempts.insert(attempt.clone(), name.clone());
+        let backup = name.clone();
+        let wanted = Wanted { backup, is_setup };
+        progress.attempts.insert(attempt.clone(), wanted);
         let wait_for = match &mut progress.stage {
             Some(Stage::Waits { pending, .. }) => {
                 let plan = Some(pending.plan.clone());
@@ -1384,7 +1396,9 @@ async fn check(app: App, name: String, is_setup: bool) {
 /// What the last page says.
 #[derive(Serialize, ToSchema)]
 pub struct RestoreStarted {
-    /// Run this on the server's machine once it is back, because no admin can sign in. None: one can.
+    /// Run this on the server's machine once it is back, because no admin can sign in. None: one can,
+    /// unless a newer access record arrives in the backups folder before the server is back: then every
+    /// account is off, and `rustfin recover-admin <name>` helps.
     recovery_command: Option<String>,
 }
 
@@ -2956,8 +2970,17 @@ mod tests {
         assert!(!is_decided(slow.server.config()) && !slow.server.config().join(WORK).exists());
         assert!(!slow.is_locked());
         assert_eq!(off(&slow.server).await, json!({"robin": []}));
-        // And a check from now on counts again.
+        // The one who came too late holds nothing of an admin's restore, also not of the same backup.
         let robin = slow.server.sign_in("robin", ADMIN_PASSWORD).await;
+        let mine = db::random_id();
+        let sent = json!({"attempt": mine, "backup": slow.names[1]});
+        let plan = slow.server.ask(&robin, "POST /v1/restore", sent).await;
+        assert!(plan.body["plan"].is_object(), "{}", plan.body);
+        let cancel = format!("DELETE /v1/restore?attempt={mine}");
+        let cancelled = slow.server.ask(&robin, &cancel, Value::Null).await;
+        assert_eq!(cancelled.status, 204);
+        assert!(!slow.server.app.restores.is_running());
+        // And a check from now on counts again.
         let chosen = choice(&slow.names[0]);
         let plan = slow.server.ask(&robin, "POST /v1/restore", chosen).await;
         assert!(plan.body["plan"].is_object(), "{}", plan.body);
