@@ -161,6 +161,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 
 - `zxcvbn` must pass `cargo deny` when added. The router crates have not been run with these settings.
 - reqwest with rustls made the release program 5.3 MB larger: 24.3 MB instead of 19.1 MB (2026-12-22, x86-64).
+- HTTPS at home (`dns-update`, `instant-acme`, TLS in `axum-server`) made it 19.5 MB larger: 44.2 MB instead of 24.6 MB (2026-12-23, x86-64). How much of that is `dns-update`, which brings every DNS host it knows, is not measured.
 - The ARM build is not measured (`aws-lc-sys` compiles C). Try it in the first piece.
 - Live updates are not tried on a real iPhone or through nginx, Caddy or Traefik.
 - `dns-update` is young. Fallback: our own Cloudflare-only client.
