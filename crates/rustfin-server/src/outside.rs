@@ -301,7 +301,12 @@ impl State {
         let at = self.held.iter().position(|held| held.is(opening));
         match at {
             Some(at) if opening.is_over(now) => drop(self.held.remove(at)),
-            Some(at) => self.held[at].opening = opening.clone(),
+            Some(at) => {
+                let held = &mut self.held[at];
+                held.opening = opening.clone();
+                // A router that refuses to close it can still let it end sooner.
+                held.counts_until = held.counts_until.map(|end| end.min(opening.ends_at));
+            }
             None if opening.is_over(now) => {}
             None => self.held.push(Held {
                 opening: opening.clone(),
@@ -1474,6 +1479,21 @@ mod tests {
         let second = state.held[1].opening.clone();
         state.put(&second, end);
         assert_eq!(state.held.len(), 4);
+    }
+
+    #[test]
+    fn one_that_ends_sooner_is_not_shown_for_longer() {
+        let end = clock::now() + HOUR;
+        let open = held("2001:db8::2", 8421, &json!({"pcp": [1, 2, 3]}), end, true);
+        let mut state: State = serde_json::from_value(json!({"held": [open]})).unwrap();
+        let mut opening = state.held[0].opening.clone();
+        // As when it is asked for again: until the answer comes, only the yes before that counts.
+        opening.ends_at = end + 5;
+        state.put(&opening, 0);
+        assert_eq!(state.held[0].counts_until, Some(end));
+        opening.ends_at = end - 5;
+        state.put(&opening, 0);
+        assert_eq!(state.held[0].counts_until, Some(end - 5));
     }
 
     #[test]

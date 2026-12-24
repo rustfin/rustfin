@@ -806,7 +806,7 @@ shared_with_ipv6() {
   grep -q "Some networks have no IPv6 yet" "$folder/shown" || fail "status"
   stops
   # miniupnpd 2.3.4 can refuse this: see router.rs.
-  if is_open; then in_file '.held | length == 1 and (.[0].opening.ends_at / 1000 - now) <= 120' || fail "it is open, and the file doesn't say so"; fi
+  if is_open; then in_file '.held | length == 1 and (.[0].opening.ends_at / 1000 - now) <= 120 and .[0].counts_until <= .[0].opening.ends_at' || fail "it is open, and the file doesn't say so"; fi
 
   echo "   this machine gets another IPv6 address"
   starts on
