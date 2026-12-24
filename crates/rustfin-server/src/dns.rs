@@ -169,7 +169,6 @@ pub async fn put_back(db: &mut SqliteConnection, rows: &[Row]) -> sqlx::Result<(
 pub struct Dns {
     host: DnsHost,
     client: Client,
-    token: Secret,
     db: SqlitePool,
 }
 
@@ -200,10 +199,9 @@ impl Dns {
             Ok(made) => Ok(Self {
                 host,
                 client: Client::Real(made.into()),
-                token,
                 db,
             }),
-            Err(error) => Err(trouble(error, &token)),
+            Err(error) => Err(trouble(error)),
         }
     }
 
@@ -218,7 +216,7 @@ impl Dns {
             #[cfg(test)]
             Client::StandIn(host) => host.list(name, of_kind),
         };
-        let listed = listed.map_err(|error| trouble(error, &self.token))?;
+        let listed = listed.map_err(trouble)?;
         let read = |record| match record {
             DnsRecord::A(address) => Some(Record::new(name, kind, address)),
             DnsRecord::AAAA(address) => Some(Record::new(name, kind, address)),
@@ -231,7 +229,7 @@ impl Dns {
     /// Puts a record beside whatever else is there. Never with the library's `set_rrset`: that takes away all
     /// others, also one that someone made since we looked.
     pub async fn add(&self, record: &Record) -> Result<(), Trouble> {
-        // Before the DNS host hears of it: after a crash we still know that it can be ours.
+        // Before the DNS host hears of it: after a crash or silence it can be there, and the next look tells.
         write_down(&self.db, self.host, record, false).await?;
         let Some((kind, content)) = record.for_host() else {
             return Ok(());
@@ -245,7 +243,25 @@ impl Dns {
             #[cfg(test)]
             Client::StandIn(host) => host.add(name, content),
         };
-        done.map_err(|error| trouble(error, &self.token))
+        // Or it would count as ours when the owner makes it by hand. A text stays on the list: nobody else
+        // makes one with our value.
+        if record.kind != "TXT" && done.as_ref().is_err_and(is_refusal) {
+            self.forget(record).await?;
+        }
+        done.map_err(trouble)
+    }
+
+    async fn forget(&self, record: &Record) -> sqlx::Result<()> {
+        sqlx::query(
+            "DELETE FROM dns_records WHERE host = ? AND name = ? AND kind = ? AND content = ?",
+        )
+        .bind(self.host.to_string())
+        .bind(&record.name)
+        .bind(&record.kind)
+        .bind(&record.content)
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
     /// Takes away exactly this record, if it is still there.
@@ -260,7 +276,7 @@ impl Dns {
                 #[cfg(test)]
                 Client::StandIn(host) => host.remove(name, &content),
             };
-            match done.map_err(|error| trouble(error, &self.token)) {
+            match done.map_err(trouble) {
                 // Asking for ever would not help: the domain has moved, or the token is for another one.
                 Err(trouble) if trouble.problem == Some(Problem::DomainNotFound) => tracing::warn!(
                     name = record.name,
@@ -270,16 +286,7 @@ impl Dns {
                 done => done?,
             }
         }
-        sqlx::query(
-            "DELETE FROM dns_records WHERE host = ? AND name = ? AND kind = ? AND content = ?",
-        )
-        .bind(self.host.to_string())
-        .bind(&record.name)
-        .bind(&record.kind)
-        .bind(&record.content)
-        .execute(&self.db)
-        .await?;
-        Ok(())
+        Ok(self.forget(record).await?)
     }
 
     /// Every record that leads a device from this name somewhere, and which of them are in the way: someone
@@ -301,16 +308,13 @@ impl Dns {
         Ok((found, others))
     }
 
-    /// Fails if the name is taken. Returns what is there otherwise.
-    pub async fn look_if_free(
-        &self,
-        name: &str,
-        wanted: &[Record],
-    ) -> Result<Vec<Record>, Trouble> {
-        match self.look(name, wanted).await? {
-            (found, others) if others.is_empty() => Ok(found),
-            _ => Err(Problem::NameTaken.into()),
+    /// Fails if the name is taken.
+    pub async fn check_free(&self, name: &str, wanted: &[Record]) -> Result<(), Trouble> {
+        let (_, others) = self.look(name, wanted).await?;
+        if others.is_empty() {
+            return Ok(());
         }
+        Err(Problem::NameTaken.into())
     }
 
     /// Makes the `wanted` records that are missing, and then takes away those that we made and nobody wants
@@ -319,8 +323,18 @@ impl Dns {
     pub async fn keep(&self, wanted: &[Record], now: i64) -> Result<(), Trouble> {
         let names: BTreeSet<_> = wanted.iter().map(|record| &record.name).collect();
         for name in names {
+            let (found, others) = self.look(name, wanted).await?;
+            // What isn't there is ours no more: when it turns up again, someone else made it. Only here, because
+            // others look while this job is adding one.
+            for Ours { record, .. } in ours(&self.db, self.host).await? {
+                if record.name == *name && record.kind != "TXT" && !found.contains(&record) {
+                    self.forget(&record).await?;
+                }
+            }
             // Nothing is changed at a name that is taken.
-            let found = self.look_if_free(name, wanted).await?;
+            if !others.is_empty() {
+                return Err(Problem::NameTaken.into());
+            }
             for record in wanted.iter().filter(|record| record.name == *name) {
                 let was_there = found.contains(record);
                 if !was_there {
@@ -386,13 +400,26 @@ pub fn challenge_name(name: &str) -> String {
     format!("_acme-challenge.{}", domain(name))
 }
 
-/// The library's errors repeat the addresses it asked and whole answers, so what we say is our own. What
-/// the DNS host itself said is only kept where our words can't explain it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "takes the token out of what the DNS host said"
-)]
-fn trouble(error: Error, token: &Secret) -> Trouble {
+/// Whether the DNS host clearly did not do it. After silence, a time limit, a fault of its own or an answer
+/// that can't be read, it may have.
+fn is_refusal(error: &Error) -> bool {
+    let unclear = [
+        "Failed to send request",
+        "Failed to read response",
+        "Failed to deserialize",
+        "HTTP 408",
+        "HTTP 5",
+    ];
+    match error {
+        Error::Api(said) | Error::Serialize(said) => {
+            !unclear.iter().any(|start| said.starts_with(start))
+        }
+        _ => true,
+    }
+}
+
+/// The library's errors repeat the addresses it asked and whole answers, so what we say is our own.
+fn trouble(error: Error) -> Trouble {
     let said = match error {
         Error::Unauthorized => return Problem::DnsTokenRefused.into(),
         Error::NotFound => return Problem::DomainNotFound.into(),
@@ -410,7 +437,7 @@ fn trouble(error: Error, token: &Secret) -> Trouble {
         return Problem::DomainNotFound.into();
     } else if starts(&["Failed to send request", "Failed to read response"]) {
         return Problem::DnsHostSilent.into();
-    } else if starts(&["HTTP 5", "HTTP 429"]) {
+    } else if starts(&["HTTP 5", "HTTP 408", "HTTP 429"]) {
         Problem::DnsHostSilent
     } else if starts(&["HTTP 403"])
         // Cloudflare's answer to something that can't be a token.
@@ -420,16 +447,35 @@ fn trouble(error: Error, token: &Secret) -> Trouble {
     } else {
         Problem::DnsHostRefused
     };
-    let token = token.expose_secret();
-    let said = said.replace(token, "…");
-    // The library cuts off a long answer, and that can be in the middle of the token. In a sentence of its own
-    // a bracket comes after it.
-    let mut said = said.trim_end_matches(')');
-    let cut = (1..token.len()).rev().map(|length| &token[..length]);
-    if let Some(rest) = cut.into_iter().find_map(|start| said.strip_suffix(start)) {
-        said = rest;
+    Trouble::new(problem, &numbers(&said))
+}
+
+/// The status and the code of an answer. Never its words: they can repeat the token, whole, cut off or
+/// written in another way.
+fn numbers(said: &str) -> String {
+    let status = if said.starts_with("BadRequest") {
+        Some("400")
+    } else {
+        said.strip_prefix("HTTP ").and_then(|rest| rest.get(..3))
+    };
+    // As JSON has it, or as the library prints it. A token has no spaces, and in JSON a backslash before each
+    // quote, so neither can be a part of one.
+    let after = said
+        .split_once("\"code\":")
+        .or_else(|| said.split_once("{ code: "));
+    let code = after.and_then(|(_, rest)| {
+        // Without a sign after it, the number can be cut off.
+        let (code, _) = rest
+            .trim_start()
+            .split_once(|sign: char| !sign.is_ascii_digit())?;
+        code.parse::<u32>().ok()
+    });
+    match (status, code) {
+        (Some(status), Some(code)) => format!("HTTP {status}, code {code}"),
+        (Some(status), None) => format!("HTTP {status}"),
+        (None, Some(code)) => format!("code {code}"),
+        (None, None) => "nothing that the server can read".to_owned(),
     }
-    Trouble::new(problem, said)
 }
 
 #[cfg(test)]
@@ -526,7 +572,6 @@ mod tests {
         let dns = Dns {
             host: HOST,
             client: Client::StandIn(host.clone()),
-            token: "MARKED".into(),
             db,
         };
         (folder, host, dns)
@@ -814,46 +859,154 @@ mod tests {
         assert_eq!(done, Some(Problem::DnsTokenRefused));
     }
 
+    #[tokio::test]
+    async fn a_record_that_was_refused_or_went_away_is_not_ours() {
+        let (_folder, host, dns) = dns().await;
+        let wanted = [a("192.168.1.10")];
+        let theirs = [(NAME, "A", "192.168.1.10")];
+        let count = async || {
+            let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dns_records");
+            count.fetch_one(&dns.db).await.unwrap()
+        };
+        let refusals: [Refusal; 4] = [
+            || Error::Api("HTTP 403: no".into()),
+            || Error::Api("HTTP 429: slowly".into()),
+            || Error::Unauthorized,
+            || Error::NotFound,
+        ];
+        for refusal in refusals {
+            for made_before in [false, true] {
+                host.put(&[]);
+                if made_before {
+                    dns.keep(&wanted, 1).await.unwrap();
+                    host.put(&[]);
+                }
+                *host.refuses.lock().unwrap() = Some(refusal);
+                assert!(dns.keep(&wanted, 2).await.is_err());
+                *host.refuses.lock().unwrap() = None;
+                assert_eq!(count().await, 0);
+                // The owner makes it by hand, and later takes the name out.
+                host.put(&theirs);
+                dns.keep(&wanted, 3).await.unwrap();
+                dns.keep(&[], 4).await.unwrap();
+                assert_eq!(host.has(), at_name("192.168.1.10"));
+            }
+        }
+
+        // It may have been done, so it stays on the list until a look finds that it wasn't.
+        let unclear: [Refusal; 4] = [
+            || Error::Api("Failed to read response from https://dns.example/".into()),
+            || Error::Api("HTTP 408".into()),
+            || Error::Api("HTTP 504: too late".into()),
+            || Error::Serialize("Failed to deserialize response: what?".into()),
+        ];
+        for silence in unclear {
+            host.put(&[]);
+            *host.refuses.lock().unwrap() = Some(silence);
+            assert!(dns.keep(&wanted, 5).await.is_err());
+            assert_eq!(count().await, 1);
+            *host.refuses.lock().unwrap() = Some(refusals[0]);
+            assert!(dns.keep(&wanted, 6).await.is_err());
+            assert_eq!(count().await, 0);
+            *host.refuses.lock().unwrap() = None;
+        }
+
+        // Someone else has the name now, and then puts back what we once made.
+        dns.keep(&wanted, 7).await.unwrap();
+        host.put(&[(NAME, "A", "203.0.113.5")]);
+        assert_eq!(kind(dns.keep(&wanted, 8).await), Some(Problem::NameTaken));
+        host.put(&theirs);
+        dns.keep(&[], 9).await.unwrap();
+        assert_eq!(host.has(), at_name("192.168.1.10"));
+    }
+
+    #[tokio::test]
+    async fn a_text_stays_on_the_list_until_it_is_removed() {
+        let (_folder, host, dns) = dns().await;
+        *host.refuses.lock().unwrap() = Some(|| Error::Api("HTTP 400: no".into()));
+        let text = Record::new(CHALLENGE, "TXT", "ours");
+        assert!(dns.add(&text).await.is_err());
+        *host.refuses.lock().unwrap() = None;
+        host.put(&[(CHALLENGE, "TXT", "ours")]);
+        dns.remove_texts().await.unwrap();
+        assert_eq!(host.has(), []);
+    }
+
     #[test]
-    fn errors_get_our_own_words_and_never_the_token() {
-        let token = Secret::from("MARKED");
+    fn errors_get_our_own_words_and_only_numbers_of_the_answer() {
+        for (said, problem, numbers) in [
+            (
+                "No Cloudflare zone found for MARKED.example.com",
+                Problem::DomainNotFound,
+                "",
+            ),
+            (
+                "Failed to send request to https://api.example/?name=MARKED",
+                Problem::DnsHostSilent,
+                "",
+            ),
+            ("HTTP 503: MARKED", Problem::DnsHostSilent, "HTTP 503"),
+            (
+                "HTTP 403: {\"errors\":[{\"code\":9109,\"message\":\"MARK\\\"ED\\\\\"}]}",
+                Problem::DnsTokenRefused,
+                "HTTP 403, code 9109",
+            ),
+            (
+                "BadRequest Invalid format for Authorization header MARKED",
+                Problem::DnsTokenRefused,
+                "HTTP 400",
+            ),
+            (
+                "HTTP 409: MARKED\nis there",
+                Problem::DnsHostRefused,
+                "HTTP 409",
+            ),
+            (
+                "BadRequest {\"message\":\"Bearer MARK",
+                Problem::DnsHostRefused,
+                "HTTP 400",
+            ),
+            (
+                "BadRequest {\"code\": 1004, \"message\": \"MARK",
+                Problem::DnsHostRefused,
+                "HTTP 400, code 1004",
+            ),
+            // Only a part of the number.
+            (
+                "BadRequest {\"message\": \"MARKED\", \"code\": 81",
+                Problem::DnsHostRefused,
+                "HTTP 400",
+            ),
+            // A token that looks like a code.
+            (
+                "HTTP 409: {\"message\":\"\\\"code\\\":12345,\"}",
+                Problem::DnsHostRefused,
+                "HTTP 409",
+            ),
+            (
+                "Failed to list zones: [ApiError { code: 6003, message: \"MARK\\\"ED\" }]",
+                Problem::DnsHostRefused,
+                "code 6003",
+            ),
+            (
+                "Failed to deserialize response: what? (body: MARKED)",
+                Problem::DnsHostRefused,
+                "nothing that the server can read",
+            ),
+        ] {
+            let trouble = trouble(Error::Api(said.into()));
+            assert_eq!(trouble.problem, Some(problem), "{said}");
+            let mut expected = problem.message().to_owned();
+            if !numbers.is_empty() {
+                expected += &format!(" It said: {numbers}");
+            }
+            assert_eq!(trouble.to_string(), expected);
+        }
         for (error, problem) in [
             (Error::Unauthorized, Problem::DnsTokenRefused),
             (Error::NotFound, Problem::DomainNotFound),
-            (
-                Error::Api("No Cloudflare zone found for MARKED.example.com".into()),
-                Problem::DomainNotFound,
-            ),
-            (
-                Error::Api("Failed to send request to https://api.example/?name=MARKED".into()),
-                Problem::DnsHostSilent,
-            ),
-            (
-                Error::Api("HTTP 503: MARKED".into()),
-                Problem::DnsHostSilent,
-            ),
-            (
-                Error::Api("HTTP 403: MARKED".into()),
-                Problem::DnsTokenRefused,
-            ),
-            (
-                Error::Api("BadRequest Invalid format for Authorization header MARKED".into()),
-                Problem::DnsTokenRefused,
-            ),
-            (
-                Error::Api("HTTP 409: MARKED\nis there".into()),
-                Problem::DnsHostRefused,
-            ),
         ] {
-            let trouble = trouble(error, &token);
-            assert_eq!(trouble.problem, Some(problem));
-            let said = trouble.to_string();
-            assert!(!said.contains("MARKED") && !said.contains('\n'), "{said}");
-        }
-        // Cut off by the library.
-        for said in ["HTTP 409: Bearer MARK", "can't read it (body: Bearer MARK)"] {
-            let said = trouble(Error::Api(said.into()), &token).to_string();
-            assert!(said.ends_with("Bearer"), "{said}");
+            assert_eq!(trouble(error).problem, Some(problem));
         }
     }
 }

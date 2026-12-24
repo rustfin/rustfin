@@ -129,7 +129,7 @@ impl Problem {
                 "The name in https.name has a DNS record that this server didn't make, or that someone changed since. So the server changes nothing there, and gets no certificate if it has none. Remove that record, choose another name, or run `rustfin https` to let the server take it over."
             }
             Self::DnsHostRefused => {
-                "The DNS host refused a change to your domain's records. The jobs of HTTPS say what it answered."
+                "The DNS host refused a change to your domain's records. The jobs of HTTPS have the numbers of its answer, which its documentation explains."
             }
             Self::DnsHostSilent => {
                 "The DNS host doesn't answer, so the server can't look after the records of its name. It tries again by itself. Check the server's internet connection if this stays."
@@ -158,7 +158,7 @@ impl Problem {
 pub struct Trouble {
     /// None: a fault of the server itself that nobody has to act on.
     pub problem: Option<Problem>,
-    /// What others said about it, on one line. Only for the log and the list of jobs.
+    /// More about it, on one line. Only for the log and the list of jobs.
     said: String,
 }
 
@@ -572,7 +572,7 @@ impl Https {
         if !self.has_certificate() {
             // It would be for a name that doesn't lead here, and Let's Encrypt gives only a few a week. Without
             // our address every record of someone else's counts.
-            dns.look_if_free(name, &self.wanted().unwrap_or_default())
+            dns.check_free(name, &self.wanted().unwrap_or_default())
                 .await?;
         }
         let made = timeout(LONGEST_ORDER, self.order(&dns, name)).await;
