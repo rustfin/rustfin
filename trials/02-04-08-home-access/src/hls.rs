@@ -1,5 +1,5 @@
 // On-demand HLS, taken from the trial 1 prototype without subtitle burn-in: one FFmpeg per pass, restarted on a far seek.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use tokio::process::{Child, Command};
@@ -176,8 +176,4 @@ impl Transcoder {
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-pub fn dir_for(work: &Path, id: &str) -> PathBuf {
-    work.join(id)
 }

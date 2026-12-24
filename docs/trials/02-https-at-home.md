@@ -45,9 +45,9 @@ Prototype: [`trials/02-04-08-home-access/`](../../trials/02-04-08-home-access/).
 
 - `cert`, `dns add / list / delete` and `serve` are built. `cargo test` passes (25 tests). The tests touch no router, firewall or real DNS.
 - The Cloudflare client is tested against a fake API: every record is sent with `proxied: false` and the `rustfin-trial` tag; the token travels only in the `Authorization` header and is never printed.
-- **Let's Encrypt staging, full DNS-01 run passed (2026-12-17):** `cert --zone <trial domain>` with a token limited to DNS edit on that one zone got a staging wildcard certificate (`*.<trial domain>` plus the bare name) in under a minute, and removed its two challenge records afterwards. The production run waits for the sitting.
+- **Let's Encrypt staging, full DNS-01 run passed (2026-12-17):** `cert --zone <trial domain>` with a token limited to DNS edit on that one zone got a staging wildcard certificate (`*.<trial domain>` plus the bare name) in under a minute, and removed its two challenge records afterwards. The production run followed before the device session.
 - `serve` was run on this machine with a throwaway self-signed certificate on loopback: the page, a pass, the playlist (HTTPS and plain HTTP) and a 1.3 MB first segment all returned `200`, `/status` listed the pass, and the pass returned `403` after its 3-second idle timeout. This proves the TLS wiring only, not trust on a device.
-- The Cast receiver page is in `receiver/index.html`. It is not hosted yet.
+- The Cast receiver page is in `receiver/index.html`. It is hosted and registered with Google as a test receiver.
 
 ## Changes from the research design
 

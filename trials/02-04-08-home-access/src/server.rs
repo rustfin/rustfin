@@ -260,7 +260,7 @@ async fn start(
     let pass = st.passes.lock().unwrap().issue(&req.stream, Instant::now());
     let tx = Transcoder::new(
         st.cfg.video.clone(),
-        hls::dir_for(&st.cfg.work_dir, &pass),
+        st.cfg.work_dir.join(&pass),
         st.cfg.duration,
     );
     st.streams
