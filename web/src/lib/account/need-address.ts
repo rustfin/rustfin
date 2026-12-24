@@ -11,6 +11,11 @@ const THIS_MACHINE = /^(.+\.)?localhost$|^(127|0)(\.\d+){3}$|^\[::1\]$/;
 export async function needAddress() {
   if (!THIS_MACHINE.test(location.hostname)) return;
   const settings = await ask((client) => client.listSettings());
-  const address = settings.find((setting) => setting.name === "http.public_address");
-  if (!address?.value || address.after_restart) throw new Problem("only_this_machine");
+  const counts = (name: string) => {
+    const setting = settings.find((setting) => setting.name === name);
+    return setting && !setting.after_restart ? setting.value : null;
+  };
+  // Without a public address of its own, the server takes the one of outside access.
+  const outside = counts("https.outside_access") ?? "off";
+  if (!counts("http.public_address") && outside === "off") throw new Problem("only_this_machine");
 }
