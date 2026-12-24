@@ -68,12 +68,28 @@ pub struct Visitors {
     warned: Mutex<HashMap<IpAddr, Instant>>,
 }
 
-/// What the rules need to know about this machine.
+/// This machine's place in its network, as Linux describes it.
 #[derive(Default)]
-struct Machine {
-    gateways: Vec<IpAddr>,
-    /// The first 64 bits of each of its public IPv6 addresses.
-    networks: Vec<u64>,
+pub struct Machine {
+    /// Where its default routes lead.
+    pub gateways: Vec<Gateway>,
+    /// Its public IPv6 addresses.
+    pub addresses: Vec<OwnAddress>,
+}
+
+pub struct Gateway {
+    pub address: IpAddr,
+    pub interface: String,
+    /// The route with the lowest one is used.
+    pub metric: u32,
+}
+
+pub struct OwnAddress {
+    pub address: Ipv6Addr,
+    pub interface: String,
+    pub interface_number: u32,
+    /// The kernel's `IFA_F_...`.
+    pub flags: u32,
 }
 
 impl FromRequestParts<App> for Visitor {
@@ -131,7 +147,7 @@ impl Visitors {
         };
         let place = match machine {
             // Docker can show an outside visitor as the default gateway.
-            Some(machine) if known && !machine.gateways.contains(&address) => {
+            Some(machine) if known && !machine.is_gateway(address) => {
                 if self.is_home(machine, address) {
                     Place::Home
                 } else {
@@ -209,7 +225,10 @@ impl Visitors {
                     ip.is_loopback()
                         || ip.is_unicast_link_local()
                         || (ip.is_unique_local() && !TAILSCALE.contains(&ip))
-                        || machine.networks.contains(&network(ip))
+                        || machine
+                            .addresses
+                            .iter()
+                            .any(|own| network(own.address) == network(ip))
                 }
             }
     }
@@ -242,7 +261,7 @@ fn network(address: Ipv6Addr) -> u64 {
 }
 
 impl Machine {
-    fn read() -> io::Result<Self> {
+    pub fn read() -> io::Result<Self> {
         // Without IPv6 the kernel has no such files.
         let ipv6_file = |path| match fs::read_to_string(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
@@ -255,43 +274,83 @@ impl Machine {
         ))
     }
 
-    fn parse(route: &str, ipv6_route: &str, if_inet6: &str) -> Self {
-        // Interface, destination, gateway, flags, 3 counters, mask. The kernel prints an address as
+    fn is_gateway(&self, address: IpAddr) -> bool {
+        self.gateways
+            .iter()
+            .any(|gateway| gateway.address == address)
+    }
+
+    pub fn parse(route: &str, ipv6_route: &str, if_inet6: &str) -> Self {
+        // Interface, destination, gateway, flags, 2 counters, metric, mask. The kernel prints an address as
         // one number, so its bytes are in this machine's order.
         let ipv4 = route.lines().filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let [_, "00000000", gateway, _, _, _, _, "00000000", ..] = fields[..] else {
+            let [
+                interface,
+                "00000000",
+                gateway,
+                _,
+                _,
+                _,
+                metric,
+                "00000000",
+                ..,
+            ] = fields[..]
+            else {
                 return None;
             };
             let gateway = u32::from_str_radix(gateway, 16).ok()?;
-            Some(IpAddr::from(Ipv4Addr::from(gateway.to_ne_bytes())))
+            Some(Gateway {
+                address: Ipv4Addr::from(gateway.to_ne_bytes()).into(),
+                interface: interface.to_owned(),
+                metric: metric.parse().unwrap_or(u32::MAX),
+            })
         });
-        // Destination and its length, source and its length, next hop.
+        // Destination and its length, source and its length, next hop, metric, 2 counters, flags, interface.
         let ipv6 = ipv6_route.lines().filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let [destination, "00", _, _, gateway, ..] = fields[..] else {
+            let [destination, "00", _, _, gateway, metric, .., interface] = fields[..] else {
                 return None;
             };
-            let destination = ipv6_address(destination)?;
-            destination
-                .is_unspecified()
-                .then(|| ipv6_address(gateway).map(IpAddr::from))?
+            if !ipv6_address(destination)?.is_unspecified() {
+                return None;
+            }
+            Some(Gateway {
+                address: ipv6_address(gateway)?.into(),
+                interface: interface.to_owned(),
+                metric: u32::from_str_radix(metric, 16).unwrap_or(u32::MAX),
+            })
+        });
+        // Address, interface number, length, scope, flags, interface.
+        let own = if_inet6.lines().filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [address, number, _, _, flags, interface] = fields[..] else {
+                return None;
+            };
+            Some(OwnAddress {
+                address: ipv6_address(address)?,
+                interface: interface.to_owned(),
+                interface_number: u32::from_str_radix(number, 16).ok()?,
+                flags: u32::from_str_radix(flags, 16).ok()?,
+            })
         });
         Self {
             gateways: ipv4
                 .chain(ipv6)
                 // A default route without a gateway.
-                .filter(|gateway| !gateway.is_unspecified())
+                .filter(|gateway| !gateway.address.is_unspecified())
                 .collect(),
-            networks: if_inet6
-                .lines()
-                .filter_map(|line| ipv6_address(line.split_whitespace().next()?))
-                // Public addresses are 2000::/3. Tailscale's must not make its whole network home.
-                .filter(|address| address.octets()[0] >> 5 == 1)
-                .map(network)
+            addresses: own
+                // Tailscale's must not make its whole network home.
+                .filter(|own| is_public_ipv6(own.address))
                 .collect(),
         }
     }
+}
+
+/// Public addresses are 2000::/3.
+pub fn is_public_ipv6(address: Ipv6Addr) -> bool {
+    address.octets()[0] >> 5 == 1
 }
 
 fn ipv6_address(hex: &str) -> Option<Ipv6Addr> {

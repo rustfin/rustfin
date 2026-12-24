@@ -23,6 +23,7 @@ mod record;
 mod recover;
 mod restore;
 mod review;
+mod router;
 mod self_check;
 mod sessions;
 mod settings;
