@@ -187,6 +187,36 @@ $runner -p 8421:8421 -e RUSTFIN_HTTPS__HOME_ADDRESS=$runner
 $runner --network host
 CASES
 
+echo "== what outside access finds, on a network of Docker's and on the machine's own"
+# Never `on` with the machine's own network: it would ask the router of whoever runs this.
+while read -r mode needs_host options; do
+  echo "-- $mode, docker run $options"
+  # shellcheck disable=SC2086 # Several options.
+  docker run -d --name smoke "${no_updates[@]}" "${https_on[@]}" -e "RUSTFIN_HTTPS__OUTSIDE_ACCESS=$mode" $options "$image" >/dev/null
+  healthy "$options"
+  recover alex
+  here=("${ask[@]}" --resolve "$name:8421:$runner")
+  admin=$("${here[@]}" "https://$name:8421/v1/tokens" --json "{\"name\": \"alex\", \"password\": \"$password\"}" | jq -r .token)
+  for _ in $(seq 60); do
+    # Refused while it runs. It can have looked before there was an admin.
+    curl -s -o /dev/null -X POST --cacert "$dir/own/certificate.pem" --resolve "$name:8421:$runner" \
+      -H "Authorization: Bearer $admin" "https://$name:8421/v1/jobs/look%20after%20outside%20access/start"
+    sleep 1
+    said=$("${here[@]}" "https://$name:8421/v1/outside-access" -H "Authorization: Bearer $admin")
+    [ "$(jq '.looked_at != null and .problem.problem != "setup_not_finished"' <<<"$said")" = true ] && break
+  done
+  jq -c 'del(.records)' <<<"$said"
+  [ "$(jq -c '[.looked_at != null, .problem.problem == "needs_host_network"]' <<<"$said")" = "[true,$needs_host]" ]
+  # `on` opened nothing, and by hand the server never does.
+  [ "$(jq .open.asked <<<"$said")" = null ]
+  docker cp smoke:/config/outside-access.json - | tar -xO | jq -e '.held == []' >/dev/null
+  docker rm -f smoke >/dev/null
+done <<CASES
+on true -p 8421:8421
+by_hand false --network host
+by_hand false -p 8421:8421 -e RUSTFIN_HTTPS__HOME_ADDRESS=$runner
+CASES
+
 echo "== as a careful owner: another user, read-only program files and media, no extra rights"
 mkdir "$dir/config" "$dir/media" && sudo chown 12345:23456 "$dir/config"
 docker run -d --name smoke "${no_updates[@]}" --user 12345:23456 --read-only --cap-drop ALL --security-opt no-new-privileges \
