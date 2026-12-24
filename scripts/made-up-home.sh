@@ -1010,6 +1010,69 @@ only_without_an_end() {
   [[ $(rustfin outside-access status) == *"Open the port there by hand"* ]] || fail "status"
 }
 
+# opens_for_longer <week or endless> <what it says of that>
+opens_for_longer() {
+  echo "== a router that says yes to an hour, and opens the port for longer: $1"
+  program_home_starts $ipv4 no
+  odd_router_starts "$1"
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open == null and .problem.problem == "router_refused" and .may_be_open == false'
+  is_so ".answers[0] | .asked == \"upnp\" and (.said | test(\"$2.*so we closed that again\"))"
+  is_closed || fail "it is open"
+
+  echo "   and refuses to close it"
+  echo "$1 keeps" >"$folder/odd"
+  looks_again
+  is_open || fail "the router closed it, so this shows nothing"
+  is_so '.open == null and .may_be_open'
+  in_file '.held | length == 1 and .[0].opening.ends_at / 1000 - now > 600000' || fail "the file doesn't say for how long"
+  is_killed
+  a_minute_ago
+  echo "$1" >"$folder/odd"
+  starts off
+  until_true in_file '.held == []'
+  is_closed || fail "it is open"
+}
+
+gives_a_day() {
+  echo "== a router with PCP and NAT-PMP that gives a day in place of an hour"
+  program_home_starts $ipv4 yes
+  router_starts no yes
+  # It is asked for a day then, and gives it.
+  at router nft add chain inet filter longer '{ type filter hook input priority -2; }'
+  at router nft add rule inet filter longer udp dport 5351 @th,64,8 2 @th,96,32 3600 @th,96,32 set 86400
+  at router nft add rule inet filter longer udp dport 5351 @th,64,8 0 @th,128,32 3600 @th,128,32 set 86400
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open == null and .problem.problem == "router_refused" and .may_be_open == false'
+  is_so '[.answers[] | select(.said // "" | test("for 1440 minutes in place of 60, so we closed that again")) | "\(.asked) \(.over)"] | sort == ["nat_pmp ipv4", "pcp ipv4", "pcp ipv6"]'
+  is_closed || fail "it is open"
+
+  echo "   and doesn't close it at once"
+  at router nft add chain inet filter lost '{ type filter hook input priority -1; }'
+  # Without a time, PCP and NAT-PMP mean: close it.
+  at router nft add rule inet filter lost udp dport 5351 @th,64,8 2 @th,96,32 0 drop
+  at router nft add rule inet filter lost udp dport 5351 @th,64,8 0 @th,128,32 0 drop
+  looks_again
+  is_so '.open == null and .may_be_open'
+  lasts_a_day='.held | length == 3 and all(.[]; .opening.ends_at / 1000 - now > 80000)'
+  in_file "$lasts_a_day" || fail "the file doesn't say for how long"
+  # Silence says nothing about how long.
+  at router nft insert rule inet filter input iifname lan udp dport 5351 drop
+  looks_again
+  in_file "$lasts_a_day" || fail "after silence the file says that it ends sooner"
+  is_killed
+  is_open || fail "nothing was left, so this shows nothing"
+  for chain in longer lost; do at router nft delete chain inet filter $chain; done
+  at router nft flush chain inet filter input
+  starts off
+  # Not by the file: miniupnpd refuses to close over PCP what it closed over NAT-PMP already.
+  until_true is_closed
+}
+
 secretive_router() {
   echo "== a router that doesn't tell whose port it is"
   program_home_starts $ipv4 no
@@ -1306,6 +1369,7 @@ runs() {
 
 # The slowest first.
 runs answers_lost
+runs gives_a_day
 runs cut_off
 runs with_everything_off
 runs by_hand
@@ -1329,6 +1393,8 @@ runs https_ends
 runs unclear_answers garbage
 runs unclear_answers cut
 runs only_without_an_end
+runs opens_for_longer week "for 10080 minutes in place of 60"
+runs opens_for_longer endless "without an end"
 runs secretive_router
 runs over_while_it_was_off
 runs second_name_taken

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Stands in front of miniupnpd's UPnP service in scripts/made-up-home.sh, and answers the way some routers do. The
 file `odd` in the folder says how: `slow <seconds>` before it opens a port, `garbage` or `cut` after it did,
-`forever`, which knows no openings with an end, or `secretive`, which doesn't show its list of open ports."""
+`forever`, which knows no openings with an end, or `secretive`, which doesn't show its list of open ports. `week` and
+`endless` say yes to an hour and open it for that long. `keeps` closes nothing."""
 
 import http.client
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,17 +27,25 @@ class Upnp(BaseHTTPRequestHandler):
         action = self.headers.get("soapaction", "")
         if "GetGenericPortMappingEntry" in action and "secretive" in odd:
             return self.answer(500, no(606, "Action not authorized"))
+        if "DeletePortMapping" in action and "keeps" in odd:
+            return self.answer(500, no(606, "Action not authorized"))
+        is_endless = "GetGenericPortMappingEntry" in action and "endless" in odd
         if "AddPortMapping" not in action:
             odd = []
         if "forever" in odd and b"<NewLeaseDuration>0<" not in body:
             return self.answer(500, no(725, "OnlyPermanentLeasesSupported"))
         if "slow" in odd:
             time.sleep(float(odd[odd.index("slow") + 1]))
+        if "week" in odd or "endless" in odd:
+            # For miniupnpd that is a week, the longest that UPnP knows.
+            body = re.sub(b"<NewLeaseDuration>.*?<", b"<NewLeaseDuration>0<", body)
         onward = http.client.HTTPConnection(*ROUTER)
-        headers = {k: v for k, v in self.headers.items() if k.lower() != "connection"}
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in ("connection", "content-length")}
         onward.request(self.command, self.path, body, headers)
         answer = onward.getresponse()
         text = answer.read()
+        if is_endless:
+            text = re.sub(b"(<NewLeaseDuration[^>]*>).*?<", rb"\g<1>0<", text)
         if "cut" in odd:
             return
         self.answer(answer.status, b"<html>busy</html>" if "garbage" in odd else text)
