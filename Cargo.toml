@@ -13,6 +13,9 @@ publish = false
 
 [profile.release]
 strip = true
+# It takes longer to build, and the program is a third smaller (decision 0008). "thin" saves nothing.
+lto = "fat"
+codegen-units = 1
 
 # Password checks are slow on purpose. Without this they are far slower still, and tests do many.
 [profile.dev.package]
