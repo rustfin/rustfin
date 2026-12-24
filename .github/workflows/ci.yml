@@ -32,6 +32,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # The real program with HTTPS, in a network namespace that has no way out.
+      - run: scripts/check-https.sh
 
   toolkit:
     runs-on: ubuntu-latest

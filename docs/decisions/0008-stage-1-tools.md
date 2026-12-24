@@ -43,8 +43,9 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Web files in the program | [rust-embed](https://crates.io/crates/rust-embed) (`mime-guess`) | 8.14.0, MIT, 2026-11-11 | run | `memory-serve`: one cache rule for all non-HTML files |
 | Live updates | Server-Sent Events | no crate beyond axum | run | WebSocket: two-way is not needed, second sign-in path, not in OpenAPI |
 | Fuzzing | [Schemathesis](https://pypi.org/project/schemathesis/) (`uvx`), [proptest](https://crates.io/crates/proptest) | 4.36.4 MIT, 2026-12-19; 1.12.0 MIT/Apache-2.0, 2026-10-10 | run | `cargo-fuzz`: needs a nightly compiler |
-| Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | compiled (a staging run used `ring`) | |
-| DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | compiled | Own Cloudflare client: kept as fallback |
+| Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | run | |
+| Reading a certificate | [x509-parser](https://crates.io/crates/x509-parser) | 0.18, MIT/Apache-2.0 | run | `rustls`: checks the key and the name, but doesn't give the dates |
+| DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | run, with a stand-in for Cloudflare | Own Cloudflare client: kept as fallback |
 | Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | compiled | `portmapper`: first UPnP mapping takes any free outside port |
 | Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | run | Nothing already used makes HTTPS requests |
 | Comparing versions | [semver](https://crates.io/crates/semver) (`serde`) | 1.0.28, MIT/Apache-2.0, 2026-04-04 | run | Our own: the order of betas is easy to get wrong |
@@ -91,8 +92,15 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - `semver`'s own order counts build numbers (`1.0.0+2`), the standard doesn't: compare with `cmp_precedence`.
 - `aws-lc-sys` built on x86-64 with only a C compiler, without CMake.
 - Renew certificates when the authority says (ARI, `Account::renewal_info`) or at 2/3 of the lifetime, never after a fixed number of days: Let's Encrypt's default drops from 90 to 64 days on 2027-02-10, then 45 in 2028 ([notice](https://letsencrypt.org/2026/10/07/64-day-certs.html)).
-- Store and reuse the ACME account.
+- Store and reuse the ACME account. When Let's Encrypt says that it doesn't exist (`accountDoesNotExist`), forget it, or every later try fails too.
 - Do not plan on DNS-PERSIST-01: [paused](https://community.letsencrypt.org/t/is-there-a-current-timeline-for-dns-persist-01-in-production/254629/2) with no date.
+- `dns-update`: `set_rrset` deletes whatever else is at that name and kind, also a record that someone made since we looked. So never use it: `add_to_rrset` for what is missing, then `remove_from_rrset` for exactly what is ours. List first, `CNAME` and `AAAA` too. deSEC and Gandi keep all records of a name and kind as one, so there these two read all of them and write all back: a record that someone adds in that moment is lost. At Hetzner they share one lifetime, and ours changes that of the others. Its errors repeat addresses and whole answers. It doesn't say whether a record at Cloudflare is proxied. Of the hosts we offer, it finds the zone above a name only for Cloudflare and deSEC; the others need it exactly. Its in-memory host for tests can't list records.
+- A record is written down before `dns-update` asks for it, because a crash or silence can hide that it was made. After a clear yes or no the server looks for the record, because that can be wrong: the library asks again after an `HTTP 503` and is refused if the first time had worked, and it takes a status 200 for a yes, also with `"success": false`. Not there: the line goes. After a yes it looks up to 3 times, a second apart, because a list can lag. A later look that doesn't find the record takes the line out too. After silence, a time limit, a fault of the DNS host (`HTTP 5…`) or an answer that can't be read, the next look decides: what it finds counts as ours. What is left: someone adds the very same record in the moment between our look before the change and the one after it, or before the look that comes after such a silence, or they remove ours and add the same one between two looks. Then it counts as ours, and goes with the name. Also, a list that lags longer than those looks makes a record of ours count as someone else's. After a removal it looks the same way whether the record is gone, and as long as it isn't, it stays ours and the job fails. A text record is looked for too, so a token that can only read is not saved. At Hetzner the library sets the lifetime in a second step: if only that is refused, the record is ours, with another lifetime.
+- `dns-update`'s errors have up to 512 bytes of the answer, and that can repeat the token: escaped as in JSON, or cut off in the middle. Taking the token out of it doesn't work. We keep only the status and the number after `code`, and that number only from an answer in JSON: in any other text it can be a part of the token.
+- `instant-acme` has no time limit on a request: put one around all of it. It doesn't use `HTTPS_PROXY`.
+- Pebble has its directory at `/dir`, asks DNS over TCP, and gives an account's earlier proofs half of the time (`PEBBLE_AUTHZREUSE=0`).
+- HTTP/2 has no `Host` header: the host is in the request's address. Without a fix, the check on forged requests and the one on our own address refuse everything.
+- A socket that is bound but doesn't listen refuses connections at once. So the port is taken at the start, and opened with the first certificate.
 - `crab_nat` must be told the router's address; on Linux read the routing table.
 
 ### Logs and settings
@@ -153,9 +161,12 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 
 ## Consequences
 
-- `zxcvbn` must pass `cargo deny` when added. The certificate, DNS, router and `zip` crates have not been run with these settings.
+- `zxcvbn` must pass `cargo deny` when added. The router crates have not been run with these settings.
 - reqwest with rustls made the release program 5.3 MB larger: 24.3 MB instead of 19.1 MB (2026-12-22, x86-64).
+- HTTPS at home (`dns-update`, `instant-acme`, TLS in `axum-server`) made it 19.5 MB larger: 44.2 MB instead of 24.6 MB (2026-12-23, x86-64). About 8 MB of the program's code was `dns-update`, which brings every DNS host it knows (`cargo bloat`, an estimate).
+- So a release build has `lto = "fat"` and `codegen-units = 1`: 28.0 MB instead of 44.2 MB for the same code. `lto = "thin"` saved nothing. The build takes longer: 264 seconds instead of 166 on one machine, side by side. On GitHub's runners it is not measured yet.
 - The ARM build is not measured (`aws-lc-sys` compiles C). Try it in the first piece.
-- Live updates are not tried on a real iPhone or through nginx, Caddy or Traefik.
+- Live updates arrive at once through Caddy 2.11.9, nginx 1.24.0 and Traefik 3.8.3, and stayed open for the 200 seconds of the test, over HTTP/1.1 and HTTP/2 (2026-12-23, see the [guide](../guides/reverse-proxy.md#how-this-was-checked)). They are not tried on a real iPhone.
 - `dns-update` is young. Fallback: our own Cloudflare-only client.
+- `dns-update` reads an answer of any length, for up to 10 seconds. A DNS host that sends one without an end can fill the memory. Only the DNS host itself could do that, over a checked HTTPS connection, so we accept it.
 - FFmpeg is not in the image until stage 2 ([0003](0003-ffmpeg.md)).

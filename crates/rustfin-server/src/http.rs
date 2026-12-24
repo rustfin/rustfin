@@ -3,30 +3,32 @@
 use std::{
     future::Future,
     io::{self, Read, Write},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json, Router,
-    extract::{MatchedPath, Request, State},
+    Extension, Json, Router,
+    extract::{MatchedPath, Request, State, connect_info::IntoMakeServiceWithConnectInfo},
     http::{
         HeaderValue, Method, StatusCode,
         header::{
             ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE,
-            CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, REFERRER_POLICY, RETRY_AFTER,
-            X_CONTENT_TYPE_OPTIONS,
+            CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderName, REFERRER_POLICY, RETRY_AFTER,
+            STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
         },
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{any, get},
 };
-use axum_server::Handle;
+use axum_server::{Control, Handle};
 use serde_json::json;
 use socket2::{Domain, Socket, Type};
 use sqlx::SqlitePool;
+use tokio::sync::watch;
 use tower_http::{
     catch_panic::CatchPanicLayer,
     cors::{self, AllowHeaders, CorsLayer},
@@ -36,13 +38,17 @@ use tower_http::{
 
 use crate::{
     api::{self, ApiError, App},
+    https::Https,
     playback, sessions,
     settings::Http,
+    visitor::{OverHttps, asks_for},
     web,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many connections the system keeps waiting for us.
+const WAITING: i32 = 1024;
 const BODY_LIMIT: usize = 1024 * 1024;
 const DATABASE_ANSWER: Duration = Duration::from_secs(3);
 const JSON: HeaderValue = HeaderValue::from_static("application/json");
@@ -60,46 +66,140 @@ const SECURITY_HEADERS: [(HeaderName, HeaderValue); 4] = [
 
 pub fn listen(settings: &Http) -> Result<TcpListener> {
     let address = SocketAddr::new(settings.address, settings.port);
-    let listener = if settings.address == Ipv6Addr::UNSPECIFIED {
-        listen_on_all(settings.port)
-    } else {
-        TcpListener::bind(address)
+    let listen = || {
+        let socket = bind(settings.address, settings.port)?;
+        socket.listen(WAITING)?;
+        io::Result::Ok(socket.into())
     };
-    listener.with_context(|| format!("can't listen on {address} (http.address and http.port)"))
+    listen().with_context(|| format!("can't listen on {address} (http.address and http.port)"))
 }
 
-/// Every address, IPv6 and IPv4 through one socket.
-fn listen_on_all(port: u16) -> io::Result<TcpListener> {
-    // Only a machine without IPv6 refuses the socket itself.
-    let Ok(socket) = Socket::new(Domain::IPV6, Type::STREAM, None) else {
-        return TcpListener::bind((Ipv4Addr::UNSPECIFIED, port));
+/// Takes the port, but no connections yet: whoever tries is refused at once. `::` is every address, IPv6 and
+/// IPv4 through one socket.
+pub fn bind(address: IpAddr, port: u16) -> io::Result<Socket> {
+    let new = |domain| Socket::new(domain, Type::STREAM, None);
+    let is_all = address == Ipv6Addr::UNSPECIFIED;
+    let (socket, address) = match new(Domain::for_address((address, port).into())) {
+        // Only a machine without IPv6 refuses the socket itself.
+        Err(_) if is_all => (new(Domain::IPV4)?, Ipv4Addr::UNSPECIFIED.into()),
+        socket => (socket?, address),
     };
-    // A system setting decides otherwise, and the standard library leaves it at that.
-    socket.set_only_v6(false)?;
+    if address == Ipv6Addr::UNSPECIFIED {
+        // A system setting decides otherwise, and the standard library leaves it at that.
+        socket.set_only_v6(false)?;
+    }
     socket.set_reuse_address(true)?;
-    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
-    socket.listen(1024)?;
-    Ok(socket.into())
+    socket.bind(&SocketAddr::new(address, port).into())?;
+    Ok(socket)
 }
 
-/// Answers requests until `stop` ends, then gives the open ones up to `grace` to finish.
+/// Answers requests until `stop` ends, then gives the open ones up to `grace` to finish. With `https` also
+/// on that port, from the moment there is a certificate.
 pub async fn serve(
     listener: TcpListener,
+    https: Option<(Socket, Arc<Https>)>,
     app: Router,
     stop: impl Future<Output = ()> + Send + 'static,
     grace: Duration,
 ) -> io::Result<()> {
-    let handle = Handle::new();
-    let server = axum_server::from_tcp(listener)?
-        .handle(handle.clone())
+    let control = Control::new();
+    let plain = axum_server::from_tcp(listener)?
+        .handle(Handle::with_control(control.clone()))
         .first_request_timeout(FIRST_REQUEST_TIMEOUT)
-        .accept_error_handler(|_, error| tracing::warn!(%error, "can't accept a connection"));
+        .accept_error_handler(cant_accept)
+        .serve(connections(app.clone()));
+    let (stopping, stopped) = watch::channel(());
+    let secure = serve_https(https, app, control.clone(), stopped);
     tokio::spawn(async move {
         stop.await;
-        handle.graceful_shutdown(Some(grace));
+        drop(stopping);
+        control.graceful_shutdown(Some(grace));
     });
-    let app = app.into_make_service_with_connect_info::<SocketAddr>();
-    server.serve(app).await
+    tokio::try_join!(plain, secure).map(drop)
+}
+
+fn connections(app: Router) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
+    app.into_make_service_with_connect_info()
+}
+
+/// `visitor`: none when the system gave no connection at all. With one it is only a handshake that failed,
+/// and everyone who looks for open ports can cause that.
+fn cant_accept(visitor: Option<&SocketAddr>, error: &io::Error) {
+    if visitor.is_none() {
+        tracing::warn!(%error, "can't accept a connection");
+    }
+}
+
+/// Whatever goes wrong here, the server goes on without HTTPS.
+async fn serve_https(
+    https: Option<(Socket, Arc<Https>)>,
+    app: Router,
+    control: Control,
+    mut stopped: watch::Receiver<()>,
+) -> io::Result<()> {
+    let Some((socket, https)) = https else {
+        return Ok(());
+    };
+    let certificate = tokio::select! {
+        certificate = https.certificate() => certificate,
+        _ = stopped.changed() => return Ok(()),
+    };
+    let listen = || {
+        socket.listen(WAITING)?;
+        // It also limits how long a handshake takes, to 10 seconds.
+        axum_server::from_tcp_rustls(socket.into(), certificate)
+    };
+    match listen() {
+        Ok(server) => {
+            tracing::info!("HTTPS is on");
+            server
+                .handle(Handle::with_control(control))
+                .first_request_timeout(FIRST_REQUEST_TIMEOUT)
+                .accept_error_handler(cant_accept)
+                .serve(connections(over_https(app, https)))
+                .await
+        }
+        Err(error) => {
+            https.cant_listen(&error);
+            Ok(())
+        }
+    }
+}
+
+/// What the HTTPS port adds.
+fn over_https(app: Router, https: Arc<Https>) -> Router {
+    app.layer(Extension(OverHttps))
+        .layer(middleware::from_fn_with_state(https, stay_with_https))
+}
+
+/// Browsers that asked for our name then use only HTTPS for it, on every port. Never for another name that
+/// leads here and that the certificate fits too: the owner can have other things there.
+async fn stay_with_https(
+    State(https): State<Arc<Https>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let request = host_as_a_header(request).await;
+    let name = https.name();
+    let is_ours = name.is_some_and(|name| asks_for(request.headers(), name));
+    let mut response = next.run(request).await;
+    if is_ours {
+        let days_30 = HeaderValue::from_static("max-age=2592000");
+        let headers = response.headers_mut();
+        headers.insert(STRICT_TRANSPORT_SECURITY, days_30);
+    }
+    response
+}
+
+/// HTTP/2 has the host in the address. Everything here looks for it in the header.
+async fn host_as_a_header(mut request: Request) -> Request {
+    if let Some(host) = request.uri().authority()
+        && !request.headers().contains_key(HOST)
+        && let Ok(host) = HeaderValue::from_str(host.as_str())
+    {
+        request.headers_mut().insert(HOST, host);
+    }
+    request
 }
 
 /// `websites` are the ones that may read answers from `/v1`.
@@ -141,7 +241,10 @@ pub fn router(db: SqlitePool, app: App, websites: Vec<HeaderValue>) -> Router {
         .route("/v1/", any(async || StatusCode::NOT_FOUND))
         .route("/s/", any(async || StatusCode::NOT_FOUND))
         .fallback(get(web::file));
-    with_limits(others).nest("/v1", v1).nest("/s", videos)
+    with_limits(others)
+        .nest("/v1", v1)
+        .nest("/s", videos)
+        .layer(middleware::map_request(host_as_a_header))
 }
 
 /// Puts what every request goes through around `routes`. The last layer is the outermost.
@@ -257,7 +360,10 @@ pub mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::testing::settings;
+    use crate::{
+        settings,
+        testing::{TestServer, settings},
+    };
 
     /// Everything but a working database, with one website that may call.
     pub fn app() -> Router {
@@ -437,6 +543,104 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn only_who_asks_for_our_name_is_told_to_stay_with_https() {
+        for (name, host, is_told) in [
+            (Some("tv.example.com"), "tv.example.com", true),
+            (Some("tv.example.com"), "TV.example.com:9000", true),
+            (Some("tv.example.com"), "nas.example.com:8421", false),
+            (Some("tv.example.com"), "192.168.77.2:8421", false),
+            (None, "tv.example.com:8421", false),
+        ] {
+            let mut settings = settings(Path::new("/nowhere"), &Http::default());
+            settings.https.name = name.map(str::to_owned);
+            let app = over_https(app(), Arc::new(Https::new(&settings)));
+            // As over HTTP/1.1, and as over HTTP/2.
+            let header = Request::get("/health").header(HOST, host);
+            let address = Request::get(format!("https://{host}/health"));
+            for request in [header, address] {
+                let request = request.body(Body::empty()).unwrap();
+                let answer = app.clone().oneshot(request).await.unwrap();
+                let told = answer.headers().contains_key(STRICT_TRANSPORT_SECURITY);
+                assert_eq!(told, is_told, "{name:?} {host}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn https_waits_for_a_certificate_and_only_there_browsers_are_told_to_stay() {
+        let https = settings::Https {
+            port: 0,
+            name: Some("tv.example.com".into()),
+            ..Default::default()
+        };
+        let server = TestServer::with_https(&https).await;
+        let secure = server.app.https.bind(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let address = secure.local_addr().unwrap().as_socket().unwrap();
+        let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+        let plain_address = plain.local_addr().unwrap();
+        assert!(TcpStream::connect(address).is_err());
+
+        let (stop, stopped) = oneshot::channel::<()>();
+        let running = tokio::spawn(serve(
+            plain,
+            Some((secure, server.app.https.clone())),
+            server.router.clone(),
+            async { stopped.await.unwrap() },
+            Duration::from_secs(60),
+        ));
+        let ask = async |client: reqwest::Client, address: String| {
+            let answer = client.get(address).send().await.unwrap();
+            assert_eq!(answer.status(), 200);
+            let headers = answer.headers();
+            headers.get(STRICT_TRANSPORT_SECURITY).cloned()
+        };
+        let plain = format!("http://{plain_address}/health");
+        assert_eq!(ask(reqwest::Client::new(), plain.clone()).await, None);
+        assert!(TcpStream::connect(address).is_err());
+
+        let made = crate::https::tests::made("*.example.com", 30);
+        server.app.https.use_for_test(&made).await;
+        let trusted = reqwest::Certificate::from_pem(made.0.as_bytes()).unwrap();
+        let client = reqwest::Client::builder()
+            .tls_certs_only([trusted])
+            .resolve("tv.example.com", address);
+        let secure = format!("https://tv.example.com:{}/health", address.port());
+        // It begins to listen a moment later.
+        while TcpStream::connect(address).is_err() {
+            tokio::task::yield_now().await;
+        }
+        let told = ask(client.build().unwrap(), secure).await;
+        assert_eq!(told.unwrap(), "max-age=2592000");
+        assert_eq!(ask(reqwest::Client::new(), plain).await, None);
+
+        stop.send(()).unwrap();
+        running.await.unwrap().unwrap();
+        for address in [address, plain_address] {
+            assert!(TcpStream::connect(address).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_does_not_wait_for_a_certificate() {
+        let https = settings::Https {
+            port: 0,
+            name: Some("tv.example.com".into()),
+            ..Default::default()
+        };
+        let server = TestServer::with_https(&https).await;
+        let secure = server.app.https.bind(Ipv4Addr::LOCALHOST.into()).unwrap();
+        serve(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            Some((secure, server.app.https.clone())),
+            server.router.clone(),
+            async {},
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn stopping_lets_a_request_finish_but_not_forever() {
         for (grace, finishes) in [(Duration::from_secs(60), true), (Duration::ZERO, false)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -457,6 +661,7 @@ pub mod tests {
             let (stop, stopped) = oneshot::channel::<()>();
             let server = tokio::spawn(serve(
                 listener,
+                None,
                 app,
                 async { stopped.await.unwrap() },
                 grace,

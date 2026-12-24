@@ -26,7 +26,7 @@ export interface Activity {
   id: number;
   /**
      * The account, library, title or unused invite it is about. None for a setting, for the server
-     * itself, and for a refused sign-in with a name nobody has.
+     * itself, for the token for DNS, and for a refused sign-in with a name nobody has.
      * @nullable
      */
   subject_id?: string | null;

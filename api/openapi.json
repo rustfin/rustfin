@@ -1887,6 +1887,257 @@
         }
       }
     },
+    "/v1/https": {
+      "get": {
+        "summary": "HTTPS at home: the server's name, its certificate, and what is wrong. For admins, and their API keys.",
+        "description": "The settings `https.*` say what should be, see `listSettings`. The jobs `renew the certificate` and\n`keep the server's name right` do the work, and `listJobs` has more about what went wrong when one failed.",
+        "operationId": "getHttps",
+        "responses": {
+          "200": {
+            "description": "As it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Https"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/https/dns-token": {
+      "put": {
+        "summary": "Save the token for the domain's DNS. For admins, after their own password.",
+        "description": "If the server runs with a name, it first tries the token there: it adds a text record and removes it.\nThen it gets a certificate, if it needs one, and looks after the name's address. The token counts only for\nthe DNS host the server runs with, and is in no answer, no log and no backup.",
+        "operationId": "setDnsToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDnsToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The DNS host refuses the token, doesn't have the domain, refuses the try, or doesn't answer. The old token stays",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove the token for the domain's DNS from this server. For admins, after their own password.",
+        "description": "The DNS records stay as they are, and the certificate works until it ends. Take the token back at the DNS\nhost too.",
+        "operationId": "removeDnsToken",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/invites": {
       "post": {
         "summary": "Make an invite: a link that lets one person make their own account, always a regular one. It\nworks for 7 days. For admins, after their own password.",
@@ -7245,7 +7496,7 @@
               "string",
               "null"
             ],
-            "description": "The account, library, title or unused invite it is about. None for a setting, for the server\nitself, and for a refused sign-in with a name nobody has."
+            "description": "The account, library, title or unused invite it is about. None for a setting, for the server\nitself, for the token for DNS, and for a refused sign-in with a name nobody has."
           },
           "subject_name": {
             "type": [
@@ -7281,6 +7532,8 @@
           "api_key_removed",
           "setting_changed",
           "server_restarted",
+          "dns_token_set",
+          "dns_token_removed",
           "invite_added",
           "invite_cancelled",
           "invite_used",
@@ -7449,6 +7702,14 @@
             "description": "The version of Rustfin that made it. None: the file can't be read as a backup."
           }
         }
+      },
+      "CertificateFrom": {
+        "type": "string",
+        "description": "Where a certificate comes from.",
+        "enum": [
+          "lets_encrypt",
+          "own_files"
+        ]
       },
       "CheckedLink": {
         "type": "object",
@@ -7717,6 +7978,97 @@
           }
         }
       },
+      "Https": {
+        "type": "object",
+        "description": "HTTPS at home, as it is now.",
+        "required": [
+          "is_on",
+          "has_dns_token",
+          "problems"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to open the server over HTTPS, such as `https://tv.example.com:8421`. None: it has no name."
+          },
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HttpsCertificate",
+                "description": "The certificate in use. None: nobody can connect over HTTPS yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "has_dns_token": {
+            "type": "boolean",
+            "description": "There is a token for the DNS host in `https.dns_host`, or the server can't read whether there is. It is\nnever shown."
+          },
+          "home_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address at home that the server's name should lead to. None: it has no name, or the server can't\ntell."
+          },
+          "is_on": {
+            "type": "boolean",
+            "description": "There is a name or a certificate of the owner's in the settings the server runs with."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShownHttpsProblem"
+            },
+            "description": "What is wrong now."
+          }
+        }
+      },
+      "HttpsCertificate": {
+        "type": "object",
+        "description": "The certificate in use. Times are milliseconds since 1970.",
+        "required": [
+          "from",
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "from": {
+            "$ref": "#/components/schemas/CertificateFrom"
+          },
+          "starts_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "HttpsProblem": {
+        "type": "string",
+        "description": "What keeps HTTPS from working.",
+        "enum": [
+          "port_not_free",
+          "no_dns_token",
+          "dns_token_refused",
+          "domain_not_found",
+          "name_taken",
+          "dns_host_refused",
+          "dns_host_silent",
+          "home_address_unknown",
+          "certificate_refused",
+          "lets_encrypt_silent",
+          "certificate_files",
+          "secrets_folder"
+        ]
+      },
       "JobState": {
         "type": "object",
         "description": "A scheduled job.",
@@ -7742,7 +8094,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When its last run ended, in milliseconds since 1970. None: it never ran."
+            "description": "When its last run ended, in milliseconds since 1970. None: it never ran, or it starts over: since a\nrestart, or because of something new such as a token."
           },
           "name": {
             "type": "string"
@@ -8211,6 +8563,22 @@
         },
         "additionalProperties": false
       },
+      "NewDnsToken": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "format": "password",
+            "description": "From the DNS host. It has to be allowed to read and change the DNS records of the domain, and should\nbe allowed nothing else.",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "NewHousehold": {
         "type": "object",
         "required": [
@@ -8660,7 +9028,8 @@
           "record_from",
           "asks",
           "gone",
-          "gone_names"
+          "gone_names",
+          "type_again"
         ],
         "properties": {
           "answer_by": {
@@ -8710,6 +9079,13 @@
               "null"
             ],
             "description": "Run this on the server's machine afterwards, because no admin will be able to sign in. None: one\nwill. When `asks` is true this is about a yes, and after a no it is always needed."
+          },
+          "type_again": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypeAgain"
+            },
+            "description": "What the server of the backup had and this machine doesn't."
           }
         }
       },
@@ -8963,6 +9339,22 @@
           }
         }
       },
+      "ShownHttpsProblem": {
+        "type": "object",
+        "required": [
+          "problem",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "What is wrong and what to do, in English."
+          },
+          "problem": {
+            "$ref": "#/components/schemas/HttpsProblem"
+          }
+        }
+      },
       "StillIn": {
         "type": "object",
         "description": "Who can still open the profile of someone who was switched off or removed.",
@@ -9050,6 +9442,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "TypeAgain": {
+        "type": "string",
+        "description": "Something no backup holds, so that someone has to type it in again.",
+        "enum": [
+          "dns_token"
+        ]
       },
       "Updates": {
         "type": "object",
@@ -9320,6 +9719,60 @@
                 "type": "integer",
                 "format": "int64",
                 "description": "The first time it failed. It starts again after more than 25 hours without a look, as when the\nserver was off."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "HTTPS is set up, and something keeps it from working.",
+            "required": [
+              "problem",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "https_not_working"
+                ]
+              },
+              "problem": {
+                "$ref": "#/components/schemas/HttpsProblem"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The certificate for HTTPS should have been renewed long ago: less than a fifth of its life is left,\nor 14 days, whichever is less.",
+            "required": [
+              "ends_at",
+              "kind"
+            ],
+            "properties": {
+              "ends_at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "certificate_ends_soon"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The server's name is right at the DNS host, but this machine's own DNS doesn't give its address at\nhome.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "name_not_found_at_home"
+                ]
               }
             }
           }

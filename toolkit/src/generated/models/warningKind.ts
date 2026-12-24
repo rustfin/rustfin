@@ -5,6 +5,7 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { HttpsProblem } from './httpsProblem';
 
 /**
  * What is wrong. Times are milliseconds since 1970.
@@ -51,4 +52,12 @@ export type WarningKind = {
      * server was off.
      */
   since: number;
+} | {
+  kind: 'https_not_working';
+  problem: HttpsProblem;
+} | {
+  ends_at: number;
+  kind: 'certificate_ends_soon';
+} | {
+  kind: 'name_not_found_at_home';
 };

@@ -9,9 +9,11 @@ mod api_keys;
 mod backup;
 mod clock;
 mod db;
+mod dns;
 mod edit_settings;
 mod households;
 mod http;
+mod https;
 mod jobs;
 mod links;
 mod live;
@@ -56,6 +58,8 @@ const REQUESTS_GRACE: Duration = Duration::from_secs(4);
 const JOBS_GRACE: Duration = Duration::from_secs(4);
 const DATABASE_GRACE: Duration = Duration::from_secs(1);
 
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The Rustfin media server.
@@ -82,6 +86,8 @@ enum Command {
         /// Whose account
         name: String,
     },
+    /// Set up HTTPS at home: asks for the server's name and for a token for its domain's DNS
+    Https,
     /// Make a backup in the backups folder, also while the server runs
     Backup {
         #[command(subcommand)]
@@ -110,6 +116,8 @@ enum BackupCommand {
 fn main() -> ExitCode {
     // Asked now: after an update the running program is no longer at this path, but the new one is.
     let program = env::current_exe();
+    // Before anything asks for something over HTTPS. It only fails if there is one already.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     let settings = || Settings::load(cli.config.as_deref(), settings::environment());
     let result = match cli.command.unwrap_or(Command::Serve) {
@@ -128,6 +136,7 @@ fn main() -> ExitCode {
         Command::RecoverAdmin { name } => {
             settings().and_then(|settings| recover::recover_admin(settings, name))
         }
+        Command::Https => settings().and_then(https::set_up),
         Command::Backup { what } => settings().and_then(|settings| match what {
             None => backup::make_one(settings),
             Some(BackupCommand::List) => backup::print_list(settings),
@@ -192,6 +201,8 @@ async fn serve(settings: Settings) -> Result<bool> {
 
     let app = api::App::new(&settings, db.clone());
     app.record.save(&db).await?;
+    app.https.take_what_is_there(&db, app.clock.now()).await?;
+    let secure = app.https.bind(settings.http.address);
     // Everything there is to say about the last run, before the jobs find out more.
     app.self_check.look(&app).await;
     let mut jobs = jobs::Jobs::new(db.clone(), app.jobs.clone());
@@ -208,6 +219,22 @@ async fn serve(settings: Settings) -> Result<bool> {
                 app.self_check.look(&app).await;
                 looked
             }
+        });
+    }
+    if app.https.is_on() {
+        // The name can be another one since the job last ran. After a failure it goes on waiting, longer each
+        // time: otherwise restarts in a row would each try again.
+        if !app.https.has_certificate() && jobs::last_error(&db, https::RENEW).await?.is_none() {
+            jobs::make_due(&db, https::RENEW).await?;
+        }
+        let app = app.clone();
+        jobs.start(https::RENEW, HOUR, move || https::renew(app.clone()));
+    }
+    if app.https.has_name_or_token() {
+        jobs::make_due(&db, https::KEEP_NAME).await?;
+        let app = app.clone();
+        jobs.start(https::KEEP_NAME, 5 * MINUTE, move || {
+            https::keep_name(app.clone())
         });
     }
 
@@ -236,6 +263,7 @@ async fn serve(settings: Settings) -> Result<bool> {
         async move { app.self_check.watch(&app, self_check::LOOK_EVERY).await }
     });
     let (stopping, backups) = (app.restores.clone(), app.backups.clone());
+    let secure = secure.map(|socket| (socket, app.https.clone()));
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let told = told_to_stop.clone();
     let stop = async move {
@@ -247,7 +275,7 @@ async fn serve(settings: Settings) -> Result<bool> {
         live.stop();
         stopping.stop().await;
     };
-    http::serve(listener, router, stop, REQUESTS_GRACE).await?;
+    http::serve(listener, secure, router, stop, REQUESTS_GRACE).await?;
     // They hold connections to the database.
     for task in [watch, keep, restores, checks] {
         task.abort();

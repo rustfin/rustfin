@@ -17,7 +17,8 @@ export interface JobState {
      */
   last_error?: string | null;
   /**
-     * When its last run ended, in milliseconds since 1970. None: it never ran.
+     * When its last run ended, in milliseconds since 1970. None: it never ran, or it starts over: since a
+     * restart, or because of something new such as a token.
      * @nullable
      */
   last_run_at?: number | null;

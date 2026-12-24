@@ -41,6 +41,11 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Longest version number | 64 characters | It is shown to admins and goes in the log | judgement |
 | "The update check fails" | After 7 days without a usable answer. They start again after more than 25 hours without a try, as when the server was off | Shorter would warn about an outage that goes away by itself | judgement |
 | "Someone came from outside without HTTPS" | For 7 days, saved once an hour at most | Long enough to be seen by an admin who looks once a week. A flood of visits must not become a flood of writes | judgement |
+| Browsers use only HTTPS | 30 days after the last visit, for the server's name alone, and only told over the server's own HTTPS port | It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so longer or wider would break an owner's other sites | judgement |
+| Certificate renewed | When Let's Encrypt says so ([ARI](https://www.rfc-editor.org/rfc/rfc9773.html), asked every 6 hours at most), or after 2/3 of its life | Works with any lifetime | 2/3: judgement |
+| "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
+| Waiting for public DNS to show the proof | 2 minutes, then on without | Let's Encrypt asks the domain's own servers, and public DNS can remember that there was nothing | judgement |
+| "The name isn't found at home" | An hour after the record was made or changed | Until then another answer can still be remembered | judgement |
 | Self-check | Every hour, at every start, and after each look for updates | It only reads a few rows | judgement |
 
 Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jellyfin's PBKDF2-SHA512 at 210,000 rounds. Not measured on ARM or a small NAS.
@@ -65,6 +70,12 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | A visitor whose place isn't sure never causes the warning about HTTPS | In Docker that is often someone at home, and a wrong warning teaches people to ignore all of them |
 | Backups hold no sessions, passes, links, TLS keys, DNS token or provider keys | Backups end up on shares and cloud drives; a DNS token gives away the domain |
 | A backup file is treated as hostile; FFmpeg path never comes from it or `/v1` | A path to a program runs any program |
+| The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere. A token is saved with its DNS host, never goes to another one, and doesn't count without it |
+| The server removes only DNS records that are exactly as it made them, at the DNS host where it made them, and writes them down before it makes them | A domain has other things on it, and a crash must not make it forget. One that was edited, or that another server made, can be what the owner wants. So can one that was gone or refused, and then turns up |
+| Of what the DNS host answers, only the status and, from JSON, the code are kept | Its words can repeat the token, in a form that no search finds |
+| No first certificate while the name is taken | It would be for a name that doesn't lead here, and each try counts for the limits of Let's Encrypt |
+| A restart doesn't end the wait after a failed try for a certificate | Restarts in a row would use up those limits. A new token does end it, and so do other settings for HTTPS, because the failure says nothing about those: the wish for a run is saved, so an older run that fails later can't undo it |
+| A certificate for every name beside the server's | The public list of certificates would give the server away |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |
 
 ## Traps
@@ -108,7 +119,7 @@ Tested means run in Chromium 160, Firefox 162, WebKit 27.2 (Playwright 1.66.0) o
 
 After `rustfin setup-code`, "not sure" gets in for 15 minutes and "outside" still doesn't. On the default network that lets in anyone who reaches the port over IPv6, with only the code in their way.
 
-From docs, not run: [rootless Docker](https://docs.docker.com/engine/security/rootless/troubleshoot/) doesn't pass the address on by default, and host networking shows the real one.
+From docs, not run: [rootless Docker](https://docs.docker.com/engine/security/rootless/troubleshoot/) doesn't pass the address on by default. Host networking shows the real one: `docker/smoke.sh` checks that over IPv4.
 
 So "private address means home" would open the setup page to the IPv6 internet. A proxy that adds no header and rewrites `Host` to an address still looks home ([the model breaks here](../flows/links-setup/README.md)); the setup code still protects the claim.
 
@@ -146,8 +157,6 @@ Use unless a builder finds a reason not to. All judgement except where linked.
 | Setup code | Crockford base32 (no I, L, O, U), compared in constant time |
 | Headers | `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cache-Control: no-store` on API answers |
 | Restore limits | 500,000 entries, manifest and settings 1 MiB each, other files 100 MiB, total no more than free space less 1 GiB |
-
-Open: HSTS. One research note says off by default, another says 30 days on the public name with built-in HTTPS. It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so it can break an owner's other plain-HTTP apps. Decide in the HTTPS piece.
 
 ## Why
 

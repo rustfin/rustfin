@@ -2,8 +2,9 @@
 
 use std::{
     collections::HashMap,
+    fmt,
     fs::{self, DirBuilder, OpenOptions},
-    net::{IpAddr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
@@ -22,7 +23,7 @@ const NETWORKS: &str =
 /// Every setting, and what it takes, for people who change it through `/v1`. None: only on the
 /// server's machine, because a wrong value could run any program or leave no way back in.
 /// The parser refuses an unknown setting too, but can't say which file it is in.
-pub const KEYS: [(&str, Option<&str>); 14] = [
+pub const KEYS: [(&str, Option<&str>); 20] = [
     ("ffmpeg_path", None),
     ("folders.backups", None),
     ("folders.cache", None),
@@ -40,6 +41,21 @@ pub const KEYS: [(&str, Option<&str>); 14] = [
         Some("This takes one exact address, such as https://tv.example.com."),
     ),
     ("http.trusted_proxies", Some(NETWORKS)),
+    ("https.certificate", None),
+    (
+        "https.dns_host",
+        Some("This takes cloudflare, bunny, desec, digitalocean, gandi or hetzner."),
+    ),
+    (
+        "https.home_address",
+        Some("This takes this machine's IPv4 address at home, such as 192.168.1.10."),
+    ),
+    ("https.key", None),
+    (
+        "https.name",
+        Some("This takes a name below your own domain, in lower case, such as tv.example.com."),
+    ),
+    ("https.port", None),
     ("log.format", Some("This takes text or json.")),
     (
         "log.level",
@@ -78,6 +94,8 @@ pub struct Settings {
     pub source: Source,
     #[serde(default)]
     pub http: Http,
+    #[serde(default)]
+    pub https: Https,
     pub folders: Folders,
     #[serde(default)]
     pub log: Log,
@@ -112,6 +130,54 @@ impl Default for Http {
             home_networks: Vec::new(),
             allowed_websites: Vec::new(),
         }
+    }
+}
+
+/// HTTPS at home. It is on with a `name` or a `certificate`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Https {
+    pub port: u16,
+    #[serde(deserialize_with = "server_name")]
+    pub name: Option<String>,
+    pub dns_host: DnsHost,
+    /// The owner's own files, instead of a certificate from Let's Encrypt.
+    pub certificate: Option<PathBuf>,
+    pub key: Option<PathBuf>,
+    #[serde(deserialize_with = "home_address")]
+    pub home_address: Option<Ipv4Addr>,
+}
+
+impl Default for Https {
+    fn default() -> Self {
+        Self {
+            port: 8421,
+            name: None,
+            dns_host: DnsHost::Cloudflare,
+            certificate: None,
+            key: None,
+            home_address: None,
+        }
+    }
+}
+
+/// Where the domain's DNS is.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsHost {
+    Cloudflare,
+    // Nobody has tried these yet.
+    Bunny,
+    Desec,
+    DigitalOcean,
+    Gandi,
+    Hetzner,
+}
+
+/// As in the settings file.
+impl fmt::Display for DnsHost {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(to)
     }
 }
 
@@ -217,7 +283,22 @@ impl Source {
     /// Reads the settings the way every start does. `text` takes the place of the file.
     pub fn read(&self, text: Option<&str>) -> Result<(Settings, Origins)> {
         let (settings, origins) = self.parse(text)?;
-        for (key, path) in settings.folders.all() {
+        let https = &settings.https;
+        ensure!(
+            https.port != 0,
+            "https.port can't be 0: that is another free port at each start, and nobody could know the server's address"
+        );
+        ensure!(
+            https.certificate.is_some() == https.key.is_some(),
+            "https.certificate and https.key belong together: set both or neither"
+        );
+        let files = [
+            ("https.certificate", &https.certificate),
+            ("https.key", &https.key),
+        ];
+        let files = files.map(|(key, path)| Some((key, path.clone()?)));
+        let paths = settings.folders.all().into_iter();
+        for (key, path) in paths.chain(files.into_iter().flatten()) {
             ensure!(
                 path.is_absolute(),
                 "{key} must be a full path starting with /, but it is {path:?}"
@@ -364,6 +445,41 @@ fn public_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<S
         return Err(D::Error::custom(problem));
     }
     exact_address(&address).map(Some).map_err(D::Error::custom)
+}
+
+fn server_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    if is_server_name(&name) {
+        return Ok(Some(name));
+    }
+    let problem = format!("{name:?} is not a name below a domain, such as tv.example.com");
+    Err(D::Error::custom(problem))
+}
+
+/// Whether it is a DNS name in lower case with a domain above it: the certificate is for every name in that.
+pub fn is_server_name(name: &str) -> bool {
+    let is_label = |label: &str| {
+        let is_plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
+        (1..=63).contains(&label.len())
+            && label.bytes().all(is_plain)
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    // Room for what goes in front of it, such as `_acme-challenge.`.
+    name.len() <= 200
+        && name.split('.').count() >= 3
+        && name.split('.').all(is_label)
+        // An IP address has only digits after the last dot.
+        && name.rsplit('.').next().is_some_and(|last| !last.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn home_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Ipv4Addr>, D::Error> {
+    let address = Ipv4Addr::deserialize(deserializer)?;
+    if address.is_unspecified() || address.is_loopback() {
+        let problem = format!("other devices can't reach this machine at {address}");
+        return Err(D::Error::custom(problem));
+    }
+    Ok(Some(address))
 }
 
 /// Accepts an address only in the one form browsers send it in, because it is compared letter by
@@ -548,6 +664,64 @@ mod tests {
         refused("public_address", "https://tv.example.com/rustfin");
         refused("trusted_proxies", "proxy.example.com");
         refused("home_networks", "192.168.1.0/33");
+    }
+
+    #[test]
+    fn https_takes_a_name_below_a_domain_and_both_files_or_none() {
+        let load = |pairs: &[(&str, &str)]| {
+            Settings::load(None, env(&[&[("HOME", "/h")], pairs].concat())).map(|s| s.https)
+        };
+        let none = load(&[]).unwrap();
+        assert_eq!((none.port, none.name, none.certificate), (8421, None, None));
+        for name in [
+            "tv.example.com",
+            "a.b.example.com",
+            "tv.xn--bcher-kva.example",
+        ] {
+            let https = load(&[("RUSTFIN_HTTPS__NAME", name)]).unwrap();
+            assert_eq!(https.name.as_deref(), Some(name));
+        }
+        let long = format!("tv.{}.example.com", "a".repeat(64));
+        for name in [
+            "",
+            "example.com",
+            "TV.example.com",
+            "*.example.com",
+            "192.168.1.10",
+            "tv.example.com.",
+            "tv..example.com",
+            "-tv.example.com",
+            "https://tv.example.com",
+            "tv.example.com:8421",
+            &long,
+        ] {
+            assert!(load(&[("RUSTFIN_HTTPS__NAME", name)]).is_err(), "{name}");
+        }
+        for address in ["0.0.0.0", "127.0.0.1", "::1", "home"] {
+            let variable = ("RUSTFIN_HTTPS__HOME_ADDRESS", address);
+            assert!(load(&[variable]).is_err(), "{address}");
+        }
+        for host in [
+            "cloudflare",
+            "bunny",
+            "desec",
+            "digitalocean",
+            "gandi",
+            "hetzner",
+        ] {
+            load(&[("RUSTFIN_HTTPS__DNS_HOST", host)]).unwrap();
+        }
+
+        let e = error(None, &[("HOME", "/h"), ("RUSTFIN_HTTPS__PORT", "0")]);
+        assert!(e.contains("https.port can't be 0"), "{e}");
+
+        let (certificate, key) = ("RUSTFIN_HTTPS__CERTIFICATE", "RUSTFIN_HTTPS__KEY");
+        assert!(load(&[(certificate, "/c.pem"), (key, "/k.pem")]).is_ok());
+        let e = error(None, &[("HOME", "/h"), (certificate, "/c.pem")]);
+        assert!(e.contains("belong together"), "{e}");
+        let files = [("HOME", "/h"), (certificate, "/c.pem"), (key, "k.pem")];
+        let e = error(None, &files);
+        assert!(e.contains("https.key must be a full path"), "{e}");
     }
 
     #[test]
