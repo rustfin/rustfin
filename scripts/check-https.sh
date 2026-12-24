@@ -286,7 +286,7 @@ orders() { grep -c /order-plz stand-ins.log; } # Pebble's address for a new orde
 before=$(orders)
 start env
 sign_in
-until_ok "it says why there is no certificate" renewal '.last_error | contains("The name in https.name has a DNS record")'
+until_ok "it says why there is no certificate" renewal '.last_error | contains("has a DNS record that this server")'
 stop
 is "no new order" "$(orders)" "$before"
 is "it is still theirs" "$(records $name A)" 203.0.113.9

@@ -202,7 +202,8 @@ SETTINGS
   [ "$2" = no ] || until_true listens router 5351
 }
 
-listens() { at "$1" ss -Huln | grep -q ":$2 "; }
+# No `grep -q` behind a pipe here: it stops reading at the first find, and then the program before it fails.
+listens() { [[ $(at "$1" ss -Huln) == *":$2 "* ]]; }
 
 # router_restarts [what router_starts takes]: switched off and on, it forgets what it opened.
 router_restarts() {
@@ -259,7 +260,7 @@ closes() {
 }
 
 # Whether the router has the port open for anyone.
-is_open() { at router nft list ruleset | grep -q 8421; }
+is_open() { [[ $(at router nft list ruleset) == *8421* ]]; }
 
 ipv4=9.0.77.2 home_address=10.77.0.2 ipv6="[2001:db8:77:1::2]"
 own='.address == "9.0.77.2" and .sharing == "own"'
@@ -726,7 +727,7 @@ shared_without_ipv6() {
   looks_again
   [ "$(grep -c "your provider or a second router has" "$folder/log")" = 1 ] || fail "the log says it more than once, or never"
   if is_open; then fail "it is open"; fi
-  rustfin outside-access status | grep -q "use Tailscale" || fail "status"
+  [[ $(rustfin outside-access status) == *"use Tailscale"* ]] || fail "status"
 }
 
 # The provider starts to share its address, and stops again.
@@ -972,7 +973,7 @@ router_forgets() {
   until_true leads_to AAAA $name 2001:db8:77:1::2
   until_true has_ended "keep the server's name right"
   looks_again
-  at router nft list ruleset | grep -q "dnat.*10.77.0.3:8421" || fail "it closed the port of the other device"
+  [[ $(at router nft list ruleset) == *dnat*10.77.0.3:8421* ]] || fail "it closed the port of the other device"
 }
 
 everything_refused() {
