@@ -20,7 +20,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     api::{App, CommonErrors, Failure, GuardErrors},
     clock::{DAY, HOUR},
-    db, https,
+    db, https, outside,
     sessions::Admin,
     settings::Settings,
     updates,
@@ -107,6 +107,9 @@ pub enum Warning {
     /// The server's name is right at the DNS host, but this machine's own DNS doesn't give its address at
     /// home.
     NameNotFoundAtHome,
+    /// Outside access is on, and people can't get in from outside.
+    #[serde(rename_all = "snake_case")]
+    OutsideAccessNotWorking { problem: outside::Problem },
 }
 
 impl Warning {
@@ -129,6 +132,7 @@ impl Warning {
             Self::UpdateCheckFailing { .. } => "The server could not look for updates for at least 7 days, so it would not know about a security update. Check that it can reach api.github.com: the job \"look for updates\" says what went wrong. Or set updates.check to false.",
             Self::HttpsNotWorking { problem } => problem.message(),
             Self::CertificateEndsSoon { .. } => "The certificate for HTTPS ends soon or has ended, and then browsers refuse to open the server. The server renews its own long before that, so look at what the job \"renew the certificate\" says. A certificate of your own needs new files in the same place.",
+            Self::OutsideAccessNotWorking { problem } => problem.message(),
             Self::NameNotFoundAtHome => "Devices at home may not find the server by its name, because this machine's own DNS doesn't give the server's address for it. Many routers block names that lead to an address at home. Look for \"DNS rebinding protection\" in the router's settings and allow the name there, or use another DNS server at home. Until then, open the server by its IP address.",
         }
         .to_owned()
@@ -252,6 +256,7 @@ async fn warnings(app: &App) -> sqlx::Result<Vec<Warning>> {
     }
     found.extend(updates::warnings(app).await?);
     found.extend(app.https.warnings(now));
+    found.extend(app.outside.warning());
     Ok(found)
 }
 

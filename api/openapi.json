@@ -4739,6 +4739,75 @@
         ]
       }
     },
+    "/v1/outside-access": {
+      "get": {
+        "summary": "Outside access: how people get in, and what is wrong. For admins, and their API keys.",
+        "description": "The setting `https.outside_access` says what should be, see `changeSetting`. The job\n`look after outside access` does the work.",
+        "operationId": "getOutsideAccess",
+        "responses": {
+          "200": {
+            "description": "As it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutsideAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/playback": {
       "get": {
         "summary": "Who is watching what, and on which device: every playback session with a pass that works. A player that\nwas closed without `stopPlayback` stays in it for 2 hours. For admins.",
@@ -8795,6 +8864,214 @@
         },
         "additionalProperties": false
       },
+      "OutsideAccess": {
+        "type": "object",
+        "description": "Outside access, as it is now. Times are milliseconds since 1970.",
+        "required": [
+          "mode",
+          "answers",
+          "may_be_open",
+          "records"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to open the server from outside, such as `https://tv.example.com:8421`. None: the mode is `off`."
+          },
+          "answers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutsideAccessAnswer"
+            },
+            "description": "Each way to ask that the router refused, or didn't answer, when it was last asked."
+          },
+          "looked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the server last looked after all this. It does so every 5 minutes. None: not yet."
+          },
+          "may_be_open": {
+            "type": "boolean",
+            "description": "The router may still let people in by an opening that the server wants closed. It goes on trying."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/OutsideAccessMode",
+            "description": "The setting `https.outside_access` that the server runs with."
+          },
+          "open": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OutsideAccessOpen",
+                "description": "How people get in. None: they don't. By hand it is the server's best guess: it can't see what the\nrouter does."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problem": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShownOutsideAccessProblem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutsideAccessRecord"
+            },
+            "description": "The DNS records there should be now. Without a token you make them yourself. Empty: the server has no\nname, or can't tell this machine's address at home."
+          },
+          "second_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always leads to the server at home. Some routers don't let devices at home use the other one. None: no\nDNS record is needed for it now, so nothing leads there."
+          },
+          "sharing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OutsideAccessSharing",
+                "description": "None: the server has not looked yet, or this machine has no IPv4 router."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "OutsideAccessAnswer": {
+        "type": "object",
+        "description": "A no from the router, or silence.",
+        "required": [
+          "over",
+          "asked"
+        ],
+        "properties": {
+          "asked": {
+            "$ref": "#/components/schemas/OutsideAccessAsked"
+          },
+          "over": {
+            "$ref": "#/components/schemas/OutsideAccessOver"
+          },
+          "said": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In the router's own words. None: no answer came."
+          }
+        }
+      },
+      "OutsideAccessAsked": {
+        "type": "string",
+        "description": "How the router was asked.",
+        "enum": [
+          "upnp",
+          "pcp",
+          "nat_pmp"
+        ]
+      },
+      "OutsideAccessMode": {
+        "type": "string",
+        "description": "Whether people can reach the server from outside through its own HTTPS port.",
+        "enum": [
+          "off",
+          "on",
+          "by_hand"
+        ]
+      },
+      "OutsideAccessOpen": {
+        "type": "object",
+        "required": [
+          "over"
+        ],
+        "properties": {
+          "asked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OutsideAccessAsked",
+                "description": "None: you opened the port yourself."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it closes unless the server renews it. None: it stays open until someone closes it, or you opened it\nyourself."
+          },
+          "over": {
+            "$ref": "#/components/schemas/OutsideAccessOver"
+          }
+        }
+      },
+      "OutsideAccessOver": {
+        "type": "string",
+        "enum": [
+          "ipv4",
+          "ipv6"
+        ]
+      },
+      "OutsideAccessProblem": {
+        "type": "string",
+        "description": "What keeps people from getting in from outside.",
+        "enum": [
+          "setup_not_finished",
+          "https_not_working",
+          "needs_host_network",
+          "not_listening",
+          "no_router",
+          "shared_address",
+          "router_refused"
+        ]
+      },
+      "OutsideAccessRecord": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`A` or `AAAA`."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "OutsideAccessSharing": {
+        "type": "string",
+        "description": "Whether others use this home's public IPv4 address too.",
+        "enum": [
+          "own",
+          "shared",
+          "not_known"
+        ]
+      },
       "PasswordAgain": {
         "type": "object",
         "required": [
@@ -9355,6 +9632,22 @@
           }
         }
       },
+      "ShownOutsideAccessProblem": {
+        "type": "object",
+        "required": [
+          "problem",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "What is wrong and what to do, in English."
+          },
+          "problem": {
+            "$ref": "#/components/schemas/OutsideAccessProblem"
+          }
+        }
+      },
       "StillIn": {
         "type": "object",
         "description": "Who can still open the profile of someone who was switched off or removed.",
@@ -9773,6 +10066,25 @@
                 "enum": [
                   "name_not_found_at_home"
                 ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Outside access is on, and people can't get in from outside.",
+            "required": [
+              "problem",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "outside_access_not_working"
+                ]
+              },
+              "problem": {
+                "$ref": "#/components/schemas/OutsideAccessProblem"
               }
             }
           }

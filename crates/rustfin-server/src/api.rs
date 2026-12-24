@@ -41,7 +41,7 @@ use crate::{
     links,
     live::{self, Live},
     logs,
-    outside::Outside,
+    outside::{self, Outside},
     passwords::Passwords,
     playback,
     record::Keeper,
@@ -171,6 +171,7 @@ fn routes() -> OpenApiRouter<App> {
         .merge(logs::routes())
         .merge(edit_settings::routes())
         .merge(https::routes())
+        .merge(outside::routes())
         .merge(self_check::routes())
         .merge(updates::routes())
         .merge(backup::routes())

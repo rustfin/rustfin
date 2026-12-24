@@ -46,6 +46,7 @@ import type {
   NewToken,
   NowPlaying,
   Opening,
+  OutsideAccess,
   PasswordAgain,
   PasswordChange,
   PasswordReset,
@@ -703,6 +704,18 @@ export const getGetDescriptionUrl = () => {
 
 
   return `/v1/openapi.json`
+}
+
+
+
+export type getOutsideAccessResponse = ResponseOf<{ 200: OutsideAccess; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetOutsideAccessUrl = () => {
+
+
+
+
+  return `/v1/outside-access`
 }
 
 
@@ -1660,6 +1673,18 @@ const getDescription = ( options?: CallOptions) =>
   });
 
 /**
+ * The setting `https.outside_access` says what should be, see `changeSetting`. The job
+ * `look after outside access` does the work.
+ * @summary Outside access: how people get in, and what is wrong. For admins, and their API keys.
+ */
+const getOutsideAccess = ( options?: CallOptions) =>
+  execute<getOutsideAccessResponse>({
+    url: getGetOutsideAccessUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Who is watching what, and on which device: every playback session with a pass that works. A player that
 was closed without `stopPlayback` stays in it for 2 hours. For admins.
  */
@@ -2001,5 +2026,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };

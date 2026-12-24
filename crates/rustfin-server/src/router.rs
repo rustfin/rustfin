@@ -1,11 +1,4 @@
 //! The router at home: whether the internet can reach this home, and asking the router to let one port in.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the part of outside access that uses this comes next"
-    )
-)]
 
 use std::{
     fmt::{self, Display, Formatter},
@@ -37,6 +30,7 @@ use tokio::{
     time::timeout,
 };
 use url::{Host, Url};
+use utoipa::ToSchema;
 
 use crate::{
     clock::SECOND,
@@ -59,7 +53,7 @@ const UPNP_PORT: u16 = 1900;
 const UPNP_EVERYONE: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 
 // All set here, because the libraries wait up to 10 seconds for each question. Where the router is silent, `look`
-// takes 7 seconds (10 without internet), `open` 8 over IPv4 and 6 over IPv6. So ask over both at the same time.
+// takes 7 seconds (10 without internet), and asking in all `ways` 8 over IPv4 and 6 over IPv6.
 const SEEN_WAIT: Duration = Duration::from_secs(10);
 /// A device may wait 3 seconds before it answers.
 const SEARCH_WAIT: Duration = Duration::from_secs(4);
@@ -85,7 +79,7 @@ pub struct Line {
     pub address: IpAddr,
     pub router: IpAddr,
     /// The number of the network card that leads to an IPv6 router, whose address usually means nothing
-    /// without it. 0 for IPv4.
+    /// without it. 0 for IPv4. It can be another one after a restart of the machine.
     interface: u32,
 }
 
@@ -143,27 +137,36 @@ fn ipv6_line(machine: &Machine) -> Option<Line> {
 }
 
 /// What the internet sees of this home over IPv4.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Outside {
     pub address: Option<Ipv4Addr>,
     pub sharing: Sharing,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// Whether others use this home's public IPv4 address too.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = OutsideAccessSharing)]
 pub enum Sharing {
     /// The router has the address itself, so a port opened there leads here.
     Own,
-    /// The provider or a second router has it, so a port opened on this router leads nowhere. Also what comes
-    /// out when the router names no address and passes everything on to one device (DMZ, exposed host): that
-    /// can't be told apart.
+    /// The provider or a second router has it, so a port opened on this router leads nowhere. It also looks like
+    /// this when the router names no address and passes every port on to one device (DMZ, exposed host).
     Shared,
     NotKnown,
 }
 
-/// `port` is the one that gets opened.
-pub async fn look(line: &Line, port: NonZeroU16) -> Outside {
-    let (named, seen) = join!(named_by_router(line), async {
+/// `port` is the one that gets opened. Without `asks_router` nothing is sent that asks the router itself.
+pub async fn look(line: &Line, port: NonZeroU16, asks_router: bool) -> Outside {
+    let named = async {
+        if asks_router {
+            named_by_router(line).await
+        } else {
+            None
+        }
+    };
+    let (named, seen) = join!(named, async {
         line.leads_to(SEEN_BY)?;
         seen_from(SEEN_FROM).await
     });
@@ -280,8 +283,10 @@ async fn who_has(line: &Line, address: Ipv4Addr, opened: NonZeroU16) -> io::Resu
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// How the router was asked.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = OutsideAccessAsked)]
 pub enum Asked {
     Upnp,
     Pcp,
@@ -289,7 +294,8 @@ pub enum Asked {
 }
 
 /// A no, or silence.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Refusal {
     pub asked: Asked,
     /// What came back, for the person who reads it. None: nothing did.
@@ -311,18 +317,20 @@ impl Refusal {
     }
 }
 
+impl Display for Asked {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Upnp => "UPnP",
+            Self::Pcp => "PCP",
+            Self::NatPmp => "NAT-PMP",
+        })
+    }
+}
+
 impl Display for Refusal {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let asked = match self.asked {
-            Asked::Upnp => "UPnP",
-            Asked::Pcp => "PCP",
-            Asked::NatPmp => "NAT-PMP",
-        };
-        write!(
-            f,
-            "{asked}: {}",
-            self.said.as_deref().unwrap_or("no answer")
-        )
+        let said = self.said.as_deref().unwrap_or("no answer");
+        write!(f, "{}: {said}", self.asked)
     }
 }
 
@@ -360,18 +368,8 @@ enum Way {
     NatPmp,
 }
 
-/// What came of asking the router for a port.
-#[derive(Debug, Serialize)]
-pub struct Tried {
-    pub opened: Option<Opening>,
-    pub refusals: Vec<Refusal>,
-    /// Asked for without an answer. The router may have opened it all the same, and only the answer got lost.
-    /// Save and close these like one that is open: they can lead here for an hour, or for ever.
-    pub maybe_open: Vec<Opening>,
-}
-
-/// Asks in each way the router may know, until one works. `now` in milliseconds since 1970.
-pub async fn open(line: &Line, port: NonZeroU16, now: i64) -> Tried {
+/// Every way to open this port that the router may know, in the order to try. None is asked for yet.
+pub fn ways(line: &Line, port: NonZeroU16) -> Vec<Opening> {
     let random = || getrandom::u32().expect("the system has random numbers");
     let pcp = Way::Pcp([random(), random(), random()]);
     let ways = if line.address.is_ipv4() {
@@ -379,63 +377,79 @@ pub async fn open(line: &Line, port: NonZeroU16, now: i64) -> Tried {
     } else {
         vec![pcp, Way::UpnpPinhole(None)]
     };
-    let mut tried = Tried {
-        opened: None,
-        refusals: Vec::new(),
-        maybe_open: Vec::new(),
+    let opening = |way| Opening {
+        line: line.clone(),
+        port,
+        way,
+        ends_at: Some(0),
     };
-    for way in ways {
-        let mut opening = Opening {
-            line: line.clone(),
-            port,
-            way,
-            ends_at: Some(now),
-        };
-        match opening.renew(now).await {
-            Ok(()) => {
-                tried.opened = Some(opening);
-                break;
-            }
-            Err(refusal) => tried.refusals.push(refusal),
-        }
-        if !opening.is_over(now) {
-            tried.maybe_open.push(opening);
-        }
-    }
-    tried
+    ways.into_iter().map(opening).collect()
 }
 
 impl Opening {
-    /// The same request as the first time, so it also opens the port again after the router forgot it.
-    pub async fn renew(&mut self, now: i64) -> Result<(), Refusal> {
+    pub fn asked(&self) -> Asked {
+        match self.way {
+            Way::Upnp | Way::UpnpPinhole(_) => Asked::Upnp,
+            Way::Pcp(_) => Asked::Pcp,
+            Way::NatPmp => Asked::NatPmp,
+        }
+    }
+
+    /// Opens it, or lets it last longer. Always the same request, so it also opens the port again after the
+    /// router forgot it.
+    ///
+    /// `write_down` gets it right before the router does, as it is if no answer ever comes: this program can be
+    /// ended at any moment, and then nobody would know what may be open. False: it can't, and nothing is asked.
+    pub async fn renew(
+        &mut self,
+        now: i64,
+        write_down: impl Fn(&Self) -> bool,
+    ) -> Result<(), Refusal> {
         let port = self.port.get();
-        let (lasts, asked) = match &mut self.way {
+        let asked = self.asked();
+        let will_ask = |lasts: Option<u32>| {
+            let mut maybe = self.clone();
+            // What had no end may still have none.
+            maybe.ends_at = self.ends_at.and(end(now, lasts));
+            let is_written = write_down(&maybe);
+            is_written
+                .then_some(())
+                .ok_or(Refusal { asked, said: None })
+        };
+        let mut added = None;
+        let (lasts, answered) = match &self.way {
             Way::Upnp => {
                 let router = upnp_router(&self.line).await?;
+                will_ask(None)?;
                 add_port(&router, SocketAddr::new(self.line.address, port)).await
             }
-            Way::UpnpPinhole(number) => {
+            Way::UpnpPinhole(_) => {
                 let router = upnp_ipv6_router(&self.line).await?;
-                let added = add_pinhole(&router, &self.line, port, LASTS).await;
-                (Some(LASTS), added.map(|added| *number = Some(added)))
+                will_ask(Some(LASTS))?;
+                let answered = add_pinhole(&router, &self.line, port, LASTS).await;
+                (Some(LASTS), answered.map(|number| added = Some(number)))
             }
             Way::Pcp(number) => {
+                will_ask(Some(LASTS))?;
                 let question = self.line.pcp(self.port, *number, LASTS);
-                on_our_port(Asked::Pcp, answer(Asked::Pcp, PCP_WAIT, question).await).await
+                on_our_port(asked, answer(asked, PCP_WAIT, question).await).await
             }
             Way::NatPmp => {
-                self.line.is_still_ours(Asked::NatPmp)?;
+                self.line.is_still_ours(asked)?;
+                will_ask(Some(LASTS))?;
                 let question = natpmp::port_mapping(
                     self.line.pcp_router(),
                     InternetProtocol::Tcp,
                     self.port,
                     pcp_options(self.port, LASTS),
                 );
-                let mapping = answer(Asked::NatPmp, PCP_WAIT, question).await;
-                on_our_port(Asked::NatPmp, mapping).await
+                on_our_port(asked, answer(asked, PCP_WAIT, question).await).await
             }
         };
-        self.answered(now, lasts, asked)
+        if added.is_some() {
+            self.way = Way::UpnpPinhole(added);
+        }
+        self.answered(now, lasts, answered)
     }
 
     /// `lasts` in seconds, None: without an end.
@@ -445,7 +459,7 @@ impl Opening {
         lasts: Option<u32>,
         asked: Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        let ends_at = lasts.map(|seconds| now + i64::from(seconds) * SECOND);
+        let ends_at = end(now, lasts);
         match &asked {
             Ok(()) => self.ends_at = ends_at,
             // It may have been done all the same. What had no end may still have none.
@@ -457,7 +471,7 @@ impl Opening {
         asked
     }
 
-    fn is_over(&self, now: i64) -> bool {
+    pub fn is_over(&self, now: i64) -> bool {
         self.ends_at.is_some_and(|end| end <= now)
     }
 
@@ -471,7 +485,10 @@ impl Opening {
         match self.way {
             Way::Upnp => {
                 let router = upnp_router(&self.line).await?;
-                remove_port(&router, self.port.get()).await?;
+                // As after a restart of the router, which forgot ours.
+                if !is_someone_elses(&router, self.line.address, self.port.get()).await {
+                    remove_port(&router, self.port.get()).await?;
+                }
             }
             Way::UpnpPinhole(number) => {
                 let router = upnp_ipv6_router(&self.line).await?;
@@ -537,7 +554,17 @@ impl Opening {
     }
 }
 
+/// `lasts` in seconds. None: without an end.
+fn end(now: i64, lasts: Option<u32>) -> Option<i64> {
+    lasts.map(|seconds| now + i64::from(seconds) * SECOND)
+}
+
 impl Line {
+    /// The same way from this machine to its router, so what was opened on it can be renewed.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (self.address, self.router) == (other.address, other.router)
+    }
+
     /// Fails when this machine uses another address for that: it got a new one, or a VPN takes what goes to the
     /// internet, and then an answer from there says nothing about this home. Only for IPv4.
     fn leads_to(&self, to: impl Into<IpAddr>) -> io::Result<()> {
@@ -705,6 +732,24 @@ async fn add_pinhole(
     let here = SocketAddrV6::new(address, port, 0, 0);
     let added = router.add_pinhole(PortMappingProtocol::TCP, here, seconds);
     answer(Asked::Upnp, UPNP_WAIT, added).await
+}
+
+/// Whether the router now has this port open to another device. False also when it doesn't tell.
+async fn is_someone_elses(router: &Gateway<Tokio>, ours: IpAddr, port: u16) -> bool {
+    let look = async {
+        let mut index = 0;
+        // There is an error after the last one.
+        while let Ok(entry) = router.get_generic_port_mapping_entry(index).await {
+            if (entry.external_port, entry.protocol) == (port, PortMappingProtocol::TCP) {
+                // It can be a name, which tells nothing.
+                let to = entry.internal_client.parse::<IpAddr>();
+                return to.is_ok_and(|to| to != ours);
+            }
+            index += 1;
+        }
+        false
+    };
+    timeout(UPNP_WAIT, look).await.unwrap_or(false)
 }
 
 async fn remove_port(router: &Gateway<Tokio>, port: u16) -> Result<(), Refusal> {
@@ -980,7 +1025,7 @@ mod tests {
         let saved = Path::new(&folder).join("openings");
         let started = Instant::now();
         let answer = match step.as_str() {
-            "look" => json!(look(&ipv4, PORT).await),
+            "look" => json!(look(&ipv4, PORT, true).await),
             "home" => json!({ "ipv4": ipv4, "ipv6": home.ipv6 }),
             "renew" | "close" => {
                 let text = fs::read(&saved).unwrap();
@@ -988,7 +1033,7 @@ mod tests {
                 let mut answers = Vec::new();
                 for opening in &mut openings {
                     let done = if step == "renew" {
-                        opening.renew(clock::now()).await
+                        opening.renew(clock::now(), |_| true).await
                     } else {
                         opening.close(clock::now()).await
                     };
@@ -1005,26 +1050,28 @@ mod tests {
                 } else {
                     ipv4
                 };
-                let tried = if step == "open nat_pmp" {
-                    // `open` only comes to it on a router without PCP, and miniupnpd always has both.
-                    let mut opening = Opening {
-                        line,
-                        port: PORT,
-                        way: Way::NatPmp,
-                        ends_at: Some(clock::now()),
-                    };
-                    opening.renew(clock::now()).await.unwrap();
-                    Tried {
-                        opened: Some(opening),
-                        refusals: Vec::new(),
-                        maybe_open: Vec::new(),
+                let (mut opened, mut refusals, mut held) = (None, Vec::new(), Vec::new());
+                for mut opening in ways(&line, PORT) {
+                    // miniupnpd always has PCP too, so nothing else gets that far.
+                    if step == "open nat_pmp" && opening.way != Way::NatPmp {
+                        continue;
                     }
-                } else {
-                    open(&line, PORT, clock::now()).await
-                };
-                let openings: Vec<_> = tried.opened.iter().chain(&tried.maybe_open).collect();
-                fs::write(&saved, json!(openings).to_string()).unwrap();
-                json!(tried)
+                    let now = clock::now();
+                    let asked = opening.renew(now, |_| true).await;
+                    if !opening.is_over(now) {
+                        held.push(opening.clone());
+                    }
+                    match asked {
+                        Ok(()) => {
+                            opened = Some(opening);
+                            break;
+                        }
+                        Err(refusal) => refusals.push(refusal),
+                    }
+                }
+                fs::write(&saved, json!(held).to_string()).unwrap();
+                let maybe_open = held.len() - usize::from(opened.is_some());
+                json!({ "opened": opened, "refusals": refusals, "maybe_open": maybe_open })
             }
         };
         fs::write(Path::new(&folder).join("answer"), answer.to_string()).unwrap();

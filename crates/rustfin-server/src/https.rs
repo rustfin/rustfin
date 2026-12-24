@@ -128,7 +128,7 @@ impl Problem {
                 "The DNS host has no domain for https.name that this token may change. Check the name and https.dns_host, and that the token is for this domain."
             }
             Self::NameTaken => {
-                "The name in https.name has a DNS record already that this server didn't make, so it changes nothing there. Remove that record, choose another name, or run `rustfin https` to let the server take it over."
+                "The server's name has a DNS record already that this server didn't make, so it changes nothing there. With outside access that can also be the second name, the one with -home. Remove that record or choose another name. For the name in https.name you can also run `rustfin https` to let the server take the record over."
             }
             Self::DnsHostRefused => {
                 "The DNS host refused a change to your domain's records. The jobs of HTTPS say what it answered."
@@ -401,6 +401,32 @@ impl Https {
 
     pub fn has_certificate(&self) -> bool {
         self.now().certificate.is_some()
+    }
+
+    /// Whether browsers can use it: the port is ours, and the certificate counts now.
+    pub fn serves(&self, now: i64) -> bool {
+        let state = self.now();
+        let certificate = state.certificate.as_ref();
+        state.port.is_none() && certificate.is_some_and(|c| (c.starts_at..c.ends_at).contains(&now))
+    }
+
+    /// Whether the DNS host has the records that fit, as this run of the server has seen. None: not known yet.
+    /// Without a token they are the owner's.
+    pub fn has_records(&self, leads: Leads) -> Option<bool> {
+        if matches!(self.token(), Ok(None)) {
+            return Some(true);
+        }
+        let state = self.now();
+        if state.name.is_some() {
+            return Some(false);
+        }
+        let (_, had) = state.asked_dns_host.as_ref()?;
+        (*had == self.records(leads)).then_some(true)
+    }
+
+    /// The records there should be. None at all when the server can't tell.
+    pub fn records(&self, leads: Leads) -> Vec<Record> {
+        self.wanted(leads).unwrap_or_default()
     }
 
     /// Read each time, so a new one counts at once. None also if it is for another DNS host.
@@ -713,7 +739,7 @@ impl Https {
             self.keep_records(app, token, now).await?
         } else if self.own_files().is_some() {
             // The owner looks after the DNS. Without the address there is nothing to compare it with.
-            self.wanted(app.outside.leads()).unwrap_or_default()
+            self.records(app.outside.leads())
         } else {
             return Ok(false);
         };

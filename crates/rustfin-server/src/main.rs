@@ -58,6 +58,8 @@ use settings::{OutsideAccess, Settings};
 // Together under the 10 seconds Docker waits before it kills a container.
 const REQUESTS_GRACE: Duration = Duration::from_secs(4);
 const JOBS_GRACE: Duration = Duration::from_secs(4);
+/// Beside the two above, not after them.
+const ROUTER_GRACE: Duration = Duration::from_secs(8);
 const DATABASE_GRACE: Duration = Duration::from_secs(1);
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -128,6 +130,8 @@ enum OutsideAccessCommand {
     Off,
     /// You open the port on the router yourself, and the server asks the router for nothing
     ByHand,
+    /// Show whether people get in from outside, what the router answered, and what to do
+    Status,
 }
 
 fn main() -> ExitCode {
@@ -159,6 +163,7 @@ fn main() -> ExitCode {
                 OutsideAccessCommand::On => OutsideAccess::On,
                 OutsideAccessCommand::Off => OutsideAccess::Off,
                 OutsideAccessCommand::ByHand => OutsideAccess::ByHand,
+                OutsideAccessCommand::Status => return outside::show_status(settings),
             };
             outside::change_mode(settings, mode)
         }),
@@ -262,6 +267,14 @@ async fn serve(settings: Settings) -> Result<bool> {
         });
     }
 
+    if app.outside.has_work() {
+        jobs::make_due(&db, outside::LOOK_AFTER).await?;
+        let app = app.clone();
+        jobs.start(outside::LOOK_AFTER, 5 * MINUTE, move || {
+            outside::look_after(app.clone())
+        });
+    }
+
     let address = listener.local_addr()?;
     tracing::info!(
         "Rustfin {} is listening on http://{}, config folder {}",
@@ -286,6 +299,11 @@ async fn serve(settings: Settings) -> Result<bool> {
         let app = app.clone();
         async move { app.self_check.watch(&app, self_check::LOOK_EVERY).await }
     });
+    let closing = tokio::spawn({
+        let (outside, clock) = (app.outside.clone(), app.clock.clone());
+        async move { outside.close_at_stop(clock, ROUTER_GRACE).await }
+    });
+    let outside = app.outside.clone();
     let (stopping, backups) = (app.restores.clone(), app.backups.clone());
     let secure = secure.map(|socket| (socket, app.https.clone()));
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
@@ -296,6 +314,8 @@ async fn serve(settings: Settings) -> Result<bool> {
             _ = restart.wait_for(|wanted| *wanted) => {}
         }
         tracing::info!("stopping");
+        // First: it takes the longest, and goes on beside the rest.
+        outside.stop();
         live.stop();
         stopping.stop().await;
     };
@@ -305,6 +325,7 @@ async fn serve(settings: Settings) -> Result<bool> {
         task.abort();
     }
     jobs.stop(JOBS_GRACE).await;
+    let _ = closing.await;
     // Without a limit, because it was promised. Docker ends it after 10 seconds all the same, and then the
     // next start cleans up.
     if backups.try_write().is_err() {

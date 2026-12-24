@@ -146,6 +146,11 @@ struct Status {
     setup_opened_at: Option<i64>,
 }
 
+/// Whether there has been an admin.
+pub async fn is_done(db: &SqlitePool) -> sqlx::Result<bool> {
+    Ok(Status::read(&mut *db.acquire().await?).await?.setup_done)
+}
+
 impl Status {
     async fn read(db: &mut SqliteConnection) -> sqlx::Result<Self> {
         sqlx::query_as("SELECT setup_done, setup_opened_at FROM server")

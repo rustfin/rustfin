@@ -174,8 +174,9 @@ impl Default for Https {
 }
 
 /// Whether people can reach the server from outside through its own HTTPS port.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = OutsideAccessMode)]
 pub enum OutsideAccess {
     Off,
     /// The server asks the router to open the port.
