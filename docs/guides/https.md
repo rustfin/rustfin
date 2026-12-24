@@ -21,23 +21,25 @@ You need one of these:
 4. Restart the server. Within a few minutes it has a certificate. `GET /v1/https` shows how far it is, and `GET /v1/warnings` what is wrong.
 5. Open `https://tv.example.com:8421`.
 
-If the name has a DNS record already, the command shows it and asks. With "yes" the server replaces it after the restart, and changes it from then on. Until then the record stays. Anything else changes nothing.
+If the name has a DNS record already, the command shows it and asks. With "yes" the server puts its own in its place once it runs with this name. Until then the record stays. Anything else changes nothing.
 
-Without the command, the same works by hand: set `https.name` in the settings file, with the variable `RUSTFIN_HTTPS__NAME` or through `/v1/settings`. Send the token with `PUT /v1/https/dns-token`, or put it alone in the file `secrets/dns-token` in the config folder. Only the server's user should be able to read the file. That user has to own the folder `secrets` and all in it, or the server warns you with `secrets_folder`. A token saved by the command or through `/v1` counts only for the DNS host that was set then: after you change `https.dns_host`, save one for the new host. Whoever sets a name and a token this way accepts the terms of Let's Encrypt too.
+Without the command, the same works by hand: set `https.name` in the settings file, with the variable `RUSTFIN_HTTPS__NAME` or through `/v1/settings`. Send the token with `PUT /v1/https/dns-token`, or write the file `secrets/dns-token` in the config folder. It has two lines: the token, and the DNS host it is for, as in `https.dns_host`, such as `cloudflare`. Without the second line the token doesn't count. Only the server's user should be able to read the file. That user has to own the folder `secrets` and all in it, or the server warns you with `secrets_folder`. A token counts only for its own DNS host, so that it never goes to another company. After you change `https.dns_host`, run `rustfin https` again and restart. `/v1` saves a token for the DNS host the server runs with, so there restart first. Whoever sets a name and a token this way accepts the terms of Let's Encrypt too.
 
 ### What the server does with it
 
-- It makes one DNS record: the name leads to this machine's IPv4 address at home. It puts that right when the address changes, within 5 minutes, or when someone edits it, within about an hour.
-- **It changes only records it made itself**, or that you let it take over. When the name is taken, it says so and stops there.
+- It makes one DNS record: the name leads to this machine's IPv4 address at home. When the address changes, it makes a new record within 5 minutes, and then removes the old one. When someone removes the record, it makes it again within about an hour.
+- **It changes only records it made itself**, or that you let it take over, and only while they are exactly as they were then. One that someone edited is no longer its own.
+- When any other record leads the name somewhere (A, AAAA or CNAME), the name is taken: the server warns you with `name_taken`, changes nothing there, and gets no first certificate. One that is in use goes on being renewed. A record of yours with exactly the address the server wants is fine, and stays yours.
 - It gets a certificate for `*.example.com`, every name beside the server's. The public list of certificates then doesn't show the server's name. For the proof it adds a text record at `_acme-challenge.example.com`, and removes it again.
 - It renews the certificate when Let's Encrypt asks for it, or after two thirds of its life. The server goes on meanwhile, and so do films.
-- When you take the name out of the settings or choose another, the old record goes after a restart, as long as there is a token.
+- When you take the name out of the settings, its record goes after a restart, as long as there is a token. When you choose another, the old one goes once the new one is there: if the new name is taken, the old one stays.
+- After you change `https.dns_host`, the records at the old DNS host stay. Remove them there yourself.
 
-**Moving to another machine:** take the name out of the old server's settings and restart it, or switch that server off, before you set up the new one. Two servers with the same name each put the record right for themselves, so the name goes back and forth between them, and neither warns you.
+**Moving to another machine:** run `rustfin https` on the new one with the same name, and let it take the record over. The old one then warns until you take the name out of its settings or switch it off. Or first take the name out of the old server's settings and restart that one: its record then goes. Otherwise two servers never change each other's record, and one that finds the other's at the name warns with `name_taken`.
 
 ### Other DNS hosts
 
-`https.dns_host` says where the DNS of your domain is: `cloudflare` (the default), `bunny`, `desec`, `digitalocean`, `gandi` or `hetzner`. **Nobody has tried any but Cloudflare yet.** For all but deSEC of the others, the name has to be right below the domain: `tv.example.com`, and not `tv.home.example.com`. deSEC keeps a changed address for up to an hour.
+`https.dns_host` says where the DNS of your domain is: `cloudflare` (the default), `bunny`, `desec`, `digitalocean`, `gandi` or `hetzner`. **Nobody has tried any but Cloudflare yet.** For all but deSEC of the others, the name has to be right below the domain: `tv.example.com`, and not `tv.home.example.com`. deSEC keeps a changed address for up to an hour. deSEC and Gandi save all records of a name and kind together, so one that you add there in the same moment as the server can get lost.
 
 Use Cloudflare for DNS only. The server never switches its proxy on for a record.
 
@@ -45,7 +47,7 @@ Use Cloudflare for DNS only. The server never switches its proxy on for a record
 
 Set `https.certificate` to the file with the certificate and those above it, and `https.key` to the one with its key, both in PEM form and with full paths. Restart.
 
-Replace the files when you have new ones: they count within the hour, or at once when you start the job `renew the certificate`. If the new ones can't be used, the server goes on with the last good ones and warns you. That is so when the key doesn't fit, when the certificate has ended or doesn't count yet, and when it is not for the name in `https.name`, if you set one.
+Replace the files when you have new ones: they count within the hour, or at once when you start the job `renew the certificate`. If the new ones can't be used, the server goes on with the last good ones and warns you. That is so when the key doesn't fit, when the certificate has ended or hasn't started yet, and when it is not for the name in `https.name`, if you set one.
 
 The DNS is yours to set then, unless you also give the server a name and a token. With a name and no token, the server still warns you when this machine's DNS doesn't lead the name to its address at home.
 
@@ -60,7 +62,7 @@ These steps follow from how the server works. They have not been tried with a re
 
 ## Good to know
 
-- **Browsers use only HTTPS for this name from the first visit on**, for 30 days after the last one. That is for the name on every port, so give the server a name that nothing else uses. `http://192.168.1.10:8420`, with your server's address, goes on working at home.
+- **Browsers use only HTTPS for this name from the first visit on**, for 30 days after the last one. That is for the name on every port, so give the server a name that nothing else uses. Whoever opens the server by another name is not told that, and without a name in the settings nobody is. `http://192.168.1.10:8420`, with your server's address, goes on working at home.
 - The token, the key of the certificate and the account at Let's Encrypt are in `secrets` in the config folder. No backup has them. After a restore on a new machine, run `rustfin https` again.
 - Whoever has the token can change your domain. If someone may have seen it, take it back at the DNS host.
 
@@ -68,8 +70,12 @@ These steps follow from how the server works. They have not been tried with a re
 
 `GET /v1/https` names each problem and says what to do. `GET /v1/jobs` has what others answered when one of the two jobs failed: `renew the certificate` and `keep the server's name right`. A failed job tries again after 1 minute, then waits longer each time: up to an hour for the certificate, and up to 5 minutes for the name.
 
+A restart doesn't shorten the wait for the certificate, because Let's Encrypt limits how often a domain may ask. `rustfin https` with a restart does, and so does a token saved through `/v1`. After any other change, such as removing the record that was in the way, it can take up to an hour. Or start the job yourself: `POST /v1/jobs/renew%20the%20certificate/start`.
+
 | What you see | What it is |
 |---|---|
+| The problem `name_taken` | There is a DNS record at the name that isn't exactly one the server made. Remove it, or run `rustfin https` to let the server take it over. It can also be the record of another Rustfin server with the same name |
+| The problem `no_dns_token`, but there is a token | It is for another DNS host than `https.dns_host`, or its file doesn't say which one it is for. Run `rustfin https` |
 | The warning `name_not_found_at_home`, or "server not found" at home only | Many routers block names that lead to an address at home. Look for "DNS rebinding protection" in the router's settings and allow the name, or use another DNS server at home. The server looks an hour after it made or changed the record, and at once when the record isn't its own |
 | The problem `secrets_folder` | The server can't read or write `secrets` in the config folder. Often a command ran as another user, such as `sudo rustfin https`. Give the folder and all in it to the server's user |
 | The browser can't connect | There is no certificate yet, or a firewall on the server's machine blocks port 8421 |
