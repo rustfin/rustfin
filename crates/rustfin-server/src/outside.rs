@@ -1360,4 +1360,30 @@ mod tests {
         let off = said(OutsideAccess::Off, &json!({}), true, true);
         assert_eq!(off, "Outside access is off.\n");
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_router_holds_up_a_stop_only_so_long() {
+        // Takes questions and never answers. When another run of this test has the port, that one is as silent.
+        let router = "127.77.0.1";
+        let _silent = std::net::UdpSocket::bind((router, 5351));
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = testing::settings(folder.path(), &Http::default());
+        settings.https = named(OutsideAccess::On);
+        let end = Some(clock::now() + HOUR);
+        let mut open = held("127.0.0.1", 8421, &json!({"pcp": [1, 2, 3]}), end, true);
+        open["opening"]["line"]["router"] = json!(router);
+        fs::write(
+            folder.path().join(FILE),
+            json!({"held": [open]}).to_string(),
+        )
+        .unwrap();
+        let outside = Outside::new(&settings);
+        outside.stop();
+        let started = tokio::time::Instant::now();
+        let at_most = Duration::from_millis(500);
+        outside.close_at_stop(Clock::default(), at_most).await;
+        assert!(started.elapsed() < at_most * 2);
+        // The next start goes on with it.
+        assert!(State::read(folder.path()).unwrap().in_use().is_some());
+    }
 }

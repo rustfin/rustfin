@@ -691,6 +691,11 @@ shared_with_ipv6() {
   until_true shows '.open.over == "ipv6"'
   at home ip addr del 2001:db8:77:1::2/64 dev eth0
   at home ip addr add 2001:db8:77:1::9/64 dev eth0
+  # The old one can't be renewed on the new line, so no answer must not pass for "it goes on".
+  at router nft insert rule inet filter input iifname lan udp dport 5351 drop
+  looks_again
+  is_so '.open.over == "ipv6" and .open.asked == "upnp"'
+  at router nft flush chain inet filter input
   looks_again
   until_true leads_to AAAA $name 2001:db8:77:1::9
   gets_in outside $name 6
@@ -768,6 +773,22 @@ provider_changes() {
   in_file '[.held[] | select(.counts_until == null)] | all((.opening.ends_at / 1000 - now) <= 120)' || fail "the old one is still there"
 }
 
+provider_changes_without_ipv6() {
+  echo "== the provider starts to share its address, and there is no IPv6"
+  program_home_starts $ipv4 no
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open.over == "ipv4"'
+  until_true leads_to A $second $home_address
+  until_true has_ended "keep the server's name right"
+  provider_shares
+  looks_again
+  is_so '.open == null and .problem.problem == "shared_address"'
+  if is_open; then fail "the port is still open"; fi
+}
+
 # killed <what the router has on> <IPv4 or IPv6>
 killed() {
   local on=$1 over=$2 before mode address=9.0.77.2
@@ -822,6 +843,8 @@ cut_off() {
   is_open || fail "nothing was left, so this shows nothing"
   in_file '.held | length > 0 and all(.[]; .counts_until == null)' || fail "the file doesn't know it"
   grep -q "it can stay open until" "$folder/log" || fail "the log doesn't say it"
+  # Asking in all the other ways would take longer than jobs get at a stop.
+  if grep -q "a job was still running" "$folder/log"; then fail "it went on asking"; fi
   rustfin outside-access status >"$folder/shown"
   grep -q "may still let TCP port 8421 in" "$folder/shown" || fail "status"
 
@@ -906,17 +929,19 @@ RULES
   warns needs_host_network || fail "it warns: $(v1 GET warnings)"
   stops
   [ "$(at router nft list table inet count | grep -c "packets 0 ")" = 2 ] || fail "it asked the router: $(at router nft list table inet count)"
-  container=yes starts by_hand RUSTFIN_HTTPS__HOME_ADDRESS=192.168.77.9
-  signs_in
-  until_true shows '.open.over == "ipv4"'
-  is_so '.records[1].content == "192.168.77.9"'
-  stops
 
   echo "   shared, with IPv6"
   provider_shares
   starts by_hand
   signs_in
   until_true shows '.open.over == "ipv6" and .sharing == "shared"'
+  stops
+
+  echo "   in such a container, whose own router always looks as if the address is shared"
+  container=yes starts by_hand RUSTFIN_HTTPS__HOME_ADDRESS=192.168.77.9
+  signs_in
+  looks_again
+  is_so '.sharing == "not_known" and .open.over == "ipv4" and .records[1].content == "192.168.77.9"'
 }
 # As if the owner had made the record.
 visitor_uses() {
@@ -1029,6 +1054,7 @@ runs by_hand
 runs own_address yes
 runs own_address no
 runs provider_changes
+runs provider_changes_without_ipv6
 runs killed "yes no" ipv4
 runs killed "no yes" ipv4
 runs killed "yes yes" ipv6

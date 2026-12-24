@@ -114,7 +114,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - Asking PCP for a shorter time opens the port when the router has forgotten it. Only do it after "not authorized" over IPv6. miniupnpd answers "no resources" when it is asked over IPv4 to close what it doesn't have.
 - NAT-PMP and UPnP don't tell when this machine got another address: over NAT-PMP the router then says "closed" for the new address and keeps the opening to the old one. Compare the address first.
 - UPnP closes a port by its number alone, and a router without its "secure mode" closes the one of another device too. Look whose it is first (`get_generic_port_mapping_entry`, one by one).
-- PCP, NAT-PMP and UPnP can have an entry each for the same port on the same line, and in miniupnpd they are one: closing one closes the others. So leave alone what is beside the one in use.
+- PCP, NAT-PMP and UPnP can each be asked for the same port on the same line, and a router can keep that as one opening. Then closing one closes the others, so leave alone what is beside the one in use.
 - An answer can get lost after the router opened the port. PCP and UPnP pinholes find it again by the same question; miniupnpd then gives the same number.
 
 ### Logs and settings
