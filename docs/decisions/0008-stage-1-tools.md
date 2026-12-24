@@ -103,6 +103,11 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - miniupnpd 2.3.4 (Ubuntu 24.04) refuses to end an IPv6 opening over PCP once it was renewed: "not authorized". It does take a shorter time, 2 minutes at least. 2.3.10 ends it at once.
 - miniupnpd names no outside address when it has a private one: empty over UPnP, "network failure" over NAT-PMP. The router in [trial 8](../trials/08-outside-access.md) does the same.
 - A router's firewall that refuses with "administratively prohibited" would look like a shared address in the check with a TTL of 1, because Linux reports both as "no route to host". Known from Linux's list of errors, not tried.
+- The same check calls a home's own address shared when the router names no address and passes every port on to one device (DMZ, "exposed host"): the router passes the test on too. Tried in the made-up home. Nothing tells the two apart, so what the owner reads has to name this case as well.
+- A VPN on this machine can take what goes to the internet. Then 1.1.1.1 sees the VPN's address and the TTL check asks the VPN, so neither is used: whether the address is shared is "not known" unless the router names a private one.
+- Asking PCP for a shorter time opens the port when the router has forgotten it. Only do it after "not authorized" over IPv6. miniupnpd answers "no resources" when it is asked over IPv4 to close what it doesn't have.
+- NAT-PMP and UPnP don't tell when this machine got another address: over NAT-PMP the router then says "closed" for the new address and keeps the opening to the old one. Compare the address first.
+- An answer can get lost after the router opened the port. PCP and UPnP pinholes find it again by the same question; miniupnpd then gives the same number.
 
 ### Logs and settings
 
