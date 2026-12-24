@@ -499,9 +499,8 @@ impl Https {
         let made = timeout(LONGEST_ORDER, self.order(&dns, name)).await;
         let removed = dns.remove_texts().await;
         let pem = made.unwrap_or_else(|_| Err(Problem::LetsEncryptSilent.into()))?;
-        save(&self.secrets, CERTIFICATE, &pem)?;
-        let pem = pem.into_bytes();
-        self.take(CertificateFrom::LetsEncrypt, pem.clone(), pem, now)
+        let bytes = pem.clone().into_bytes();
+        self.take(CertificateFrom::LetsEncrypt, bytes.clone(), bytes, now)
             .await?;
         let mut state = self.now();
         state.asked_lets_encrypt_at = None;
@@ -511,7 +510,9 @@ impl Https {
         if let Err(trouble) = removed {
             tracing::warn!(%trouble, "can't remove the DNS record that proved the domain");
         }
-        Ok(())
+        // Last: on a full disk this one works until the next start, and nobody asks for another every hour.
+        // Let's Encrypt gives only a few a week.
+        Ok(save(&self.secrets, CERTIFICATE, &pem)?)
     }
 
     async fn is_due(&self, now: i64) -> bool {

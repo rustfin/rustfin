@@ -15,7 +15,7 @@ if [ $# = 0 ]; then
   cd "$(dirname "$0")/.."
   cargo build --locked
   dir=$(mktemp -d)
-  # Ending `ip netns exec` ends what runs in it: every program there belongs to one process group of ours.
+  # Whatever still runs in the namespace is ours.
   trap 'sudo ip netns pids rf-https 2>/dev/null | xargs -r sudo kill 2>/dev/null; sudo ip netns del rf-https 2>/dev/null; rm -rf "$dir"' EXIT
   trap 'exit 1' INT TERM
   if [ -n "${PEBBLE:-}" ]; then
