@@ -214,7 +214,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 
 - **A setting:** a field in `settings.rs`, a line in `KEYS` there, and a row in the table in `README.md`. In `KEYS`, `None` keeps it off `/v1`: for a path, a program, and whatever can cut an admin off. Otherwise say what it takes. It counts from the next start, and `/v1` says so. It stays with the machine at a restore unless it is in `MOVING` there.
 - **A kind of activity:** a name in `What` in `activity.rs`, given to `Change::save`. Never rename one: old lines have it.
-- **A job:** `jobs.start` in `main.rs`. Admins then see it and can start it. Never rename one either, or it forgets when it last ran.
+- **A job:** `jobs.start` in `main.rs`. Admins then see it and can start it. Never rename one either, or it forgets when it last ran. When something new should end the wait after failures, ask for a run with `jobs::want`, in the same write as what is new. The wish stays until a run begins for it, also when an older run fails after it and over a restart. In the running server, `start_wanted` begins it at once.
 - **A warning:** a variant of `Warning` in `self_check.rs` with its `message`, found in `warnings` there, or in `SelfCheck::new` when it can't change before the next start. Add a row to the table in `README.md`, and a test for when it appears and when it goes away. One that never goes away teaches people to ignore all of them. The message says what is wrong and how to fix it. It goes in the log too, so it has no names, addresses or secrets: names go in the fields. If the code that finds it has to log it right away, it logs the same message, and the kind goes in `is_logged_already`.
 
 ## Requests to the internet
@@ -223,8 +223,8 @@ The server makes one by itself: the look for updates. With a name and a token fo
 
 ## HTTPS and DNS
 
-- **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes what is missing, and only when all of that worked removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. Ours is only the exact record in `dns_records`: DNS host, name, kind and content. What the owner handed over (`take_over`) stays until its name is on the list. Never call the library's `set_rrset`: it deletes what others made, also since we looked.
-- What goes wrong is a `Problem` in `https.rs`, with a sentence that says what to do. What the DNS host or Let's Encrypt said goes in `Trouble`, which takes it down to one line without tokens. It is for the log and the list of jobs, never for an answer or a warning.
+- **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes what is missing, and only when all of that worked removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. Ours is only the exact record in `dns_records`: DNS host, name, kind and content. One that was refused, or that `keep` doesn't find, comes off that list. What the owner handed over (`take_over`) stays until its name is on the list. Never call the library's `set_rrset`: it deletes what others made, also since we looked.
+- What goes wrong is a `Problem` in `https.rs`, with a sentence that says what to do. What Let's Encrypt said goes in `Trouble`, on one line. Of what the DNS host answered only the status and the code do, because its words can repeat the token. `Trouble` is for the log and the list of jobs, never for an answer or a warning. Its text begins with the problem's message, and a start knows the problem by that until the job runs again.
 - A request that came through the HTTPS port has `OverHttps`. Ask `Visitor::https`, which also knows about proxies.
 - `check-https.sh` runs the program as it is. Never add a setting or a variable only for a test: change what is around the program, as its names, addresses and trusted certificates.
 
