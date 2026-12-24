@@ -5,5 +5,7 @@ CREATE TABLE dns_records (
     kind TEXT NOT NULL CHECK (kind IN ('A', 'AAAA', 'CNAME', 'TXT')),
     content TEXT NOT NULL,
     changed_at INTEGER, -- when it was last changed at the DNS host. NULL: written down, but perhaps it never got there
+    -- 1: someone else made it and the owner handed it over. It stays until the server runs with this name.
+    is_taken_over INTEGER NOT NULL DEFAULT 0 CHECK (is_taken_over IN (0, 1)),
     PRIMARY KEY (name, kind, content)
 ) STRICT;

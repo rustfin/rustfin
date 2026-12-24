@@ -500,6 +500,21 @@ trusted_proxies = [
                 "{name}"
             );
         }
+        let only_there = KEYS.iter().filter(|(_, takes)| takes.is_none());
+        let only_there: Vec<_> = only_there.map(|(name, _)| *name).collect();
+        let expected = [
+            "ffmpeg_path",
+            "folders.backups",
+            "folders.cache",
+            "folders.config",
+            "folders.transcode",
+            "http.address",
+            "http.port",
+            "https.certificate",
+            "https.key",
+            "https.port",
+        ];
+        assert_eq!(only_there, expected);
         for (name, takes) in KEYS {
             if takes.is_none() {
                 let (status, message) = refused(name, json!("/bin/sh")).await;

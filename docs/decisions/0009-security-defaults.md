@@ -70,7 +70,7 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | A visitor whose place isn't sure never causes the warning about HTTPS | In Docker that is often someone at home, and a wrong warning teaches people to ignore all of them |
 | Backups hold no sessions, passes, links, TLS keys, DNS token or provider keys | Backups end up on shares and cloud drives; a DNS token gives away the domain |
 | A backup file is treated as hostile; FFmpeg path never comes from it or `/v1` | A path to a program runs any program |
-| The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere |
+| The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere. A token is saved with its DNS host, and never goes to another one |
 | The server changes only DNS records it made, and writes down which before it makes them | A domain has other things on it, and a crash must not make it forget |
 | A certificate for every name beside the server's | The public list of certificates would give the server away |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |

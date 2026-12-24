@@ -165,4 +165,5 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - The ARM build is not measured (`aws-lc-sys` compiles C). Try it in the first piece.
 - Live updates are not tried on a real iPhone or through nginx, Caddy or Traefik.
 - `dns-update` is young. Fallback: our own Cloudflare-only client.
+- `dns-update` reads an answer of any length, for up to 10 seconds. A DNS host that sends one without an end can fill the memory. Only the DNS host itself could do that, over a checked HTTPS connection, so we accept it.
 - FFmpeg is not in the image until stage 2 ([0003](0003-ffmpeg.md)).

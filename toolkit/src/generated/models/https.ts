@@ -18,7 +18,10 @@ export interface Https {
      */
   address?: string | null;
   certificate?: HttpsCertificate | null;
-  /** There is a token for the domain's DNS. It is never shown. */
+  /**
+     * There is a token for the DNS host in `https.dns_host`, or the server can't read whether there is. It is
+     * never shown.
+     */
   has_dns_token: boolean;
   /**
      * The address at home that the server's name should lead to. None: it has no name, or the server can't

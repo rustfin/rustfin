@@ -1959,7 +1959,7 @@
     "/v1/https/dns-token": {
       "put": {
         "summary": "Save the token for the domain's DNS. For admins, after their own password.",
-        "description": "If the server runs with a name, it first tries the token there: it adds a text record and removes it.\nThen it gets a certificate, if it needs one, and looks after the name's address. The token is in no\nanswer, no log and no backup.",
+        "description": "If the server runs with a name, it first tries the token there: it adds a text record and removes it.\nThen it gets a certificate, if it needs one, and looks after the name's address. The token counts only for\nthe DNS host the server runs with, and is in no answer, no log and no backup.",
         "operationId": "setDnsToken",
         "requestBody": {
           "content": {
@@ -2006,7 +2006,7 @@
             }
           },
           "409": {
-            "description": "The DNS host refuses the token, or doesn't have the domain. The old one stays",
+            "description": "The DNS host refuses the token, doesn't have the domain, refuses the try, or doesn't answer. The old token stays",
             "content": {
               "application/json": {
                 "schema": {
@@ -8007,7 +8007,7 @@
           },
           "has_dns_token": {
             "type": "boolean",
-            "description": "There is a token for the domain's DNS. It is never shown."
+            "description": "There is a token for the DNS host in `https.dns_host`, or the server can't read whether there is. It is\nnever shown."
           },
           "home_address": {
             "type": [
@@ -8065,7 +8065,8 @@
           "home_address_unknown",
           "certificate_refused",
           "lets_encrypt_silent",
-          "certificate_files"
+          "certificate_files",
+          "secrets_folder"
         ]
       },
       "JobState": {

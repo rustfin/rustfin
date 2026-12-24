@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    fmt,
     fs::{self, DirBuilder, OpenOptions},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::fs::DirBuilderExt,
@@ -171,6 +172,13 @@ pub enum DnsHost {
     DigitalOcean,
     Gandi,
     Hetzner,
+}
+
+/// As in the settings file.
+impl fmt::Display for DnsHost {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(to)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

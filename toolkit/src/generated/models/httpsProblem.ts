@@ -24,4 +24,5 @@ export const HttpsProblem = {
   certificate_refused: 'certificate_refused',
   lets_encrypt_silent: 'lets_encrypt_silent',
   certificate_files: 'certificate_files',
+  secrets_folder: 'secrets_folder',
 } as const;

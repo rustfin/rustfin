@@ -48,7 +48,7 @@ use crate::{
     record::replace_file,
     self_check::Warning,
     sessions::{Admin, ConfirmedAdmin, OrKey},
-    settings::{self, Settings, is_server_name},
+    settings::{self, DnsHost, Settings, is_server_name},
     setup::{in_container, own_address},
 };
 
@@ -74,6 +74,8 @@ const BETWEEN_LOOKS: Duration = Duration::from_secs(5);
 const LARGEST_DNS_ANSWER: usize = 64 * 1024;
 const ASK_LETS_ENCRYPT_EVERY: i64 = 6 * HOUR;
 const ASK_DNS_HOST_EVERY: i64 = HOUR;
+/// How far this machine's clock may be behind.
+const WRONG_CLOCK: i64 = HOUR;
 /// How long after a change of the record other DNS servers can still have the old one.
 const NAME_SPREADS_IN: i64 = HOUR;
 
@@ -104,6 +106,8 @@ pub enum Problem {
     LetsEncryptSilent,
     /// The files in `https.certificate` and `https.key` can't be used.
     CertificateFiles,
+    /// The server can't read or write its folder `secrets`.
+    SecretsFolder,
 }
 
 impl Problem {
@@ -143,6 +147,9 @@ impl Problem {
             Self::CertificateFiles => {
                 "The files in https.certificate and https.key can't be used, so the server goes on with the last good ones if it has any. The job \"renew the certificate\" says what is wrong. New files count within the hour."
             }
+            Self::SecretsFolder => {
+                "The server can't read or write the folder `secrets` in its config folder, so it can't look after HTTPS. The folder and all files in it have to belong to the server's user, and the disk must not be full. The jobs of HTTPS say what went wrong, and try again by themselves."
+            }
         }
     }
 }
@@ -150,7 +157,7 @@ impl Problem {
 /// Why a job of ours failed.
 #[derive(Debug)]
 pub struct Trouble {
-    /// None: a fault of the server itself, such as a full disk.
+    /// None: a fault of the server itself that nobody has to act on.
     pub problem: Option<Problem>,
     /// What others said about it, on one line. Only for the log and the list of jobs.
     said: String,
@@ -162,6 +169,10 @@ impl Trouble {
             problem: Some(problem),
             said: in_one_line(said),
         }
+    }
+
+    fn secrets(error: anyhow::Error) -> Self {
+        Self::new(Problem::SecretsFolder, &format!("{error:#}"))
     }
 
     fn acme(error: instant_acme::Error) -> Self {
@@ -275,10 +286,13 @@ struct Now {
     name: Option<Problem>,
     /// This machine's own DNS doesn't lead the name here.
     is_hidden: bool,
-    asked_dns_host_at: Option<i64>,
+    /// When the DNS host last had these records.
+    asked_dns_host: Option<(i64, Vec<Record>)>,
     asked_lets_encrypt_at: Option<i64>,
     /// Let's Encrypt wants this certificate to be renewed now.
     is_wanted_back: bool,
+    /// A certificate and its key that are not on the disk yet.
+    unsaved: Option<Secret>,
 }
 
 pub struct Https {
@@ -292,9 +306,13 @@ fn secrets(config: &Path) -> PathBuf {
     config.join("secrets")
 }
 
-/// Whether there is a token for the domain's DNS.
+/// Whether there is a token for a domain's DNS. Also if the server can't tell: then its jobs say why.
 pub fn has_token(config: &Path) -> bool {
-    secrets(config).join(TOKEN).exists()
+    has_token_in(&secrets(config))
+}
+
+fn has_token_in(secrets: &Path) -> bool {
+    secrets.join(TOKEN).try_exists().unwrap_or(true)
 }
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -319,8 +337,13 @@ fn save(secrets: &Path, name: &str, text: &str) -> Result<()> {
     clippy::disallowed_methods,
     reason = "it has to be saved for the DNS host"
 )]
-fn save_token(secrets: &Path, token: &Secret) -> Result<()> {
-    save(secrets, TOKEN, token.expose_secret())
+fn save_token(secrets: &Path, host: DnsHost, token: &Secret) -> Result<()> {
+    // With who it is for: after a change of `https.dns_host` it must not go to another company.
+    save(
+        secrets,
+        TOKEN,
+        &format!("{}\n{host}\n", token.expose_secret()),
+    )
 }
 
 /// A token as people paste it. None: it can't be one.
@@ -369,18 +392,27 @@ impl Https {
 
     /// Whether there is a name to look after, or records of an earlier one.
     pub fn has_name_or_token(&self) -> bool {
-        self.settings.name.is_some() || self.secrets.join(TOKEN).exists()
+        self.settings.name.is_some() || has_token_in(&self.secrets)
     }
 
     pub fn has_certificate(&self) -> bool {
         self.now().certificate.is_some()
     }
 
-    /// Read each time, so a new one counts at once.
-    fn token(&self) -> Result<Option<Secret>> {
-        let text = read(&self.secrets.join(TOKEN)).context("can't read the token for DNS")?;
-        let text = text.map(|text| String::from_utf8_lossy(&text).trim().into());
-        Ok(text)
+    /// Read each time, so a new one counts at once. None also if it is for another DNS host.
+    fn token(&self) -> Result<Option<Secret>, Trouble> {
+        let text = read(&self.secrets.join(TOKEN)).context("can't read the token for DNS");
+        let Some(text) = text.map_err(Trouble::secrets)? else {
+            return Ok(None);
+        };
+        let text = String::from_utf8_lossy(&text);
+        let mut lines = text.lines().map(str::trim);
+        let token = lines.next().unwrap_or_default();
+        // Someone who writes the file by hand can leave the host out.
+        let is_for_host = lines
+            .next()
+            .is_none_or(|host| host.is_empty() || host == self.settings.dns_host.to_string());
+        Ok(is_for_host.then(|| token.into()))
     }
 
     /// The port, without taking connections yet: until there is a certificate, it refuses them at once. None:
@@ -446,12 +478,26 @@ impl Https {
         key: &Path,
         now: i64,
     ) -> Result<(), Trouble> {
+        let from = CertificateFrom::OwnFiles;
         let read =
             |path: &Path| fs::read(path).with_context(|| format!("can't read {}", path.display()));
-        let taken = match read(certificate).and_then(|chain| Ok((chain, read(key)?))) {
-            Ok((chain, key)) => self.take(CertificateFrom::OwnFiles, chain, key, now).await,
-            Err(error) => Err(error),
+        let take = async {
+            let (chain, key) = (read(certificate)?, read(key)?);
+            // Browsers would refuse these, and the ones in use can still be good.
+            let new = Certificate::read(from, &chain)?;
+            ensure!(
+                new.starts_at <= now + WRONG_CLOCK,
+                "the certificate only counts from {} UTC",
+                clock::show(new.starts_at)
+            );
+            let name = self.settings.name.as_deref();
+            ensure!(
+                name.is_none_or(|name| new.is_for(name)),
+                "the certificate is not for the name in https.name"
+            );
+            self.take(from, chain, key, now).await
         };
+        let taken = take.await;
         taken.map_err(|error| Trouble::new(Problem::CertificateFiles, &format!("{error:#}")))
     }
 
@@ -462,11 +508,21 @@ impl Https {
 
     /// At a start: uses the certificate there is, so nobody waits for the job.
     pub async fn take_what_is_there(&self, now: i64) {
-        if let Some((certificate, key)) = self.own_files() {
-            let taken = self.take_own_files(certificate, key, now).await;
-            self.now().renewing = taken.err().and_then(|trouble| trouble.problem);
-        } else if let Some(name) = &self.settings.name
-            && let Ok(Some(pem)) = read(&self.secrets.join(CERTIFICATE))
+        let taken = if let Some((certificate, key)) = self.own_files() {
+            self.take_own_files(certificate, key, now).await
+        } else if let Some(name) = &self.settings.name {
+            self.take_saved(name, now).await
+        } else {
+            Ok(())
+        };
+        self.now().renewing = taken.err().and_then(|trouble| trouble.problem);
+    }
+
+    /// The one from Let's Encrypt, if it can still be used. Fails only when nobody can tell: the server must
+    /// not ask for another one at every start then, because Let's Encrypt gives only a few a week.
+    async fn take_saved(&self, name: &str, now: i64) -> Result<(), Trouble> {
+        let saved = read(&self.secrets.join(CERTIFICATE)).context("can't read the certificate");
+        if let Some(pem) = saved.map_err(Trouble::secrets)?
             && Certificate::read(CertificateFrom::LetsEncrypt, &pem).is_ok_and(|c| c.is_for(name))
         {
             let taken = self.take(CertificateFrom::LetsEncrypt, pem.clone(), pem, now);
@@ -477,6 +533,18 @@ impl Https {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// Puts a new certificate on the disk, if there is one that isn't there yet.
+    #[expect(clippy::disallowed_methods, reason = "it has to be saved")]
+    fn save_new(&self) -> Result<(), Trouble> {
+        let Some(pem) = self.now().unsaved.clone() else {
+            return Ok(());
+        };
+        save(&self.secrets, CERTIFICATE, pem.expose_secret()).map_err(Trouble::secrets)?;
+        self.now().unsaved = None;
+        Ok(())
     }
 
     async fn renew(&self, app: &App) -> Result<(), Trouble> {
@@ -487,6 +555,10 @@ impl Https {
         let Some(name) = &self.settings.name else {
             return Ok(());
         };
+        self.save_new()?;
+        if !self.has_certificate() {
+            self.take_saved(name, now).await?;
+        }
         let Some(token) = self.token()? else {
             return Err(Problem::NoDnsToken.into());
         };
@@ -505,14 +577,14 @@ impl Https {
         let mut state = self.now();
         state.asked_lets_encrypt_at = None;
         state.is_wanted_back = false;
+        state.unsaved = Some(pem.into());
         drop(state);
         // The certificate counts all the same, and the next run tries again.
         if let Err(trouble) = removed {
             tracing::warn!(%trouble, "can't remove the DNS record that proved the domain");
         }
-        // Last: on a full disk this one works until the next start, and nobody asks for another every hour.
-        // Let's Encrypt gives only a few a week.
-        Ok(save(&self.secrets, CERTIFICATE, &pem)?)
+        // Last: on a full disk this one works until the next start, and every run tries to save it again.
+        self.save_new()
     }
 
     async fn is_due(&self, now: i64) -> bool {
@@ -527,10 +599,16 @@ impl Https {
             return false;
         }
         self.now().asked_lets_encrypt_at = Some(now);
-        let window = match timeout(ONE_LOOK, self.renewal_window(&certificate)).await {
-            Ok(Ok(window)) => window,
-            // Two thirds of its life still count.
-            _ => return false,
+        let window = timeout(ONE_LOOK, self.renewal_window(&certificate)).await;
+        let window = match window.unwrap_or_else(|_| Err(Problem::LetsEncryptSilent.into())) {
+            Ok(window) => window,
+            Err(trouble) => {
+                tracing::warn!(
+                    %trouble,
+                    "can't ask Let's Encrypt when to renew the certificate: it is renewed after two thirds of its life"
+                );
+                return false;
+            }
         };
         let is_due = is_time(window, now, u64::from_ne_bytes(db::random()));
         self.now().is_wanted_back = is_due;
@@ -550,7 +628,8 @@ impl Https {
 
     /// Ours at Let's Encrypt. Made once, without a way to reach the owner.
     async fn account(&self) -> Result<Account, Trouble> {
-        let saved = read(&self.secrets.join(ACCOUNT)).context("can't read the account")?;
+        let saved = read(&self.secrets.join(ACCOUNT)).context("can't read the account");
+        let saved = saved.map_err(Trouble::secrets)?;
         let builder = Account::builder().map_err(Trouble::acme)?;
         if let Some(saved) = saved.and_then(|text| serde_json::from_slice(&text).ok()) {
             let account = builder.from_credentials(saved).await;
@@ -563,10 +642,12 @@ impl Https {
         };
         // Fixed, and not a setting: whoever can change settings could otherwise choose who gets asked.
         let at = LetsEncrypt::Production.url().to_owned();
+        // Or every run would make another account that it can't save.
+        save(&self.secrets, ACCOUNT, "").map_err(Trouble::secrets)?;
         let made = builder.create(&new, at, None).await;
         let (account, credentials) = made.map_err(Trouble::acme)?;
         let text = serde_json::to_string(&credentials).context("can't save the account")?;
-        save(&self.secrets, ACCOUNT, &text)?;
+        save(&self.secrets, ACCOUNT, &text).map_err(Trouble::secrets)?;
         Ok(account)
     }
 
@@ -614,32 +695,19 @@ impl Https {
 
     /// Returns whether this machine's own DNS hides the name.
     async fn keep_name(&self, app: &App) -> Result<bool, Trouble> {
-        // Without one, the owner looks after the DNS.
-        let Some(token) = self.token()? else {
+        let now = app.clock.now();
+        let wanted = if let Some(token) = self.token()? {
+            self.keep_records(app, token, now).await?
+        } else if self.own_files().is_some() {
+            // The owner looks after the DNS. Without the address there is nothing to compare it with.
+            self.wanted().unwrap_or_default()
+        } else {
             return Ok(false);
         };
-        let (now, wanted) = (app.clock.now(), self.wanted()?);
-        let is_settled = dns::is_settled(&app.db, &wanted).await?;
-        let asked_at = self.now().asked_dns_host_at;
-        let is_fresh = wanted.is_empty()
-            || asked_at.is_some_and(|at| (0..ASK_DNS_HOST_EVERY).contains(&(now - at)));
-        if !(is_settled && is_fresh) {
-            let dns = Dns::new(self.settings.dns_host, token, app.db.clone())?;
-            match dns.keep(&wanted, now).await {
-                // As far as we know the records are right, so it only shows in the list of jobs.
-                Err(trouble) if is_settled && trouble.problem == Some(Problem::DnsHostSilent) => {
-                    return Err(Trouble {
-                        problem: None,
-                        said: trouble.to_string(),
-                    });
-                }
-                kept => kept?,
-            }
-            self.now().asked_dns_host_at = Some(now);
-        }
         for record in &wanted {
+            // None: it isn't ours, so nobody knows since when it is there.
             let changed_at = dns::changed_at(&app.db, record).await?;
-            if changed_at.is_some_and(|at| now - at >= NAME_SPREADS_IN)
+            if changed_at.is_none_or(|at| now - at >= NAME_SPREADS_IN)
                 && !leads_to(&record.name, &wanted).await
             {
                 return Ok(true);
@@ -648,12 +716,48 @@ impl Https {
         Ok(false)
     }
 
+    /// Returns the records that are there now.
+    async fn keep_records(
+        &self,
+        app: &App,
+        token: Secret,
+        now: i64,
+    ) -> Result<Vec<Record>, Trouble> {
+        let dns = Dns::new(self.settings.dns_host, token, app.db.clone())?;
+        // Otherwise the other job does that, and may need one right now.
+        if self.own_files().is_some() || self.settings.name.is_none() {
+            dns.remove_texts().await?;
+        }
+        let wanted = self.wanted()?;
+        let asked = self.now().asked_dns_host.clone();
+        let asked_at = asked.filter(|(_, had)| *had == wanted).map(|(at, _)| at);
+        if asked_at.is_some_and(|at| (0..ASK_DNS_HOST_EVERY).contains(&(now - at))) {
+            return Ok(wanted);
+        }
+        let is_settled = asked_at.is_some() || dns::is_settled(&app.db, &wanted).await?;
+        match dns.keep(&wanted, now).await {
+            // As far as we know the records are right, so it only shows in the list of jobs.
+            Err(trouble) if is_settled && trouble.problem == Some(Problem::DnsHostSilent) => {
+                return Err(Trouble {
+                    problem: None,
+                    said: trouble.to_string(),
+                });
+            }
+            kept => kept?,
+        }
+        self.now().asked_dns_host = Some((now, wanted.clone()));
+        Ok(wanted)
+    }
+
     pub fn warnings(&self, now: i64) -> Vec<Warning> {
         let state = self.now();
         let mut found = Vec::new();
-        // While a good one is in use, trouble with the next one is no warning until that ends soon.
+        // While a good one is in use, trouble with the next one is no warning until that ends soon. Unless only
+        // the owner can end it.
         let is_serving = state.certificate.as_ref().is_some_and(|c| c.ends_at > now);
-        let is_pressing = |problem: &Problem| !is_serving || *problem == Problem::CertificateFiles;
+        let is_pressing = |problem: &Problem| {
+            !is_serving || matches!(problem, Problem::CertificateFiles | Problem::SecretsFolder)
+        };
         let renewing = state.renewing.filter(is_pressing);
         for problem in [state.port, renewing, state.name].into_iter().flatten() {
             // Both jobs run into the same trouble with the DNS host.
@@ -787,7 +891,8 @@ struct Shown {
     home_address: Option<String>,
     /// The certificate in use. None: nobody can connect over HTTPS yet.
     certificate: Option<Certificate>,
-    /// There is a token for the domain's DNS. It is never shown.
+    /// There is a token for the DNS host in `https.dns_host`, or the server can't read whether there is. It is
+    /// never shown.
     has_dns_token: bool,
     /// What is wrong now.
     problems: Vec<ShownProblem>,
@@ -832,7 +937,7 @@ async fn show(_by: OrKey<Admin>, State(app): State<App>) -> Json<Shown> {
             .and_then(|_| home_address(settings))
             .map(|address| address.to_string()),
         certificate: state.certificate.clone(),
-        has_dns_token: https.secrets.join(TOKEN).exists(),
+        has_dns_token: https.token().map_or(true, |token| token.is_some()),
         problems: problems.into_iter().map(shown).collect(),
     })
 }
@@ -856,8 +961,8 @@ struct NewDnsToken {
 /// Save the token for the domain's DNS. For admins, after their own password.
 ///
 /// If the server runs with a name, it first tries the token there: it adds a text record and removes it.
-/// Then it gets a certificate, if it needs one, and looks after the name's address. The token is in no
-/// answer, no log and no backup.
+/// Then it gets a certificate, if it needs one, and looks after the name's address. The token counts only for
+/// the DNS host the server runs with, and is in no answer, no log and no backup.
 #[utoipa::path(
     put,
     path = "/https/dns-token",
@@ -865,7 +970,7 @@ struct NewDnsToken {
     request_body = NewDnsToken,
     responses(
         (status = 204, description = "Saved"),
-        (status = 409, description = "The DNS host refuses the token, or doesn't have the domain. The old one stays", body = ApiError),
+        (status = 409, description = "The DNS host refuses the token, doesn't have the domain, refuses the try, or doesn't answer. The old token stays", body = ApiError),
         GuardErrors,
         InputErrors,
         CommonErrors,
@@ -899,7 +1004,7 @@ async fn set_token(
     }
     // One change at a time, as with the settings file.
     let change = Change::start(&app, &by).await?;
-    save_token(&https.secrets, &token).map_err(cant_change)?;
+    save_token(&https.secrets, https.settings.dns_host, &token).map_err(cant_change)?;
     change.save(What::DnsTokenSet, ("", "")).await?;
     // When one runs already, it has the old token, and the next run takes the new one.
     app.jobs.start(RENEW);
@@ -925,7 +1030,7 @@ async fn set_token(
 async fn remove_token(by: ConfirmedAdmin, State(app): State<App>) -> Result<StatusCode, Failure> {
     let change = Change::start(&app, &by).await?;
     let file = app.https.secrets.join(TOKEN);
-    if !file.exists() {
+    if !has_token_in(&app.https.secrets) {
         return Err(Failure::from(ErrorCode::NotFound).message("There is no token."));
     }
     remove_file(&file).map_err(|error| cant_change(error.into()))?;
@@ -973,7 +1078,9 @@ If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/rep
         for Record { kind, content, .. } in &others {
             println!("  {kind} {content}");
         }
-        let answer = ask("Type yes to let the server replace them. Anything else stops here: ")?;
+        let answer = ask(
+            "Type yes to let the server replace them when it starts again. Anything else stops here: ",
+        )?;
         if answer != "yes" {
             println!("Nothing was changed.");
             return Ok(());
@@ -981,14 +1088,16 @@ If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/rep
     }
 
     let db = db::open_existing(config).await?;
-    dns::take_over(&db, &others).await?;
-    save_token(&secrets(config), &token)?;
-    note(&db, What::DnsTokenSet, "").await?;
+    // The name first and the records last: without the name nobody wants them, and the server must not take
+    // away what is there when a step before that failed.
     let changed = running.change("https.name", &json!(name));
     changed.map_err(|failure| {
         anyhow::anyhow!(failure.message.unwrap_or("can't write the settings file"))
     })?;
     note(&db, What::SettingChanged, "https.name").await?;
+    save_token(&secrets(config), settings.https.dns_host, &token)?;
+    note(&db, What::DnsTokenSet, "").await?;
+    dns::take_over(&db, &others).await?;
     db.close().await;
     println!(
         "Saved. Restart the server: it then gets its certificate, which takes a few minutes. After that, open {}",
@@ -1052,11 +1161,15 @@ pub mod tests {
 
     /// A certificate that ends in so many days, and its key.
     pub fn made(name: &str, days: i64) -> (String, String) {
+        made_from(name, -60, days)
+    }
+
+    fn made_from(name: &str, first: i64, last: i64) -> (String, String) {
         let key = KeyPair::generate().unwrap();
         let mut wanted = CertificateParams::new([name.to_owned()]).unwrap();
         let now = time::OffsetDateTime::from_unix_timestamp(clock::now() / SECOND).unwrap();
-        wanted.not_before = now - Duration::from_secs(60 * 24 * 60 * 60);
-        wanted.not_after = now + time::Duration::days(days);
+        wanted.not_before = now + time::Duration::days(first);
+        wanted.not_after = now + time::Duration::days(last);
         let certificate = wanted.self_signed(&key).unwrap();
         (certificate.pem(), key.serialize_pem())
     }
@@ -1142,6 +1255,112 @@ pub mod tests {
             (&shown["is_on"], &shown["problems"]),
             (&json!(true), &json!([]))
         );
+    }
+
+    #[tokio::test]
+    async fn files_that_browsers_would_refuse_leave_the_good_ones_in_use() {
+        let folder = tempfile::tempdir().unwrap();
+        let (chain, key) = (folder.path().join("c.pem"), folder.path().join("k.pem"));
+        let https = settings::Https {
+            certificate: Some(chain.clone()),
+            key: Some(key.clone()),
+            ..named("tv.example.com")
+        };
+        let server = TestServer::with_https(&https).await;
+        let admin = server.admin().await;
+        for (pair, is_good) in [
+            (made("tv.example.com", 30), true),
+            (made_from("tv.example.com", 5, 90), false),
+            (made("nas.example.net", 60), false),
+            (made("*.example.com", 40), true),
+        ] {
+            fs::write(&chain, &pair.0).unwrap();
+            fs::write(&key, &pair.1).unwrap();
+            let before = shown(&server, &admin).await["certificate"].clone();
+            assert_eq!(renew(server.app.clone()).await.is_ok(), is_good);
+            let after = shown(&server, &admin).await["certificate"].clone();
+            assert_eq!(before != after, is_good);
+            assert_eq!(server.other_warnings(&admin).await.is_empty(), is_good);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_is_only_for_the_dns_host_it_was_saved_for() {
+        let mut settings = named("tv.example.com");
+        for (text, for_bunny) in [
+            ("token\ncloudflare\n", false),
+            ("token\nbunny\n", true),
+            ("token\n", true),
+        ] {
+            for (host, is_for) in [
+                (DnsHost::Bunny, for_bunny),
+                (DnsHost::Cloudflare, !text.contains("bunny")),
+            ] {
+                settings.dns_host = host;
+                let server = TestServer::with_https(&settings).await;
+                let https = &server.app.https;
+                save(&https.secrets, TOKEN, text).unwrap();
+                assert_eq!(https.token().unwrap().is_some(), is_for, "{host} {text}");
+            }
+        }
+        assert_eq!(DnsHost::DigitalOcean.to_string(), "digitalocean");
+    }
+
+    #[tokio::test]
+    async fn secrets_that_cannot_be_used_are_a_warning_and_a_certificate_is_saved_later() {
+        // Nothing is closed to a user who may do anything.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let server = TestServer::with_https(&named("tv.example.com")).await;
+        let admin = server.admin().await;
+        let https = &server.app.https;
+        save_token(&https.secrets, DnsHost::Cloudflare, &"token".into()).unwrap();
+        let rights = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let unusable = json!({"kind": "https_not_working", "problem": "secrets_folder"});
+        let warned = async || server.other_warnings(&admin).await == slice::from_ref(&unusable);
+
+        // The token, then the whole folder. Neither job gets as far as the DNS host.
+        let token = https.secrets.join(TOKEN);
+        for path in [&token, &https.secrets] {
+            rights(path, 0);
+            for job in [
+                renew(server.app.clone()).await,
+                keep_name(server.app.clone()).await,
+            ] {
+                assert!(job.is_err());
+            }
+            assert!(warned().await);
+            assert_eq!(shown(&server, &admin).await["has_dns_token"], true);
+            rights(path, 0o700);
+        }
+        remove_file(&token).unwrap();
+        keep_name(server.app.clone()).await.unwrap();
+
+        // At a start.
+        save(&https.secrets, CERTIFICATE, "").unwrap();
+        rights(&https.secrets.join(CERTIFICATE), 0);
+        https.take_what_is_there(clock::now()).await;
+        assert!(warned().await);
+
+        // A certificate that came while the folder was closed.
+        let made = made("*.example.com", 30);
+        https.use_for_test(&made).await;
+        https.now().unsaved = Some(format!("{}\n{}", made.0, made.1).into());
+        rights(&https.secrets, 0o500);
+        for _ in 0..2 {
+            assert!(renew(server.app.clone()).await.is_err());
+            assert!(warned().await);
+        }
+        rights(&https.secrets, 0o700);
+        // It has no token.
+        assert!(renew(server.app.clone()).await.is_err());
+        assert_eq!(server.other_warnings(&admin).await, [""; 0]);
+        let saved = fs::read_to_string(https.secrets.join(CERTIFICATE)).unwrap();
+        assert!(saved.starts_with(&made.0));
+        assert!(https.now().unsaved.is_none());
     }
 
     #[tokio::test]
@@ -1245,7 +1464,8 @@ pub mod tests {
         assert!(!file.exists());
         assert_eq!(shown(&server, &admin).await["has_dns_token"], false);
         assert_eq!(set(&server, " MARKED-token\n").await.status, 204);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "MARKED-token");
+        let saved = "MARKED-token\ncloudflare\n";
+        assert_eq!(fs::read_to_string(&file).unwrap(), saved);
         let rights = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(rights(&file), 0o600);
         assert_eq!(rights(file.parent().unwrap()), 0o700);
@@ -1287,7 +1507,7 @@ pub mod tests {
         let started = server.ask(&admin, "POST /v1/restore/start", start).await;
         assert_eq!(started.status, 200, "{}", started.body);
         server.start_again().await;
-        assert_eq!(fs::read_to_string(&file).unwrap(), "MARKED-token");
+        assert_eq!(fs::read_to_string(&file).unwrap(), saved);
         assert!(secrets.join(CERTIFICATE).exists());
         // What the DNS host has from this machine now, and not what the backup says about one.
         let ours = dns::all(&mut server.app.db.acquire().await.unwrap()).await;

@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, time::Duration};
 use anyhow::Result;
 use dns_update::{DnsRecord, DnsRecordType, DnsUpdater, Error};
 use secrecy::ExposeSecret;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 use crate::{
     db,
@@ -24,7 +24,7 @@ const ONE_REQUEST: Duration = Duration::from_secs(10);
 const LEADING: [&str; 3] = ["A", "AAAA", "CNAME"];
 
 /// One DNS record, as in the table.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromRow, PartialEq)]
 pub struct Record {
     pub name: String,
     pub kind: String,
@@ -59,29 +59,38 @@ pub fn domain(name: &str) -> &str {
     name.split_once('.').map_or(name, |(_, domain)| domain)
 }
 
-/// All records this server made, and those it may have made when something cut it off.
-async fn ours(db: &SqlitePool) -> sqlx::Result<Vec<(Record, bool)>> {
-    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
-        "SELECT name, kind, content, changed_at IS NOT NULL FROM dns_records ORDER BY 1, 2, 3",
+/// A record this server may change.
+#[derive(FromRow)]
+struct Ours {
+    #[sqlx(flatten)]
+    record: Record,
+    /// It got to the DNS host. Otherwise something may have cut the server off before.
+    is_sure: bool,
+    is_taken_over: bool,
+}
+
+impl Ours {
+    /// Handed over for a name that the server doesn't have yet. The command that does it works while the
+    /// server runs, which would otherwise take the record away and put nothing in its place.
+    fn has_to_wait(&self, wanted: &[Record]) -> bool {
+        self.is_taken_over && wanted.iter().all(|record| record.name != self.record.name)
+    }
+}
+
+async fn ours(db: &SqlitePool) -> sqlx::Result<Vec<Ours>> {
+    sqlx::query_as(
+        "SELECT name, kind, content, changed_at IS NOT NULL AS is_sure, is_taken_over
+         FROM dns_records ORDER BY 1, 2, 3",
     )
     .fetch_all(db)
-    .await?;
-    let record = |(name, kind, content, is_sure)| {
-        let record = Record {
-            name,
-            kind,
-            content,
-        };
-        (record, is_sure)
-    };
-    Ok(rows.into_iter().map(record).collect())
+    .await
 }
 
 /// Whether the DNS host has exactly the `wanted` records from us, as far as we know.
 pub async fn is_settled(db: &SqlitePool, wanted: &[Record]) -> sqlx::Result<bool> {
     let mut ours = ours(db).await?;
-    ours.retain(|(record, _)| record.kind != "TXT");
-    let is_right = |(record, is_sure): &(Record, bool)| *is_sure && wanted.contains(record);
+    ours.retain(|ours| ours.record.kind != "TXT" && !ours.has_to_wait(wanted));
+    let is_right = |ours: &Ours| ours.is_sure && wanted.contains(&ours.record);
     Ok(ours.len() == wanted.len() && ours.iter().all(is_right))
 }
 
@@ -110,10 +119,18 @@ async fn write_down(db: &SqlitePool, record: &Record) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// From now on these are ours, so the server may change them. The owner said so.
+/// The owner lets the server replace these, once it runs with their name.
 pub async fn take_over(db: &SqlitePool, records: &[Record]) -> sqlx::Result<()> {
     for record in records {
-        write_down(db, record).await?;
+        sqlx::query(
+            "INSERT INTO dns_records (name, kind, content, is_taken_over) VALUES (?, ?, ?, 1)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&record.name)
+        .bind(&record.kind)
+        .bind(&record.content)
+        .execute(db)
+        .await?;
     }
     Ok(())
 }
@@ -121,7 +138,7 @@ pub async fn take_over(db: &SqlitePool, records: &[Record]) -> sqlx::Result<()> 
 /// Leaves only the records that someone else made.
 pub async fn keep_others(db: &SqlitePool, records: &mut Vec<Record>) -> sqlx::Result<()> {
     let ours = ours(db).await?;
-    records.retain(|record| ours.iter().all(|(is, _)| is != record));
+    records.retain(|record| ours.iter().all(|ours| ours.record != *record));
     Ok(())
 }
 
@@ -135,23 +152,24 @@ async fn forget(db: &SqlitePool, record: &Record) -> sqlx::Result<()> {
     Ok(())
 }
 
-type Row = (String, String, String, Option<i64>);
+type Row = (String, String, String, Option<i64>, bool);
 
 /// The whole table, for `put_back`.
 pub async fn all(db: &mut SqliteConnection) -> sqlx::Result<Vec<Row>> {
-    sqlx::query_as("SELECT name, kind, content, changed_at FROM dns_records")
+    sqlx::query_as("SELECT name, kind, content, changed_at, is_taken_over FROM dns_records")
         .fetch_all(db)
         .await
 }
 
 /// After a restore: the DNS host still has what this machine made, so it has to know that these are its own.
 pub async fn put_back(db: &mut SqliteConnection, rows: &[Row]) -> sqlx::Result<()> {
-    for (name, kind, content, changed_at) in rows {
-        sqlx::query("INSERT OR IGNORE INTO dns_records VALUES (?, ?, ?, ?)")
+    for (name, kind, content, changed_at, is_taken_over) in rows {
+        sqlx::query("INSERT OR IGNORE INTO dns_records VALUES (?, ?, ?, ?, ?)")
             .bind(name)
             .bind(kind)
             .bind(content)
             .bind(changed_at)
+            .bind(is_taken_over)
             .execute(&mut *db)
             .await?;
     }
@@ -249,6 +267,8 @@ impl Dns {
             match done.map_err(|error| trouble(error, &self.token)) {
                 // Asking for ever would not help: the domain has moved, or the token is for another one.
                 Err(trouble) if trouble.problem == Some(Problem::DomainNotFound) => tracing::warn!(
+                    name = record.name,
+                    kind = record.kind,
                     "a DNS record that this server made is for a domain that the token can't reach any more: if it is still there, remove it at the DNS host"
                 ),
                 done => done?,
@@ -267,15 +287,17 @@ impl Dns {
     }
 
     /// Makes the `wanted` records and puts them right, and takes away those that we made and nobody wants
-    /// any more. At most one of each kind for a name.
+    /// any more. At most one of each kind for a name. What the owner handed over for a name that isn't here
+    /// waits.
     pub async fn keep(&self, wanted: &[Record], now: i64) -> Result<(), Trouble> {
         let is_wanted = |ours: &Record| {
             let mut wanted = wanted.iter();
             wanted.any(|record| (&record.name, &record.kind) == (&ours.name, &ours.kind))
         };
-        for (record, _) in ours(&self.db).await? {
-            if record.kind != "TXT" && !is_wanted(&record) {
-                self.remove(&record).await?;
+        for ours in ours(&self.db).await? {
+            let record = &ours.record;
+            if record.kind != "TXT" && !is_wanted(record) && !ours.has_to_wait(wanted) {
+                self.remove(record).await?;
             }
         }
         let names: BTreeSet<_> = wanted.iter().map(|record| &record.name).collect();
@@ -289,16 +311,16 @@ impl Dns {
                 let found: Vec<_> = found.iter().filter(|r| r.kind == kind).collect();
                 let ours = ours
                     .iter()
-                    .filter(|(r, _)| r.name == *name && r.kind == kind);
+                    .filter(|ours| ours.record.name == *name && ours.record.kind == kind);
                 let ours: Vec<_> = ours.collect();
-                let is_ours = |record: &Record| ours.iter().any(|(r, _)| r == record);
+                let is_ours = |record: &Record| ours.iter().any(|ours| ours.record == *record);
                 if !found.iter().all(|record| is_ours(record)) {
                     // Somebody made the one we would make. It stays theirs.
                     if found.len() == 1 && wanted == Some(found[0]) {
                         continue;
                     }
                     // Someone gave ours another content.
-                    let is_edited = found.len() == 1 && ours.iter().any(|(_, is_sure)| *is_sure);
+                    let is_edited = found.len() == 1 && ours.iter().any(|ours| ours.is_sure);
                     if !is_edited {
                         return Err(Problem::NameTaken.into());
                     }
@@ -326,7 +348,7 @@ impl Dns {
             .execute(&mut *change)
             .await?;
         sqlx::query(
-            "UPDATE dns_records SET changed_at = iif(?1, coalesce(changed_at, ?2), ?2)
+            "UPDATE dns_records SET changed_at = iif(?1, coalesce(changed_at, ?2), ?2), is_taken_over = 0
              WHERE name = ?3 AND kind = ?4",
         )
         .bind(was_there)
@@ -358,7 +380,7 @@ impl Dns {
 
     /// Removes every text this server added, also one that a crash left behind.
     pub async fn remove_texts(&self) -> Result<(), Trouble> {
-        for (record, _) in ours(&self.db).await? {
+        for Ours { record, .. } in ours(&self.db).await? {
             if record.kind == "TXT" {
                 self.remove(&record).await?;
             }
@@ -416,11 +438,22 @@ fn trouble(error: Error, token: &Secret) -> Trouble {
     } else {
         Problem::DnsHostRefused
     };
-    Trouble::new(problem, &said.replace(token.expose_secret(), "…"))
+    let token = token.expose_secret();
+    let said = said.replace(token, "…");
+    // The library cuts off a long answer, and that can be in the middle of the token. In a sentence of its own
+    // a bracket comes after it.
+    let mut said = said.trim_end_matches(')');
+    let cut = (1..token.len()).rev().map(|length| &token[..length]);
+    if let Some(rest) = cut.into_iter().find_map(|start| said.strip_suffix(start)) {
+        said = rest;
+    }
+    Trouble::new(problem, said)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use super::*;
 
     const NAME: &str = "tv.example.com";
@@ -629,6 +662,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_handed_over_stays_until_the_server_has_that_name() {
+        let (_folder, host, dns) = dns().await;
+        let (now, next) = (a("192.168.1.10"), "films.example.com");
+        dns.keep(slice::from_ref(&now), 1).await.unwrap();
+        let theirs = [
+            Record::new(next, "A", "203.0.113.5"),
+            Record::new(next, "AAAA", "2001:db8::5"),
+        ];
+        let put: Vec<_> = [&now, &theirs[0], &theirs[1]]
+            .map(|r| (&*r.name, &*r.kind, &*r.content))
+            .into();
+        host.put(&put);
+        take_over(&dns.db, &theirs).await.unwrap();
+        // The server still runs with the old name, or with none.
+        for wanted in [slice::from_ref(&now), &[]] {
+            dns.keep(wanted, 2).await.unwrap();
+            assert!(is_settled(&dns.db, wanted).await.unwrap());
+            let left = host.has();
+            assert_eq!(left.iter().filter(|(name, _)| name == next).count(), 2);
+        }
+        let wanted = [Record::new(next, "A", "192.168.1.10")];
+        assert!(!is_settled(&dns.db, &wanted).await.unwrap());
+        dns.keep(&wanted, 3).await.unwrap();
+        assert_eq!(host.has(), [(next.to_owned(), "192.168.1.10".to_owned())]);
+        // From then on it is like any other of ours.
+        dns.keep(&[], 4).await.unwrap();
+        assert_eq!(host.has(), []);
+    }
+
+    #[tokio::test]
     async fn what_was_cut_off_is_known_afterwards() {
         let (_folder, host, dns) = dns().await;
         let silent: Refusal =
@@ -711,6 +774,11 @@ mod tests {
             assert_eq!(trouble.problem, Some(problem));
             let said = trouble.to_string();
             assert!(!said.contains("MARKED") && !said.contains('\n'), "{said}");
+        }
+        // Cut off by the library.
+        for said in ["HTTP 409: Bearer MARK", "can't read it (body: Bearer MARK)"] {
+            let said = trouble(Error::Api(said.into()), &token).to_string();
+            assert!(said.ends_with("Bearer"), "{said}");
         }
     }
 }

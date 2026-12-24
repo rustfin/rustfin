@@ -10,7 +10,7 @@ You need one of these:
 ## With a token
 
 1. Choose a name below your domain, such as `tv.example.com`. It must be free: no DNS record has it yet.
-2. At your DNS host, make a token that may read and change the DNS records of this one domain, and nothing else. At Cloudflare that is an API token with the permission "DNS: Edit" for this zone.
+2. At your DNS host, make a token that may read and change the DNS records of this one domain, and nothing else. At Cloudflare that is an API token with the permission "DNS: Edit" for this zone. If the command then finds no domain for the token, add "Zone: Read" for the same zone.
 3. On the server's machine, as the server's user:
 
    ```bash
@@ -21,9 +21,9 @@ You need one of these:
 4. Restart the server. Within a few minutes it has a certificate. `GET /v1/https` shows how far it is, and `GET /v1/warnings` what is wrong.
 5. Open `https://tv.example.com:8421`.
 
-If the name has a DNS record already, the command shows it and asks. With "yes" the server takes it over, and changes it from then on. Anything else changes nothing.
+If the name has a DNS record already, the command shows it and asks. With "yes" the server replaces it after the restart, and changes it from then on. Until then the record stays. Anything else changes nothing.
 
-Without the command, the same works by hand: set `https.name` in the settings file, with the variable `RUSTFIN_HTTPS__NAME` or through `/v1/settings`. Send the token with `PUT /v1/https/dns-token`, or put it alone in the file `secrets/dns-token` in the config folder, readable only by the server's user. Whoever sets a name and a token this way accepts the terms of Let's Encrypt too.
+Without the command, the same works by hand: set `https.name` in the settings file, with the variable `RUSTFIN_HTTPS__NAME` or through `/v1/settings`. Send the token with `PUT /v1/https/dns-token`, or put it alone in the file `secrets/dns-token` in the config folder. Only the server's user should be able to read the file. That user has to own the folder `secrets` and all in it, or the server warns you with `secrets_folder`. A token saved by the command or through `/v1` counts only for the DNS host that was set then: after you change `https.dns_host`, save one for the new host. Whoever sets a name and a token this way accepts the terms of Let's Encrypt too.
 
 ### What the server does with it
 
@@ -32,6 +32,8 @@ Without the command, the same works by hand: set `https.name` in the settings fi
 - It gets a certificate for `*.example.com`, every name beside the server's. The public list of certificates then doesn't show the server's name. For the proof it adds a text record at `_acme-challenge.example.com`, and removes it again.
 - It renews the certificate when Let's Encrypt asks for it, or after two thirds of its life. The server goes on meanwhile, and so do films.
 - When you take the name out of the settings or choose another, the old record goes after a restart, as long as there is a token.
+
+**Moving to another machine:** take the name out of the old server's settings and restart it, or switch that server off, before you set up the new one. Two servers with the same name each put the record right for themselves, so the name goes back and forth between them, and neither warns you.
 
 ### Other DNS hosts
 
@@ -43,9 +45,9 @@ Use Cloudflare for DNS only. The server never switches its proxy on for a record
 
 Set `https.certificate` to the file with the certificate and those above it, and `https.key` to the one with its key, both in PEM form and with full paths. Restart.
 
-Replace the files when you have new ones: they count within the hour, or at once when you start the job `renew the certificate`. If the new ones can't be used, the server goes on with the last good ones and warns you.
+Replace the files when you have new ones: they count within the hour, or at once when you start the job `renew the certificate`. If the new ones can't be used, the server goes on with the last good ones and warns you. That is so when the key doesn't fit, when the certificate has ended or doesn't count yet, and when it is not for the name in `https.name`, if you set one.
 
-The DNS is yours to set then, unless you also give the server a name and a token.
+The DNS is yours to set then, unless you also give the server a name and a token. With a name and no token, the server still warns you when this machine's DNS doesn't lead the name to its address at home.
 
 ## In Docker
 
@@ -68,10 +70,11 @@ These steps follow from how the server works. They have not been tried with a re
 
 | What you see | What it is |
 |---|---|
-| The warning `name_not_found_at_home`, or "server not found" at home only | Many routers block names that lead to an address at home. Look for "DNS rebinding protection" in the router's settings and allow the name, or use another DNS server at home. The server looks an hour after the record was made or changed |
+| The warning `name_not_found_at_home`, or "server not found" at home only | Many routers block names that lead to an address at home. Look for "DNS rebinding protection" in the router's settings and allow the name, or use another DNS server at home. The server looks an hour after it made or changed the record, and at once when the record isn't its own |
+| The problem `secrets_folder` | The server can't read or write `secrets` in the config folder. Often a command ran as another user, such as `sudo rustfin https`. Give the folder and all in it to the server's user |
 | The browser can't connect | There is no certificate yet, or a firewall on the server's machine blocks port 8421 |
 | The browser warns about the certificate | You opened the server by its IP address with `https://`, or by a name the certificate is not for |
 
 ## How this was checked
 
-`scripts/check-https.sh` runs the real server in a closed-off network on Linux, with a test certificate authority and a stand-in for Cloudflare. A real phone opened a name of this kind in [trial 2](../trials/02-https-at-home.md), with an early prototype. Not tried yet: the server with the real Let's Encrypt and Cloudflare, making the token at Cloudflare as step 2 says, and a router that blocks the name.
+`scripts/check-https.sh` runs the real server in a closed-off network on Linux, with a test certificate authority and a stand-in for Cloudflare. A real phone opened a name of this kind in [trial 2](../trials/02-https-at-home.md), with an early prototype. That one also got a certificate from the real Let's Encrypt with a real Cloudflare token that had only "DNS: Edit" for one zone, and it looked the zone up the same way. Not tried yet: the server itself with the real Let's Encrypt and Cloudflare, and a router that blocks the name.

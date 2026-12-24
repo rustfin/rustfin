@@ -1271,8 +1271,8 @@ const getHttps = ( options?: CallOptions) =>
 
 /**
  * If the server runs with a name, it first tries the token there: it adds a text record and removes it.
- * Then it gets a certificate, if it needs one, and looks after the name's address. The token is in no
- * answer, no log and no backup.
+ * Then it gets a certificate, if it needs one, and looks after the name's address. The token counts only for
+ * the DNS host the server runs with, and is in no answer, no log and no backup.
  * @summary Save the token for the domain's DNS. For admins, after their own password.
  */
 const setDnsToken = (newDnsToken: NewDnsToken, options?: CallOptions) =>

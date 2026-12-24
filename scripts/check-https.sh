@@ -117,6 +117,14 @@ sign_in() {
 https() { curl -sS --connect-timeout 5 --cacert "${trust:-root.pem}" "https://$name:8421$1" "${@:2}"; }
 problems() { v1 GET https | jq -r '[.problems[].problem] | join(" ")'; }
 warnings() { v1 GET warnings | jq -r '[.[] | select(.kind != "backups_on_same_disk") | .problem // .kind] | join(" ")'; }
+database() { # <change>
+  python3 - "$dir" "$1" <<'PYTHON'
+import sqlite3, sys
+db = sqlite3.connect(f"{sys.argv[1]}/config/rustfin.db", timeout=10)
+db.execute(sys.argv[2])
+db.commit()
+PYTHON
+}
 job() { v1 POST "jobs/$(jq -rn --arg job "$1" '$job | @uri')/start"; }
 warns() { [ "$(warnings)" = "$1" ]; }
 serial() { openssl s_client -connect $home_address:8421 -servername $name </dev/null 2>/dev/null | openssl x509 -noout -serial; }
@@ -141,6 +149,13 @@ grep -q "A 203.0.113.9" <<<"$said" || fail "it said: $said"
 is "it is still theirs" "$(records $name A)" 203.0.113.9
 if [ -e config/secrets ] || [ -e config/rustfin.toml ]; then fail "it saved something"; fi
 if RUSTFIN_HTTPS__NAME=$name set_up $name $token >/dev/null; then fail "a variable wins, and it didn't say so"; fi
+install -m 444 /dev/null locked.toml
+if said=$(RUSTFIN_CONFIG=$dir/locked.toml set_up $name $token yes); then fail "it can't have saved the name"; fi
+grep -q "can't write its settings file" <<<"$said" || fail "it said: $said"
+if [ -e config/secrets ]; then fail "it saved the token without the name"; fi
+if [ "$(id -u)" = 0 ]; then fail "root may write anywhere, so this shows nothing"; fi
+said=$(set_up $name $token no)
+grep -q "A 203.0.113.9" <<<"$said" || fail "it took the record over without the name"
 set_up $name $token yes >/dev/null
 is "nothing is left of trying it out" "$(records _acme-challenge.example.com TXT)" ""
 
@@ -172,18 +187,29 @@ is "one from another website" "$(https /v1/libraries -b cookies -H "Origin: http
 head -c 2000000 /dev/zero >big
 is "a body that is too large" "$(https /v1/tokens -H "Content-Type: application/json" --data-binary @big -o /dev/null -w '%{http_code}')" 413
 printf 0123456789 >film.mp4
-python3 - "$dir" "$(jq -r .id library)" <<'PYTHON'
-import sqlite3, sys
-db = sqlite3.connect(f"{sys.argv[1]}/config/rustfin.db", timeout=10)
-db.execute("INSERT INTO titles (id, name, library_id, file) VALUES ('film', 'film', ?, ?)", (sys.argv[2], f"{sys.argv[1]}/film.mp4"))
-db.commit()
-PYTHON
+database "INSERT INTO titles (id, name, library_id, file) VALUES ('film', 'film', '$(jq -r .id library)', '$dir/film.mp4')"
 film=$(v1 POST me/playback '{"title_id": "film"}' | jq -r .address)
 is "a part of a film" "$(https "$film" -H "Range: bytes=2-4" -w ' %{http_code}')" "234 206"
 grep -q '/s/{pass}/video.*status=206' log || fail "the request is not in the log"
+# Begins HTTP/2 and then asks for nothing.
+python3 - $home_address <<'PYTHON' || fail "a silent visitor keeps the connection"
+import socket, ssl, sys
+tls = ssl._create_unverified_context()
+tls.set_alpn_protocols(["h2"])
+with tls.wrap_socket(socket.create_connection((sys.argv[1], 8421))) as visitor:
+    assert visitor.selected_alpn_protocol() == "h2"
+    visitor.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes([0, 0, 0, 4, 0, 0, 0, 0, 0]))
+    visitor.settimeout(60)
+    try:
+        while visitor.recv(4096):
+            pass
+    except (ConnectionError, ssl.SSLError):
+        pass
+PYTHON
 
 say "a renewal while the server runs, and an open stream goes on"
 first=$(serial)
+cp config/secrets/acme-account.json account
 https /v1/live -N -H "Authorization: Bearer $admin" >live 2>&1 &
 stream=$!
 until_ok "the stream begins" grep -q hello live
@@ -200,21 +226,17 @@ size=$(stat -c %s live)
 grew() { [ "$(stat -c %s live)" -gt "$size" ]; }
 until_ok "the stream goes on" grew
 kill -0 $stream || fail "the stream ended"
+cmp account config/secrets/acme-account.json || fail "it made another account at Let's Encrypt"
 is "the proof is gone" "$(records _acme-challenge.example.com TXT)" ""
 
 say "a new token: a wrong one is refused and the old one stays"
 is "the answer" "$(curl -sS -X PUT "http://$home_address:8420/v1/https/dns-token" -H "Authorization: Bearer $admin" \
   --json '{"token": "wrong-MARKED"}' | jq -r .error)" conflict
-is "the saved token" "$(cat config/secrets/dns-token)" $token
+is "the saved token" "$(head -n 1 config/secrets/dns-token)" $token
 v1 PUT https/dns-token "{\"token\": \"$token\"}"
 
 say "a router that hides the name"
-python3 - "$dir" <<'PYTHON'
-import sqlite3, sys
-db = sqlite3.connect(f"{sys.argv[1]}/config/rustfin.db", timeout=10)
-db.execute("UPDATE dns_records SET changed_at = changed_at - 2 * 60 * 60 * 1000")
-db.commit()
-PYTHON
+database "UPDATE dns_records SET changed_at = changed_at - 2 * 60 * 60 * 1000"
 is_idle() { ! v1 GET jobs | jq -e 'any(.is_running)'; }
 until_ok "the jobs end" is_idle
 touch hide-names
@@ -254,9 +276,15 @@ empty $name AAAA
 
 say "files of the owner's own"
 stop
+# As if a stop in the middle of a proof had left it.
+add_record _acme-challenge.example.com TXT '\"left\"' # In quotes, as the library sends it.
+database "INSERT INTO dns_records (name, kind, content) VALUES ('_acme-challenge.example.com', 'TXT', 'left')"
+cp own.key good.key
 start env RUSTFIN_HTTPS__CERTIFICATE="$dir/own.pem" RUSTFIN_HTTPS__KEY="$dir/own.key"
 sign_in
 trust=ca.pem https /health -f >/dev/null
+no_proof() { ! has_proof; }
+until_ok "the proof that was left goes" no_proof
 is "where it is from" "$(v1 GET https | jq -r .certificate.from)" own_files
 cp ca.key own.key
 job "renew the certificate"
@@ -268,5 +296,20 @@ v1 PATCH settings/https.name '{"value": null}' >/dev/null
 stop
 start env
 until_ok "the record is gone" leads_to ""
+stop
+
+say "files and DNS by hand: a router that hides the name, and a port that isn't free"
+rm config/secrets/dns-token
+add_record $name A $home_address
+touch hide-names
+python3 -m http.server 8421 --directory "$(mktemp -d -p .)" >/dev/null 2>&1 &
+until_ok "something has the port" curl -fsS http://$home_address:8421/
+start env RUSTFIN_HTTPS__NAME=$name RUSTFIN_HTTPS__CERTIFICATE="$dir/own.pem" RUSTFIN_HTTPS__KEY="$dir/good.key"
+sign_in
+until_ok "both warnings" warns "port_not_free name_not_found_at_home"
+rm hide-names
+until_ok "the jobs end" is_idle
+job "keep the server's name right"
+until_ok "one is left" warns port_not_free
 stop
 echo "all of it works"

@@ -115,9 +115,9 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 | `weak_admin_password` | The server can only judge a password when it is set or used to sign in. That admin signs in once more, and sets a new password if the warning stays. Admins who are switched off don't count |
 | `outside_without_https` | Someone came from outside over plain `http://`, where others on the way can read passwords. It can also have been a stranger who tried the address: then your server can be reached that way. Let people in through a reverse proxy with HTTPS, and close the way around it. A trusted proxy that uses HTTPS already has to say so with `X-Forwarded-Proto`. If it was a network of your own, such as Tailscale, add it to `http.home_networks`. Goes away 7 days after the last visit. Visitors the server can't place don't count, which can be everyone in Docker |
 | `network_too_wide` * | `http.home_networks` or `http.trusted_proxies` has `0.0.0.0/0` or `::/0`, which is everyone. List only your own networks or proxies |
-| `https_not_working` | HTTPS is set up and doesn't work, or the DNS record of its name isn't right. `problem` says why, and the message what to do. See the [HTTPS guide](docs/guides/https.md#when-it-doesnt-work) |
+| `https_not_working` | HTTPS is set up and doesn't work, or the DNS record of its name isn't right. `problem` says why, and the message what to do. Trouble with getting the next certificate is only in `GET /v1/https` while the one in use is good, unless you have to act: then it is about your own files or the folder `secrets`. See the [HTTPS guide](docs/guides/https.md#when-it-doesnt-work) |
 | `certificate_ends_soon` | Less than a fifth of the certificate's life is left, or less than 14 days, whichever is less. The server renews its own long before that, so `GET /v1/jobs` says what goes wrong. Put new files of your own in the same place |
-| `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name` to the server's address. Allow the name in the router's "DNS rebinding protection". The server only looks once its record is an hour old |
+| `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name` to the server's address. Allow the name in the router's "DNS rebinding protection". The server only looks once a record it made is an hour old |
 | `security_update` | Update the server |
 | `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |
 
@@ -135,7 +135,7 @@ Nobody, unless you set `https.name` and give it a token. Then:
 
 | Who | When | What they see |
 |---|---|---|
-| Your DNS host | Every hour, and when the address at home or the name changes | The token, the server's name and its address at home. Anyone who knows the name can look that address up |
+| Your DNS host | At every start, every hour, when the address at home changes, for each new certificate, when you save a token, and again soon after something went wrong | The token, the server's name and its address at home. Anyone who knows the name can look that address up |
 | Let's Encrypt | When a certificate is due, and every 6 hours to ask whether it is | Your internet address and `*.` with your domain, not the server's name. Every certificate is on a public list, with your domain |
 | Cloudflare's public DNS (`1.1.1.1`) | For up to 2 minutes for each new certificate | A look for `_acme-challenge.` with your domain |
 
