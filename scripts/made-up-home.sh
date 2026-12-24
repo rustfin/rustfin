@@ -684,6 +684,12 @@ RULES
   fi
   sees outside outside $ipv4 "$secret"
   sees link_ended outside $ipv4 "$secret"
+  rustfin outside-access check >"$folder/checked" &
+  checking=$!
+  until_true grep -q "outside-check#" "$folder/checked"
+  sees outside outside $ipv4 "$(sed -n 's/.*outside-check#//p' "$folder/checked")"
+  wait $checking || fail "the command doesn't know that the check passed"
+  grep -q "It works.*over IPv4" "$folder/checked" || fail "the command says: $(cat "$folder/checked")"
   [ "$(stat -c %a "$folder/config/outside-access.json")" = 600 ] || fail "others can read the file"
 
   echo "   a stop closes it, and a restart doesn't send the name home and back"
@@ -1041,6 +1047,45 @@ opens_for_longer() {
   is_closed || fail "it is open"
 }
 
+opens_for_less() {
+  echo "== a router that says yes to an hour, and opens the port for half of it"
+  program_home_starts $ipv4 no
+  odd_router_starts "lasts 1800"
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open | .asked == "upnp" and (.ends_at / 1000 - now | . > 1700 and . <= 1800)'
+  is_open || fail "it is closed"
+
+  echo "   and for less than the time between two looks"
+  echo "lasts 60" >"$folder/odd"
+  looks_again
+  is_so '.open == null and .problem.problem == "router_refused" and .may_be_open == false'
+  is_so '.answers[0].said | test("for 1 minute in place of 60, so we closed that again")'
+  is_closed || fail "it is open"
+}
+
+another_program() {
+  echo "== after a crash and a restart of the router, another program on this machine has the port"
+  program_home_starts $ipv4 no
+  router_starts yes no
+  starts on
+  makes_admin
+  looks_again
+  is_open || fail "it didn't open"
+  is_killed
+  router_restarts yes no http_port=5000
+  local service=urn:schemas-upnp-org:service:WANIPConnection:1
+  at home curl -fsS http://10.77.0.1:5000/ctl/IPConn -H "SOAPAction: \"$service#AddPortMapping\"" -H "Content-Type: text/xml" \
+    -d "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:AddPortMapping xmlns:u=\"$service\">
+<NewRemoteHost></NewRemoteHost><NewExternalPort>8421</NewExternalPort><NewProtocol>TCP</NewProtocol><NewInternalPort>9443</NewInternalPort>
+<NewInternalClient>10.77.0.2</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>other</NewPortMappingDescription>
+<NewLeaseDuration>3600</NewLeaseDuration></u:AddPortMapping></s:Body></s:Envelope>" >/dev/null
+  starts off
+  until_true in_file '.held == []'
+  [[ $(at router nft list ruleset) == *"10.77.0.2:9443"* ]] || fail "it closed the port of the other program"
+}
+
 gives_a_day() {
   echo "== a router with PCP and NAT-PMP that gives a day in place of an hour"
   program_home_starts $ipv4 yes
@@ -1375,6 +1420,8 @@ runs() {
 # The slowest first.
 runs answers_lost
 runs gives_a_day
+runs opens_for_less
+runs another_program
 runs cut_off
 runs with_everything_off
 runs by_hand

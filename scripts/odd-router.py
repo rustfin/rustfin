@@ -2,7 +2,7 @@
 """Stands in front of miniupnpd's UPnP service in scripts/made-up-home.sh, and answers the way some routers do. The
 file `odd` in the folder says how: `slow <seconds>` before it opens a port, `garbage` or `cut` after it did,
 `forever`, which knows no openings with an end, or `secretive`, which doesn't show its list of open ports. `week` and
-`endless` say yes to an hour and open it for that long. `keeps` closes nothing."""
+`endless` say yes to an hour and open it for that long, `lasts <seconds>` too. `keeps` closes nothing."""
 
 import http.client
 import re
@@ -39,6 +39,9 @@ class Upnp(BaseHTTPRequestHandler):
         if "week" in odd or "endless" in odd:
             # For miniupnpd that is a week, the longest that UPnP knows.
             body = re.sub(b"<NewLeaseDuration>.*?<", b"<NewLeaseDuration>0<", body)
+        if "lasts" in odd:
+            seconds = odd[odd.index("lasts") + 1].encode()
+            body = re.sub(b"<NewLeaseDuration>.*?<", b"<NewLeaseDuration>" + seconds + b"<", body)
         onward = http.client.HTTPConnection(*ROUTER)
         headers = {k: v for k, v in self.headers.items() if k.lower() not in ("connection", "content-length")}
         onward.request(self.command, self.path, body, headers)

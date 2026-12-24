@@ -46,6 +46,9 @@ const LARGEST_ANSWER: usize = 4 * 1024;
 
 /// How long an opening lasts when nobody renews it, in seconds.
 const LASTS: u32 = 60 * 60;
+/// One that ends sooner would be closed for a while before each look renews it, in seconds. Twice the 5 minutes
+/// between two looks.
+const LEAST: u32 = 10 * 60;
 /// Longer than any router runs, for an opening that has no end, in seconds.
 const NO_END: u32 = u32::MAX;
 /// What a router that keeps to PCP's advice makes of any shorter time, in seconds.
@@ -733,9 +736,9 @@ fn pcp_options(port: NonZeroU16, seconds: u32) -> PortMappingOptions {
     }
 }
 
-/// PCP and NAT-PMP open another port when the one we ask for is taken, and can open it for longer than we ask.
-/// Nobody would find the one, and after a crash the other would stay open, so both go back. With how many seconds
-/// it lasts, or can last when no answer came.
+/// PCP and NAT-PMP open another port when the one we ask for is taken, and can open it for another time than we ask.
+/// Nobody would find the one, and the other would stay open after a crash or be closed between two looks, so both go
+/// back. With how many seconds it lasts, or can last when no answer came.
 async fn only_as_asked(
     asked: Asked,
     mapping: Result<PortMapping, Refusal>,
@@ -748,7 +751,7 @@ async fn only_as_asked(
     let (opened, wanted) = (mapping.external_port(), mapping.internal_port());
     let did = if opened != wanted {
         format!("the router opened port {opened} in place of {wanted}")
-    } else if lasts > LASTS {
+    } else if !(LEAST..=LASTS).contains(&lasts) {
         opened_for(lasts)
     } else {
         return (lasts, Ok(()));
@@ -763,7 +766,8 @@ fn opened_for(seconds: u32) -> String {
         return "the router opened the port without an end".to_owned();
     }
     let (minutes, wanted) = (seconds.div_ceil(60), LASTS / 60);
-    format!("the router opened the port for {minutes} minutes in place of {wanted}")
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("the router opened the port for {minutes} {unit} in place of {wanted}")
 }
 
 /// What the router did isn't what we asked for.
@@ -898,15 +902,16 @@ async fn add_pinhole(
     clear_answer(Asked::Upnp, UPNP_WAIT, added, is_no).await
 }
 
-/// Some routers say yes to an hour and open the port for longer, or for good. Only their list shows it. When that
-/// doesn't tell, the yes counts.
+/// Some routers say yes to an hour and open the port for another time, or for good. Only their list shows it. When
+/// that doesn't tell, the yes counts.
 async fn only_as_long_as_asked(
     router: &Gateway<Tokio>,
     here: SocketAddr,
 ) -> (u32, Result<(), Refusal>) {
     let lasts = match listed(router, here).await {
         Some(Some(0)) => NO_END,
-        Some(Some(seconds)) if seconds > LASTS => seconds,
+        Some(Some(seconds)) if (LEAST..=LASTS).contains(&seconds) => return (seconds, Ok(())),
+        Some(Some(seconds)) => seconds,
         _ => return (LASTS, Ok(())),
     };
     let closed = remove_port(router, here.port()).await;
@@ -914,14 +919,15 @@ async fn only_as_long_as_asked(
     (lasts, Err(refusal))
 }
 
-/// Whether the router has this port open to this machine, by its own list. False: to another device, or to nobody.
+/// Whether the router has this port open to this server, by its own list. False: to someone else, or to nobody.
 /// None: it doesn't tell.
 async fn is_ours(router: &Gateway<Tokio>, here: SocketAddr) -> Option<bool> {
     Some(listed(router, here).await?.is_some())
 }
 
-/// How many seconds this port is still open to this machine, by the router's own list. 0: without an end.
-/// Some(None): it is open to another device, or to nobody. None: the router doesn't tell.
+/// How many seconds this port is still open to this server, by the router's own list. 0: without an end.
+/// Some(None): it is open to another device, to another program on this machine, or to nobody. None: the router
+/// doesn't tell.
 async fn listed(router: &Gateway<Tokio>, here: SocketAddr) -> Option<Option<u32>> {
     use GetGenericPortMappingEntryError::SpecifiedArrayIndexInvalid;
     let look = async {
@@ -934,7 +940,7 @@ async fn listed(router: &Gateway<Tokio>, here: SocketAddr) -> Option<Option<u32>
                 {
                     // It can be a name, which tells nothing.
                     let to = entry.internal_client.parse::<IpAddr>();
-                    let is_ours = to.ok()? == here.ip();
+                    let is_ours = to.ok()? == here.ip() && entry.internal_port == here.port();
                     return Some(is_ours.then_some(entry.lease_duration));
                 }
                 Ok(_) => index += 1,

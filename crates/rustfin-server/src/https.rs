@@ -768,17 +768,7 @@ impl Https {
         let Some(name) = &self.settings.name else {
             return Ok(Vec::new());
         };
-        let home = home_address(&self.settings).ok_or(Problem::HomeAddressUnknown)?;
-        let at_home = Record::new(name, "A", home);
-        Ok(match leads {
-            Leads::Home => vec![at_home],
-            // Not every router lets devices at home use the first one, so the second leads them here.
-            Leads::Ipv4(public) => vec![
-                Record::new(name, "A", public),
-                Record::new(&second_name(name), "A", home),
-            ],
-            Leads::Ipv6(own) => vec![at_home, Record::new(name, "AAAA", own)],
-        })
+        Ok(records_for(name, home_address(&self.settings), leads)?)
     }
 
     /// Returns whether this machine's own DNS hides the name.
@@ -1029,6 +1019,23 @@ async fn show(_by: OrKey<Admin>, State(app): State<App>) -> Json<Shown> {
         certificate: state.certificate.clone(),
         has_dns_token: https.token().map_or(true, |token| token.is_some()),
         problems: problems.into_iter().map(shown).collect(),
+    })
+}
+
+fn records_for(name: &str, home: Option<Ipv4Addr>, leads: Leads) -> Result<Vec<Record>, Problem> {
+    let home = |name| {
+        let home = home.ok_or(Problem::HomeAddressUnknown)?;
+        Ok(Record::new(name, "A", home))
+    };
+    Ok(match leads {
+        Leads::Home => vec![home(name)?],
+        // Not every router lets devices at home use the first one, so the second leads them here.
+        Leads::Ipv4(public) => vec![Record::new(name, "A", public), home(&second_name(name))?],
+        // Without IPv4 at home the name still leads here.
+        Leads::Ipv6(own) => home(name)
+            .into_iter()
+            .chain([Record::new(name, "AAAA", own)])
+            .collect(),
     })
 }
 
@@ -1517,6 +1524,12 @@ pub mod tests {
             let expected: Vec<_> = expected.map(|(n, k, c)| Record::new(n, k, c)).collect();
             assert_eq!(server.app.https.wanted(leads).unwrap(), expected);
         }
+        // Without IPv4 at home.
+        let own = "2001:db8::5".parse().unwrap();
+        let records = records_for(name, None, Leads::Ipv6(own));
+        assert_eq!(records.unwrap(), [Record::new(name, "AAAA", own)]);
+        let records = records_for(name, None, Leads::Home);
+        assert_eq!(records, Err(Problem::HomeAddressUnknown));
     }
 
     #[test]
