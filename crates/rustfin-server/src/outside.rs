@@ -222,6 +222,9 @@ struct State {
     mode: Option<OutsideAccess>,
     /// At most one for each way to ask, on each line and port.
     held: Vec<Held>,
+    /// Set: the file couldn't be read, or not all of it. Until then the router can have something open that isn't
+    /// in here.
+    unknown_until: Option<i64>,
     leads: Leads,
     /// The home's own, as last seen.
     public_ipv4: Option<Ipv4Addr>,
@@ -238,17 +241,22 @@ struct State {
 impl State {
     /// With what is wrong with the file. Then only the openings are taken from it, as far as they can be read:
     /// they still have to be closed after a change to an older version, which may not know every word in it.
-    fn read(config: &Path) -> (Self, Option<anyhow::Error>) {
+    fn read(config: &Path, now: i64) -> (Self, Option<anyhow::Error>) {
         let path = config.join(FILE);
+        let unknown = Self {
+            // Nothing is asked for that lasts longer.
+            unknown_until: Some(now + HOUR),
+            ..Self::default()
+        };
         let (state, error) = match fs::read(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => (Self::default(), None),
-            Err(error) => (Self::default(), Some(error.into())),
+            Err(error) => (unknown, Some(error.into())),
             Ok(text) => match serde_json::from_slice(&text) {
                 Ok(state) => (state, None),
                 Err(error) => {
                     let state = Self {
                         held: openings_in(&text),
-                        ..Self::default()
+                        ..unknown
                     };
                     (state, Some(anyhow::Error::from(error)))
                 }
@@ -261,6 +269,7 @@ impl State {
     /// What is over is not in use either. To use it again takes all that has to be true for a new one.
     fn forget_over(&mut self, now: i64) {
         let is_ahead = |end: &i64| *end > now;
+        self.unknown_until = self.unknown_until.filter(is_ahead);
         for held in &mut self.held {
             held.counts_until = held.counts_until.filter(is_ahead);
         }
@@ -347,11 +356,11 @@ impl Outside {
     pub fn new(settings: &Settings) -> Self {
         let mode = settings.https.outside_access;
         let config = settings.folders.config.clone();
-        let (mut state, error) = State::read(&config);
+        let (mut state, error) = State::read(&config, clock::now());
         if let Some(error) = error {
             tracing::error!(
                 error = format!("{error:#}"),
-                "the server may not know any more what it opened on the router"
+                "the server may not know everything that it opened on the router. What it doesn't know ends within an hour"
             );
         }
         // Otherwise the name goes on leading where it did until the job has looked. DNS servers would remember
@@ -408,9 +417,10 @@ impl Outside {
         self.settings.outside_access
     }
 
-    /// Whether the job has anything to look after: also what is left on a router from before.
+    /// Whether the job has anything to look after: also what is left on a router from before, or may be.
     pub fn has_work(&self) -> bool {
-        self.mode() != OutsideAccess::Off || !self.state().held.is_empty()
+        let state = self.state();
+        self.mode() != OutsideAccess::Off || !state.held.is_empty() || state.unknown_until.is_some()
     }
 
     /// At a start where the job has nothing to do: otherwise `status` would go on saying that the server runs
@@ -920,7 +930,8 @@ struct Shown {
     problem: Option<ShownProblem>,
     /// Each way to ask that the router refused, or didn't answer, when it was last asked.
     answers: Vec<Answer>,
-    /// The router may still let people in by an opening that the server wants closed. It goes on trying.
+    /// The router may still let people in by an opening that the server wants closed, and goes on trying to close.
+    /// Also for an hour after the server couldn't read what it had opened before.
     may_be_open: bool,
     /// The DNS records there should be now. Without a token you make them yourself. Empty: the server has no
     /// name, or can't tell this machine's address at home.
@@ -990,7 +1001,7 @@ impl Shown {
                 problem,
                 message: problem.message(),
             }),
-            may_be_open: !state.unused().is_empty(),
+            may_be_open: !state.unused().is_empty() || state.unknown_until.is_some(),
             answers: state.answers,
             records: records
                 .map(|record| ShownRecord {
@@ -1027,14 +1038,12 @@ async fn show(_by: OrKey<Admin>, Shared(app): Shared<App>) -> Json<Shown> {
 /// `rustfin outside-access status`. From the settings and the server's file, so also while it doesn't run.
 pub fn show_status(settings: Settings) -> Result<()> {
     let config = &settings.folders.config;
-    let (state, error) = State::read(config);
+    let (state, error) = State::read(config, clock::now());
     let runs = http::check_health(&settings.http).is_ok();
     let has_token = https::has_token(config);
     print!("{}", status(&settings, state, runs, has_token));
     if let Some(error) = error {
-        println!(
-            "{error:#}. So the router may still let people in without the server knowing: look at the list of open ports in the router's settings, often under UPnP, and remove \"Rustfin\". Then stop the server, delete this file and start it again."
-        );
+        println!("{error:#}");
     }
     Ok(())
 }
@@ -1048,7 +1057,7 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
     }
     let now = clock::now();
     state.forget_over(now);
-    let held = state.unused();
+    let (held, unknown_until) = (state.unused(), state.unknown_until);
     let shown = Shown::new(&settings.https, &Https::new(settings), state, now);
     let mut text = String::new();
     let mut say = |line: fmt::Arguments| writeln!(text, "{line}").expect("a text takes everything");
@@ -1144,6 +1153,12 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
             opening.port,
             opening.line.address,
             can_stay_open(opening)
+        ));
+    }
+    if let Some(end) = unknown_until {
+        say(format_args!(
+            "The server couldn't read all that it noted about your router. Until {} UTC the router may still let people in by an opening that the server doesn't know. The list of open ports in the router's settings, often under UPnP, shows it. You can remove it there.",
+            clock::show(end)
         ));
     }
     if !is_new && mode != OutsideAccess::Off && !has_token && !shown.records.is_empty() {
@@ -1340,20 +1355,53 @@ mod tests {
             // Also when it is off: the router has the port open.
             assert!(outside.has_work());
         }
-        // The server starts all the same.
-        for text in ["", "{\"held\": 5}"] {
-            fs::write(&file, text).unwrap();
-            let outside = Outside::new(&settings);
-            assert!(!outside.has_work());
-            // `status` has to go on saying so.
-            outside.note_mode();
-            assert!(State::read(folder.path()).1.is_some());
-        }
+    }
+
+    #[tokio::test]
+    async fn what_the_file_lost_can_be_open_for_an_hour() {
+        let server = TestServer::with_https(&named(OutsideAccess::Off)).await;
+        let admin = server.admin().await;
+        let mut settings = testing::settings(server.config(), &Http::default());
+        settings.https = named(OutsideAccess::Off);
+        let file = server.config().join(FILE);
+        let end = clock::now() + HOUR;
         // From a newer version. What this one can read still has to be closed.
         let unknown = json!({"opening": {"way": "new"}});
-        let text = json!({"mode": "on", "sharing": "new", "held": [unknown, text["held"][0]]});
-        fs::write(&file, text.to_string()).unwrap();
-        assert_eq!(Outside::new(&settings).state().held.len(), 1);
+        let known = held("203.0.113.5", 8421, &json!("upnp"), end, true);
+        let newer = json!({"mode": "on", "sharing": "new", "held": [unknown, known]}).to_string();
+        for (text, held) in [("", 0), ("{\"held\": 5}", 0), (&newer, 1)] {
+            fs::write(&file, text).unwrap();
+            // The server starts all the same.
+            let outside = Outside::new(&settings);
+            assert!(outside.has_work());
+            let state = outside.state().clone();
+            assert_eq!(state.held.len(), held);
+            let until = state.unknown_until.unwrap();
+            assert!((end..end + HOUR).contains(&until));
+
+            *server.app.outside.state() = state;
+            // The router isn't there, so nothing is sent.
+            look_after(server.app.clone()).await.unwrap();
+            // A restart changes nothing.
+            let (state, error) = State::read(server.config(), 0);
+            assert!(error.is_none());
+            assert_eq!(state.unknown_until, Some(until));
+            let said = status(&settings, state, true, true);
+            let until = format!("Until {} UTC the router may", clock::show(until));
+            assert!(said.contains(&until), "{said}");
+        }
+
+        server.app.outside.state().held.clear();
+        let may_be_open = async || {
+            let what = "GET /v1/outside-access";
+            server.ask(&admin, what, Value::Null).await.body["may_be_open"].clone()
+        };
+        assert_eq!(may_be_open().await, true);
+        assert_eq!(server.other_warnings(&admin).await, [""; 0]);
+        server.app.clock.move_on(Duration::from_secs(60 * 60));
+        assert_eq!(may_be_open().await, false);
+        look_after(server.app.clone()).await.unwrap();
+        assert!(!server.app.outside.has_work());
     }
 
     #[test]
@@ -1369,7 +1417,7 @@ mod tests {
         let outside = Outside::new(&settings);
         assert!(!outside.has_work());
         outside.note_mode();
-        let (state, _) = State::read(folder.path());
+        let (state, _) = State::read(folder.path(), 0);
         let said = status(&settings, state, true, true);
         assert!(!said.contains("Restart"), "{said}");
     }
@@ -1605,6 +1653,6 @@ mod tests {
         outside.close_at_stop(Clock::default(), at_most).await;
         assert!(started.elapsed() < at_most * 2);
         // The next start goes on with it.
-        assert!(State::read(folder.path()).0.in_use().is_some());
+        assert!(State::read(folder.path(), 0).0.in_use().is_some());
     }
 }

@@ -60,7 +60,7 @@ If it says that the server can't tell where the device is, with Wi-Fi off too, t
   | The server can't tell | The port over IPv6, then over IPv4 |
 
 - It looks after this every 5 minutes. An opening lasts for an hour unless it is renewed, so after a crash it ends by itself. Some routers only know openings without an end. The server never asks for one of those: it tries the other ways, and if none works, [open the port yourself](#open-the-port-yourself).
-- **It closes the port when it stops.** What the router didn't close, or a crash left open, it closes at the next start, or goes on using. What it opened is in the file `outside-access.json` in the config folder. Leave that alone: it is how the server knows what to close.
+- **It closes the port when it stops.** What the router didn't close, or a crash left open, it closes at the next start, or goes on using. What it opened is in the file `outside-access.json` in the config folder. Leave that alone: it is how the server knows what to close. If it can't read all of that file at a start, something it doesn't know can be open for up to an hour. `status` then says until when.
 - When its certificate can't be used any more or your home's address becomes a shared one, it closes the port or changes over by itself.
 
 ### The names
@@ -114,7 +114,7 @@ When `status` says that the port is open and still nobody gets in:
 - The DNS record can be the trouble: look at `GET /v1/https` too. Other DNS servers remember an old address for some minutes.
 - The machine got a new address at home. The router can keep the port for the old one for up to an hour. Give the machine a fixed address in the router's settings.
 
-When `status` says that the router **may still let the port in**, it also says until when: an hour at most, and then it is over by itself. To close it sooner, look at the list of open ports in the router's settings, often under UPnP, and remove it there. The server calls its own "Rustfin", but not every router shows that name. Restarting the router clears it on most.
+When `status` says that the router **may still let the port in**, or that the server **couldn't read all that it noted** about your router, it also says until when: an hour at most, and then it is over by itself. To close it sooner, look at the list of open ports in the router's settings, often under UPnP, and remove it there. The server calls its own "Rustfin", but not every router shows that name. Restarting the router clears it on most.
 
 Right after a router was slow or gave an unclear answer, `status` says the same for some minutes: the server waits to see that nothing opens late.
 

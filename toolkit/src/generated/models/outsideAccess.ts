@@ -28,7 +28,10 @@ export interface OutsideAccess {
      * @nullable
      */
   looked_at?: number | null;
-  /** The router may still let people in by an opening that the server wants closed. It goes on trying. */
+  /**
+     * The router may still let people in by an opening that the server wants closed, and goes on trying to close.
+     * Also for an hour after the server couldn't read what it had opened before.
+     */
   may_be_open: boolean;
   /** The setting `https.outside_access` that the server runs with. */
   mode: OutsideAccessMode;

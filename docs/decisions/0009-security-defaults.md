@@ -46,6 +46,7 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
 | Outside access looked after | Every 5 minutes | A new address, a router that restarted, or a certificate that ended is noticed soon enough | judgement |
 | An opening on the router | 1 hour, renewed at each look | Ends by itself soon after a crash, and outlasts a router that is silent for some looks. A router that only knows openings without an end is never asked for one | judgement |
+| Something the server doesn't know may be open | For 1 hour after it couldn't read its file about the router | Nothing is asked for that lasts longer | judgement |
 | Asking for a port again to learn whose it is | For 2 minutes, and only when ours lasts longer anyway | The shortest that routers take. One that forgot ours opens it then | judgement |
 | Asking for the home's address in an outside check | At each try, 3 seconds at most | The provider can change it at any moment, and the page waits 5 seconds for one try | judgement |
 | A router's "it isn't open" doesn't count yet | 1 minute after a request to open over UPnP without a clear answer | A slow router can still carry that out. The next look closes it again | judgement |

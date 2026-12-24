@@ -239,6 +239,7 @@ The server makes one by itself: the look for updates. With a name and a token fo
 - Only `outside.rs` asks the router for something, through `router.rs`. Everything that is open, or may be because an answer got lost, is in `outside-access.json` **before** the router hears of it: `Opening::renew` calls `write_down` right before each request. A crash or a stop may never leave an opening that nobody knows.
 - Never say "closed" or drop an opening from the file unless the router said so or its time is over. Each one has an end, an hour ahead at most: never ask for one without. What is over is not in use either (`forget_over`).
 - A port is only closed when it is ours. When the router's list doesn't tell, `ask_whose` asks for ours again.
+- When the file can't be read, `unknown_until` says how long something may be open that nobody knows.
 - Only a clear no means that the router did nothing (`Refusal::is_no`). After silence, a connection that breaks off or an answer that makes no sense, the port may be open. A slow router can even open it after it answered that nothing is open, so for a minute after an unclear answer over UPnP its "closed" doesn't count.
 - A stop waits until the router has answered what it was asked already (`asking` in `Outside`), and only then closes.
 - An opening's time is measured by a clock that nobody sets (`ends`), as long as the program runs.

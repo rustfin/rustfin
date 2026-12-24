@@ -9203,7 +9203,7 @@
           },
           "may_be_open": {
             "type": "boolean",
-            "description": "The router may still let people in by an opening that the server wants closed. It goes on trying."
+            "description": "The router may still let people in by an opening that the server wants closed, and goes on trying to close.\nAlso for an hour after the server couldn't read what it had opened before."
           },
           "mode": {
             "$ref": "#/components/schemas/OutsideAccessMode",
