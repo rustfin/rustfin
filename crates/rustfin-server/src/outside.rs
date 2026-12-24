@@ -372,16 +372,6 @@ impl Outside {
         Some(https::address(name, self.settings.port))
     }
 
-    /// The server's own names: `https.name`, and unless the mode is `off` the second one, also while no DNS
-    /// record leads there.
-    pub fn names(&self) -> Vec<String> {
-        let Some(name) = &self.settings.name else {
-            return Vec::new();
-        };
-        let second = (self.mode() != OutsideAccess::Off).then(|| second_name(name));
-        [name.clone()].into_iter().chain(second).collect()
-    }
-
     /// The home's own public IPv4 address, as last seen. None: it has none of its own, or nobody knows yet.
     #[expect(dead_code, reason = "the outside check comes next")]
     pub fn public_ipv4(&self) -> Option<Ipv4Addr> {
@@ -1040,6 +1030,16 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
     text
 }
 
+/// The server's own names: `https.name`, and unless the mode is `off` the second one, also while no DNS record
+/// leads there.
+pub fn names(settings: &settings::Https) -> Vec<String> {
+    let Some(name) = &settings.name else {
+        return Vec::new();
+    };
+    let second = (settings.outside_access != OutsideAccess::Off).then(|| second_name(name));
+    [name.clone()].into_iter().chain(second).collect()
+}
+
 /// `tv-home.example.com` for `tv.example.com`: beside it, so that the same certificate is for both.
 pub fn second_name(name: &str) -> String {
     name.replacen('.', "-home.", 1)
@@ -1120,7 +1120,7 @@ mod tests {
             settings.https.port = port;
             settings.https.outside_access = mode;
             let outside = Outside::new(&settings);
-            (outside.names(), outside.address())
+            (names(&outside.settings), outside.address())
         };
         let name = "tv.example.com";
         assert_eq!(of(None, 8421, OutsideAccess::Off), (vec![], None));

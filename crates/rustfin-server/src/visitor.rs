@@ -131,6 +131,13 @@ impl FromRequestParts<App> for Visitor {
     }
 }
 
+/// Whether the request asked for this name, on any port.
+pub fn asks_for(headers: &HeaderMap, name: &str) -> bool {
+    let host = headers.get(HOST).and_then(|host| host.to_str().ok());
+    let host = host.and_then(|host| host.parse::<Authority>().ok());
+    host.is_some_and(|host| host.host().eq_ignore_ascii_case(name))
+}
+
 impl Visitors {
     pub fn new(settings: &Http, own_names: Vec<String>) -> Self {
         let public_host = settings.public_address.as_deref();
@@ -194,13 +201,8 @@ impl Visitors {
         }
         host.parse::<Authority>().is_ok_and(|authority| {
             let name = authority.host().trim_matches(['[', ']']);
-            name.parse::<IpAddr>().is_ok()
-                || name.eq_ignore_ascii_case("localhost")
-                || self
-                    .own_names
-                    .iter()
-                    .any(|own| name.eq_ignore_ascii_case(own))
-        })
+            name.parse::<IpAddr>().is_ok() || name.eq_ignore_ascii_case("localhost")
+        }) || self.own_names.iter().any(|own| asks_for(headers, own))
     }
 
     fn trusts(&self, address: IpAddr) -> bool {

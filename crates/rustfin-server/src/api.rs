@@ -93,7 +93,7 @@ impl App {
         let outside = Outside::new(settings);
         let public_address = http.public_address.clone().or_else(|| outside.address());
         // Not that address: a visitor on the plain port who asks for our name must not count as HTTPS.
-        let visitors = Visitors::new(http, outside.names());
+        let visitors = Visitors::new(http, outside::names(&settings.https));
         Self {
             db,
             backups: Arc::default(),

@@ -59,7 +59,7 @@ pub fn domain(name: &str) -> &str {
     name.split_once('.').map_or(name, |(_, domain)| domain)
 }
 
-/// A record this server may change.
+/// A record this server may change. It has to be exactly this one: with any other content it is someone else's.
 #[derive(FromRow)]
 struct Ours {
     #[sqlx(flatten)]
@@ -77,94 +77,84 @@ impl Ours {
     }
 }
 
-async fn ours(db: &SqlitePool) -> sqlx::Result<Vec<Ours>> {
+/// Only those at this DNS host: what we made at another one says nothing about who made what is here.
+async fn ours(db: &SqlitePool, host: DnsHost) -> sqlx::Result<Vec<Ours>> {
     sqlx::query_as(
         "SELECT name, kind, content, changed_at IS NOT NULL AS is_sure, is_taken_over
-         FROM dns_records ORDER BY 1, 2, 3",
+         FROM dns_records WHERE host = ? ORDER BY 1, 2, 3",
     )
+    .bind(host.to_string())
     .fetch_all(db)
     .await
 }
 
 /// Whether the DNS host has exactly the `wanted` records from us, as far as we know.
-pub async fn is_settled(db: &SqlitePool, wanted: &[Record]) -> sqlx::Result<bool> {
-    let mut ours = ours(db).await?;
+pub async fn is_settled(db: &SqlitePool, host: DnsHost, wanted: &[Record]) -> sqlx::Result<bool> {
+    let mut ours = ours(db, host).await?;
     ours.retain(|ours| ours.record.kind != "TXT" && !ours.has_to_wait(wanted));
     let is_right = |ours: &Ours| ours.is_sure && wanted.contains(&ours.record);
     Ok(ours.len() == wanted.len() && ours.iter().all(is_right))
 }
 
 /// When this record was last changed. None: we didn't make it.
-pub async fn changed_at(db: &SqlitePool, record: &Record) -> sqlx::Result<Option<i64>> {
+pub async fn changed_at(
+    db: &SqlitePool,
+    host: DnsHost,
+    record: &Record,
+) -> sqlx::Result<Option<i64>> {
     let at = sqlx::query_scalar(
-        "SELECT changed_at FROM dns_records WHERE name = ? AND kind = ? AND content = ?",
+        "SELECT changed_at FROM dns_records WHERE host = ? AND name = ? AND kind = ? AND content = ?",
     );
     let at = at
+        .bind(host.to_string())
         .bind(&record.name)
         .bind(&record.kind)
         .bind(&record.content);
     Ok(at.fetch_optional(db).await?.flatten())
 }
 
-/// Before the DNS host hears of it: after a crash we still know that it can be ours.
-async fn write_down(db: &SqlitePool, record: &Record) -> sqlx::Result<()> {
+/// The owner lets the server replace these, once it runs with their name.
+pub async fn take_over(db: &SqlitePool, host: DnsHost, records: &[Record]) -> sqlx::Result<()> {
+    for record in records {
+        write_down(db, host, record, true).await?;
+    }
+    Ok(())
+}
+
+async fn write_down(
+    db: &SqlitePool,
+    host: DnsHost,
+    record: &Record,
+    is_taken_over: bool,
+) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO dns_records (name, kind, content) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        "INSERT INTO dns_records (host, name, kind, content, is_taken_over) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING",
     )
+    .bind(host.to_string())
     .bind(&record.name)
     .bind(&record.kind)
     .bind(&record.content)
+    .bind(is_taken_over)
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// The owner lets the server replace these, once it runs with their name.
-pub async fn take_over(db: &SqlitePool, records: &[Record]) -> sqlx::Result<()> {
-    for record in records {
-        sqlx::query(
-            "INSERT INTO dns_records (name, kind, content, is_taken_over) VALUES (?, ?, ?, 1)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(&record.name)
-        .bind(&record.kind)
-        .bind(&record.content)
-        .execute(db)
-        .await?;
-    }
-    Ok(())
-}
-
-/// Leaves only the records that someone else made.
-pub async fn keep_others(db: &SqlitePool, records: &mut Vec<Record>) -> sqlx::Result<()> {
-    let ours = ours(db).await?;
-    records.retain(|record| ours.iter().all(|ours| ours.record != *record));
-    Ok(())
-}
-
-async fn forget(db: &SqlitePool, record: &Record) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM dns_records WHERE name = ? AND kind = ? AND content = ?")
-        .bind(&record.name)
-        .bind(&record.kind)
-        .bind(&record.content)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-type Row = (String, String, String, Option<i64>, bool);
+type Row = (String, String, String, String, Option<i64>, bool);
 
 /// The whole table, for `put_back`.
 pub async fn all(db: &mut SqliteConnection) -> sqlx::Result<Vec<Row>> {
-    sqlx::query_as("SELECT name, kind, content, changed_at, is_taken_over FROM dns_records")
+    sqlx::query_as("SELECT host, name, kind, content, changed_at, is_taken_over FROM dns_records")
         .fetch_all(db)
         .await
 }
 
 /// After a restore: the DNS host still has what this machine made, so it has to know that these are its own.
 pub async fn put_back(db: &mut SqliteConnection, rows: &[Row]) -> sqlx::Result<()> {
-    for (name, kind, content, changed_at, is_taken_over) in rows {
-        sqlx::query("INSERT OR IGNORE INTO dns_records VALUES (?, ?, ?, ?, ?)")
+    for (host, name, kind, content, changed_at, is_taken_over) in rows {
+        sqlx::query("INSERT OR IGNORE INTO dns_records VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(host)
             .bind(name)
             .bind(kind)
             .bind(content)
@@ -177,12 +167,13 @@ pub async fn put_back(db: &mut SqliteConnection, rows: &[Row]) -> sqlx::Result<(
 }
 
 pub struct Dns {
-    host: Host,
+    host: DnsHost,
+    client: Client,
     token: Secret,
     db: SqlitePool,
 }
 
-enum Host {
+enum Client {
     Real(Box<DnsUpdater>),
     // The library's own stand-in can't list records.
     #[cfg(test)]
@@ -207,7 +198,8 @@ impl Dns {
         };
         match made {
             Ok(made) => Ok(Self {
-                host: Host::Real(made.into()),
+                host,
+                client: Client::Real(made.into()),
                 token,
                 db,
             }),
@@ -221,10 +213,10 @@ impl Dns {
             "AAAA" => DnsRecordType::AAAA,
             _ => DnsRecordType::CNAME,
         };
-        let listed = match &self.host {
-            Host::Real(host) => host.list_rrset(name, of_kind, domain(name)).await,
+        let listed = match &self.client {
+            Client::Real(host) => host.list_rrset(name, of_kind, domain(name)).await,
             #[cfg(test)]
-            Host::StandIn(host) => host.list(name, of_kind),
+            Client::StandIn(host) => host.list(name, of_kind),
         };
         let listed = listed.map_err(|error| trouble(error, &self.token))?;
         let read = |record| match record {
@@ -236,33 +228,37 @@ impl Dns {
         Ok(listed.into_iter().filter_map(read).collect())
     }
 
-    /// Takes away whatever else is at this name and kind: look first.
-    async fn set(&self, record: &Record) -> Result<(), Trouble> {
+    /// Puts a record beside whatever else is there. Never with the library's `set_rrset`: that takes away all
+    /// others, also one that someone made since we looked.
+    pub async fn add(&self, record: &Record) -> Result<(), Trouble> {
+        // Before the DNS host hears of it: after a crash we still know that it can be ours.
+        write_down(&self.db, self.host, record, false).await?;
         let Some((kind, content)) = record.for_host() else {
             return Ok(());
         };
         let (name, content) = (&*record.name, vec![content]);
-        let done = match &self.host {
-            Host::Real(host) => {
-                host.set_rrset(name, kind, LIVES_FOR, content, domain(name))
+        let done = match &self.client {
+            Client::Real(host) => {
+                host.add_to_rrset(name, kind, LIVES_FOR, content, domain(name))
                     .await
             }
             #[cfg(test)]
-            Host::StandIn(host) => host.set(name, kind, content),
+            Client::StandIn(host) => host.add(name, content),
         };
         done.map_err(|error| trouble(error, &self.token))
     }
 
+    /// Takes away exactly this record, if it is still there.
     async fn remove(&self, record: &Record) -> Result<(), Trouble> {
         if let Some((kind, content)) = record.for_host() {
             let (name, content) = (&*record.name, vec![content]);
-            let done = match &self.host {
-                Host::Real(host) => {
+            let done = match &self.client {
+                Client::Real(host) => {
                     host.remove_from_rrset(name, kind, content, domain(name))
                         .await
                 }
                 #[cfg(test)]
-                Host::StandIn(host) => host.remove(name, &content),
+                Client::StandIn(host) => host.remove(name, &content),
             };
             match done.map_err(|error| trouble(error, &self.token)) {
                 // Asking for ever would not help: the domain has moved, or the token is for another one.
@@ -274,113 +270,98 @@ impl Dns {
                 done => done?,
             }
         }
-        Ok(forget(&self.db, record).await?)
+        sqlx::query(
+            "DELETE FROM dns_records WHERE host = ? AND name = ? AND kind = ? AND content = ?",
+        )
+        .bind(self.host.to_string())
+        .bind(&record.name)
+        .bind(&record.kind)
+        .bind(&record.content)
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
-    /// Every record that leads a device from this name somewhere.
-    pub async fn look(&self, name: &str) -> Result<Vec<Record>, Trouble> {
+    /// Every record that leads a device from this name somewhere, and which of them are in the way: someone
+    /// else made them, and they are not what we want there anyway.
+    async fn look(
+        &self,
+        name: &str,
+        wanted: &[Record],
+    ) -> Result<(Vec<Record>, Vec<Record>), Trouble> {
         let mut found = Vec::new();
         for kind in LEADING {
             found.extend(self.list(name, kind).await?);
         }
-        Ok(found)
+        let ours = ours(&self.db, self.host).await?;
+        let mut others = found.clone();
+        others.retain(|record| {
+            !wanted.contains(record) && ours.iter().all(|ours| ours.record != *record)
+        });
+        Ok((found, others))
     }
 
-    /// Makes the `wanted` records and puts them right, and takes away those that we made and nobody wants
-    /// any more. At most one of each kind for a name. What the owner handed over for a name that isn't here
-    /// waits.
-    pub async fn keep(&self, wanted: &[Record], now: i64) -> Result<(), Trouble> {
-        let is_wanted = |ours: &Record| {
-            let mut wanted = wanted.iter();
-            wanted.any(|record| (&record.name, &record.kind) == (&ours.name, &ours.kind))
-        };
-        for ours in ours(&self.db).await? {
-            let record = &ours.record;
-            if record.kind != "TXT" && !is_wanted(record) && !ours.has_to_wait(wanted) {
-                self.remove(record).await?;
-            }
+    /// Fails if the name is taken. Returns what is there otherwise.
+    pub async fn look_if_free(
+        &self,
+        name: &str,
+        wanted: &[Record],
+    ) -> Result<Vec<Record>, Trouble> {
+        match self.look(name, wanted).await? {
+            (found, others) if others.is_empty() => Ok(found),
+            _ => Err(Problem::NameTaken.into()),
         }
+    }
+
+    /// Makes the `wanted` records that are missing, and then takes away those that we made and nobody wants
+    /// any more: when something goes wrong before, the old ones still work. What the owner handed over for a
+    /// name that isn't here waits.
+    pub async fn keep(&self, wanted: &[Record], now: i64) -> Result<(), Trouble> {
         let names: BTreeSet<_> = wanted.iter().map(|record| &record.name).collect();
         for name in names {
-            let found = self.look(name).await?;
-            let ours = ours(&self.db).await?;
-            // First all kinds: nothing is changed at a name that is taken.
-            let mut right = Vec::new();
-            for kind in LEADING {
-                let wanted = wanted.iter().find(|r| r.name == *name && r.kind == kind);
-                let found: Vec<_> = found.iter().filter(|r| r.kind == kind).collect();
-                let ours = ours
-                    .iter()
-                    .filter(|ours| ours.record.name == *name && ours.record.kind == kind);
-                let ours: Vec<_> = ours.collect();
-                let is_ours = |record: &Record| ours.iter().any(|ours| ours.record == *record);
-                if !found.iter().all(|record| is_ours(record)) {
-                    // Somebody made the one we would make. It stays theirs.
-                    if found.len() == 1 && wanted == Some(found[0]) {
-                        continue;
+            // Nothing is changed at a name that is taken.
+            let found = self.look_if_free(name, wanted).await?;
+            for record in wanted.iter().filter(|record| record.name == *name) {
+                let was_there = found.contains(record);
+                if !was_there {
+                    // DNS allows no other record beside a CNAME, so one of ours has to go first.
+                    for alias in found.iter().filter(|record| record.kind == "CNAME") {
+                        self.remove(alias).await?;
                     }
-                    // Someone gave ours another content.
-                    let is_edited = found.len() == 1 && ours.iter().any(|ours| ours.is_sure);
-                    if !is_edited {
-                        return Err(Problem::NameTaken.into());
-                    }
+                    self.add(record).await?;
                 }
-                right.extend(wanted.map(|wanted| (wanted, found == [wanted])));
+                self.is_there(record, was_there, now).await?;
             }
-            for (wanted, is_right) in right {
-                if !is_right {
-                    write_down(&self.db, wanted).await?;
-                    self.set(wanted).await?;
-                }
-                self.is_there(wanted, is_right, now).await?;
+        }
+        for ours in ours(&self.db, self.host).await? {
+            let record = &ours.record;
+            if record.kind != "TXT" && !wanted.contains(record) && !ours.has_to_wait(wanted) {
+                self.remove(record).await?;
             }
         }
         Ok(())
     }
 
-    /// Now this record, and nothing else, is ours at its name and kind.
+    /// Changes nothing if someone else made it: it isn't in the table, and stays theirs.
     async fn is_there(&self, record: &Record, was_there: bool, now: i64) -> sqlx::Result<()> {
-        let mut change = db::change(&self.db).await?;
-        sqlx::query("DELETE FROM dns_records WHERE name = ? AND kind = ? AND content <> ?")
-            .bind(&record.name)
-            .bind(&record.kind)
-            .bind(&record.content)
-            .execute(&mut *change)
-            .await?;
         sqlx::query(
             "UPDATE dns_records SET changed_at = iif(?1, coalesce(changed_at, ?2), ?2), is_taken_over = 0
-             WHERE name = ?3 AND kind = ?4",
+             WHERE host = ?3 AND name = ?4 AND kind = ?5 AND content = ?6",
         )
         .bind(was_there)
         .bind(now)
+        .bind(self.host.to_string())
         .bind(&record.name)
         .bind(&record.kind)
-        .execute(&mut *change)
+        .bind(&record.content)
+        .execute(&self.db)
         .await?;
-        change.commit().await
-    }
-
-    /// Puts a value beside whatever other texts there are.
-    pub async fn add_text(&self, text: &Record) -> Result<(), Trouble> {
-        write_down(&self.db, text).await?;
-        let Some((kind, content)) = text.for_host() else {
-            return Ok(());
-        };
-        let (name, content) = (&*text.name, vec![content]);
-        let done = match &self.host {
-            Host::Real(host) => {
-                host.add_to_rrset(name, kind, LIVES_FOR, content, domain(name))
-                    .await
-            }
-            #[cfg(test)]
-            Host::StandIn(host) => host.add(name, content),
-        };
-        done.map_err(|error| trouble(error, &self.token))
+        Ok(())
     }
 
     /// Removes every text this server added, also one that a crash left behind.
     pub async fn remove_texts(&self) -> Result<(), Trouble> {
-        for Ours { record, .. } in ours(&self.db).await? {
+        for Ours { record, .. } in ours(&self.db, self.host).await? {
             if record.kind == "TXT" {
                 self.remove(&record).await?;
             }
@@ -388,14 +369,15 @@ impl Dns {
         Ok(())
     }
 
-    /// Whether the token may see and change the domain: adds a text and removes it again.
-    pub async fn try_out(&self, name: &str) -> Result<Vec<Record>, Trouble> {
-        let found = self.look(name).await?;
+    /// Whether the token may see and change the domain: adds a text and removes it again. Returns the records
+    /// at the name that are in the way.
+    pub async fn try_out(&self, name: &str, wanted: &[Record]) -> Result<Vec<Record>, Trouble> {
+        let (_, others) = self.look(name, wanted).await?;
         let text = Record::new(&challenge_name(name), "TXT", db::random_id());
-        let added = self.add_text(&text).await;
+        let added = self.add(&text).await;
         let removed = self.remove(&text).await;
         added.and(removed)?;
-        Ok(found)
+        Ok(others)
     }
 }
 
@@ -457,6 +439,7 @@ mod tests {
     use super::*;
 
     const NAME: &str = "tv.example.com";
+    const HOST: DnsHost = DnsHost::Cloudflare;
     const CHALLENGE: &str = "_acme-challenge.example.com";
 
     type Refusal = fn() -> Error;
@@ -467,6 +450,8 @@ mod tests {
         records: Arc<Mutex<Vec<(String, DnsRecord)>>>,
         /// The answer to everything but a look.
         refuses: Arc<Mutex<Option<Refusal>>>,
+        /// What someone else adds right before our next change.
+        meanwhile: Arc<Mutex<Vec<Record>>>,
     }
 
     impl StandIn {
@@ -477,7 +462,11 @@ mod tests {
             if let Some(error) = *self.refuses.lock().unwrap() {
                 return Err(error());
             }
-            change(&mut self.records.lock().unwrap());
+            let mut records = self.records.lock().unwrap();
+            for record in self.meanwhile.lock().unwrap().drain(..) {
+                records.push((record.name.clone(), record.for_host().unwrap().1));
+            }
+            change(&mut records);
             Ok(())
         }
 
@@ -489,19 +478,10 @@ mod tests {
             Ok(found.map(|(_, record)| record.clone()).collect())
         }
 
-        pub fn set(
-            &self,
-            name: &str,
-            kind: DnsRecordType,
-            new: Vec<DnsRecord>,
-        ) -> dns_update::Result<()> {
-            self.change(|records| {
-                records.retain(|(at, record)| at != name || record.as_type() != kind);
-                records.extend(new.into_iter().map(|record| (name.to_owned(), record)));
-            })
-        }
-
         pub fn add(&self, name: &str, new: Vec<DnsRecord>) -> dns_update::Result<()> {
+            if !self.list(name, DnsRecordType::CNAME)?.is_empty() {
+                return Err(Error::Api("HTTP 400: there is a CNAME record".into()));
+            }
             self.change(|records| {
                 records.extend(new.into_iter().map(|record| (name.to_owned(), record)));
             })
@@ -544,7 +524,8 @@ mod tests {
         let db = db::open(folder.path()).await.unwrap();
         let host = StandIn::default();
         let dns = Dns {
-            host: Host::StandIn(host.clone()),
+            host: HOST,
+            client: Client::StandIn(host.clone()),
             token: "MARKED".into(),
             db,
         };
@@ -567,28 +548,30 @@ mod tests {
     async fn a_record_is_made_put_right_and_taken_away() {
         let (_folder, host, dns) = dns().await;
         let first = [a("192.168.1.10")];
-        assert!(!is_settled(&dns.db, &first).await.unwrap());
+        assert!(!is_settled(&dns.db, HOST, &first).await.unwrap());
         dns.keep(&first, 1).await.unwrap();
         assert_eq!(host.has(), at_name("192.168.1.10"));
-        assert!(is_settled(&dns.db, &first).await.unwrap());
-        assert_eq!(changed_at(&dns.db, &first[0]).await.unwrap(), Some(1));
+        assert!(is_settled(&dns.db, HOST, &first).await.unwrap());
+        assert_eq!(changed_at(&dns.db, HOST, &first[0]).await.unwrap(), Some(1));
         dns.keep(&first, 2).await.unwrap();
-        assert_eq!(changed_at(&dns.db, &first[0]).await.unwrap(), Some(1));
+        assert_eq!(changed_at(&dns.db, HOST, &first[0]).await.unwrap(), Some(1));
 
         // This machine has another address now.
         let second = [a("192.168.1.11")];
-        assert!(!is_settled(&dns.db, &second).await.unwrap());
+        assert!(!is_settled(&dns.db, HOST, &second).await.unwrap());
         dns.keep(&second, 3).await.unwrap();
         assert_eq!(host.has(), at_name("192.168.1.11"));
-        assert_eq!(changed_at(&dns.db, &second[0]).await.unwrap(), Some(3));
+        assert_eq!(
+            changed_at(&dns.db, HOST, &second[0]).await.unwrap(),
+            Some(3)
+        );
 
-        // Someone edited it, or took it away.
-        for others in [&[(NAME, "A", "203.0.113.5")][..], &[]] {
-            host.put(others);
-            dns.keep(&second, 4).await.unwrap();
-            assert_eq!(host.has(), at_name("192.168.1.11"));
-            assert_eq!(changed_at(&dns.db, &second[0]).await.unwrap(), Some(4));
-        }
+        // Someone took it away.
+        host.put(&[]);
+        dns.keep(&second, 4).await.unwrap();
+        assert_eq!(host.has(), at_name("192.168.1.11"));
+        let changed = changed_at(&dns.db, HOST, &second[0]).await.unwrap();
+        assert_eq!(changed, Some(4));
 
         // The server has another name now, and then none.
         let other = [Record::new("films.example.com", "A", "192.168.1.11")];
@@ -597,7 +580,7 @@ mod tests {
         assert_eq!(host.has(), [expected]);
         dns.keep(&[], 6).await.unwrap();
         assert_eq!(host.has(), []);
-        assert!(is_settled(&dns.db, &[]).await.unwrap());
+        assert!(is_settled(&dns.db, HOST, &[]).await.unwrap());
     }
 
     #[tokio::test]
@@ -609,17 +592,14 @@ mod tests {
                 host.put(&[]);
                 dns.keep(&wanted, 1).await.unwrap();
             }
-            let mut taken = vec![
+            for others in [
                 vec![(NAME, "CNAME", "nas.example.com")],
                 vec![(NAME, "AAAA", "2001:db8::5")],
                 vec![(NAME, "A", "203.0.113.5"), (NAME, "A", "203.0.113.6")],
                 vec![(NAME, "A", "192.168.1.10"), (NAME, "A", "203.0.113.5")],
-            ];
-            if !made_before {
-                // Otherwise that is ours, edited.
-                taken.push(vec![(NAME, "A", "203.0.113.5")]);
-            }
-            for others in taken {
+                // Also when it was ours before and someone edited it.
+                vec![(NAME, "A", "203.0.113.5")],
+            ] {
                 host.put(&others);
                 let before = host.has();
                 let done = kind(dns.keep(&wanted, 2).await);
@@ -634,7 +614,10 @@ mod tests {
         let (_folder, host, dns) = dns().await;
         host.put(&[(NAME, "A", "192.168.1.10")]);
         dns.keep(&[a("192.168.1.10")], 1).await.unwrap();
-        assert_eq!(changed_at(&dns.db, &a("192.168.1.10")).await.unwrap(), None);
+        assert_eq!(
+            changed_at(&dns.db, HOST, &a("192.168.1.10")).await.unwrap(),
+            None
+        );
         let done = kind(dns.keep(&[a("192.168.1.11")], 2).await);
         assert_eq!(done, Some(Problem::NameTaken));
         dns.keep(&[], 3).await.unwrap();
@@ -649,16 +632,108 @@ mod tests {
             (NAME, "A", "203.0.113.6"),
             (NAME, "AAAA", "2001:db8::5"),
         ]);
-        let found = dns.look(NAME).await.unwrap();
-        assert_eq!(found.len(), 3);
-        let mut others = found.clone();
-        keep_others(&dns.db, &mut others).await.unwrap();
-        assert_eq!(others, found);
-        take_over(&dns.db, &found).await.unwrap();
-        keep_others(&dns.db, &mut others).await.unwrap();
-        assert_eq!(others, []);
-        dns.keep(&[a("192.168.1.10")], 1).await.unwrap();
+        let wanted = [a("192.168.1.10")];
+        let others = dns.try_out(NAME, &wanted).await.unwrap();
+        assert_eq!(others.len(), 3);
+        take_over(&dns.db, HOST, &others).await.unwrap();
+        assert_eq!(dns.try_out(NAME, &wanted).await.unwrap(), []);
+        dns.keep(&wanted, 1).await.unwrap();
         assert_eq!(host.has(), at_name("192.168.1.10"));
+
+        // Nothing can be made beside this one.
+        host.put(&[(NAME, "CNAME", "nas.example.com")]);
+        let others = dns.try_out(NAME, &wanted).await.unwrap();
+        take_over(&dns.db, HOST, &others).await.unwrap();
+        dns.keep(&wanted, 2).await.unwrap();
+        assert_eq!(host.has(), at_name("192.168.1.10"));
+        assert!(is_settled(&dns.db, HOST, &wanted).await.unwrap());
+
+        // The same record as ours isn't in the way.
+        let wanted = [a("192.168.1.11")];
+        host.put(&[(NAME, "A", "192.168.1.11"), (NAME, "A", "203.0.113.5")]);
+        let others = dns.try_out(NAME, &wanted).await.unwrap();
+        assert_eq!(others, [a("203.0.113.5")]);
+    }
+
+    #[tokio::test]
+    async fn a_record_that_turns_up_in_between_stays() {
+        let (_folder, host, dns) = dns().await;
+        let theirs = a("203.0.113.5");
+        for (time, address) in ["192.168.1.10", "192.168.1.11"].into_iter().enumerate() {
+            // The first time nothing of ours is there, and the second time an old address.
+            host.records
+                .lock()
+                .unwrap()
+                .retain(|(_, record)| *record != theirs.for_host().unwrap().1);
+            host.meanwhile.lock().unwrap().push(theirs.clone());
+            dns.keep(&[a(address)], time as i64).await.unwrap();
+            let expected = [at_name("203.0.113.5"), at_name(address)].concat();
+            assert_eq!(host.has(), expected);
+            let done = kind(dns.keep(&[a(address)], 5).await);
+            assert_eq!(done, Some(Problem::NameTaken));
+        }
+    }
+
+    #[tokio::test]
+    async fn what_we_made_at_another_dns_host_says_nothing_about_this_one() {
+        let (_folder, host, mut dns) = dns().await;
+        let (old, new) = (a("192.168.1.10"), a("192.168.1.11"));
+        dns.keep(slice::from_ref(&old), 1).await.unwrap();
+        dns.add(&Record::new(CHALLENGE, "TXT", "left"))
+            .await
+            .unwrap();
+        // The new host has the same records, made by the owner.
+        dns.host = DnsHost::Bunny;
+        let before = host.has();
+        let wanted = slice::from_ref(&new);
+        assert_eq!(kind(dns.keep(wanted, 2).await), Some(Problem::NameTaken));
+        dns.keep(&[], 3).await.unwrap();
+        dns.remove_texts().await.unwrap();
+        assert_eq!(host.has(), before);
+        assert!(is_settled(&dns.db, DnsHost::Bunny, &[]).await.unwrap());
+        let changed = changed_at(&dns.db, DnsHost::Bunny, &old).await.unwrap();
+        assert_eq!(changed, None);
+
+        dns.host = HOST;
+        dns.keep(wanted, 4).await.unwrap();
+        dns.remove_texts().await.unwrap();
+        assert_eq!(host.has(), at_name("192.168.1.11"));
+    }
+
+    #[tokio::test]
+    async fn the_old_name_works_until_the_new_one_does() {
+        let (_folder, host, dns) = dns().await;
+        dns.keep(&[a("192.168.1.10")], 1).await.unwrap();
+        let films = "films.example.com";
+        let new = [Record::new(films, "A", "192.168.1.10")];
+        host.put(&[(NAME, "A", "192.168.1.10"), (films, "A", "203.0.113.5")]);
+        let before = host.has();
+        assert_eq!(kind(dns.keep(&new, 2).await), Some(Problem::NameTaken));
+        assert_eq!(host.has(), before);
+        host.put(&[(NAME, "A", "192.168.1.10")]);
+        dns.keep(&new, 3).await.unwrap();
+        assert_eq!(host.has(), [(films.to_owned(), "192.168.1.10".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn two_servers_with_one_name_leave_each_other_alone() {
+        let (_folder, host, first) = dns().await;
+        let (_other_folder, _, mut second) = self::dns().await;
+        second.client = Client::StandIn(host.clone());
+        let (ours, theirs) = ([a("192.168.1.10")], [a("192.168.1.11")]);
+        first.keep(&ours, 1).await.unwrap();
+        assert_eq!(
+            kind(second.keep(&theirs, 2).await),
+            Some(Problem::NameTaken)
+        );
+        first.keep(&ours, 3).await.unwrap();
+        assert_eq!(host.has(), at_name("192.168.1.10"));
+        // The owner lets the second one take over, and then the first one warns.
+        take_over(&second.db, HOST, &ours).await.unwrap();
+        second.keep(&theirs, 4).await.unwrap();
+        assert_eq!(kind(first.keep(&ours, 5).await), Some(Problem::NameTaken));
+        second.keep(&theirs, 6).await.unwrap();
+        assert_eq!(host.has(), at_name("192.168.1.11"));
     }
 
     #[tokio::test]
@@ -674,16 +749,16 @@ mod tests {
             .map(|r| (&*r.name, &*r.kind, &*r.content))
             .into();
         host.put(&put);
-        take_over(&dns.db, &theirs).await.unwrap();
+        take_over(&dns.db, HOST, &theirs).await.unwrap();
         // The server still runs with the old name, or with none.
         for wanted in [slice::from_ref(&now), &[]] {
             dns.keep(wanted, 2).await.unwrap();
-            assert!(is_settled(&dns.db, wanted).await.unwrap());
+            assert!(is_settled(&dns.db, HOST, wanted).await.unwrap());
             let left = host.has();
             assert_eq!(left.iter().filter(|(name, _)| name == next).count(), 2);
         }
         let wanted = [Record::new(next, "A", "192.168.1.10")];
-        assert!(!is_settled(&dns.db, &wanted).await.unwrap());
+        assert!(!is_settled(&dns.db, HOST, &wanted).await.unwrap());
         dns.keep(&wanted, 3).await.unwrap();
         assert_eq!(host.has(), [(next.to_owned(), "192.168.1.10".to_owned())]);
         // From then on it is like any other of ours.
@@ -700,7 +775,7 @@ mod tests {
         let wanted = [a("192.168.1.10")];
         let done = kind(dns.keep(&wanted, 1).await);
         assert_eq!(done, Some(Problem::DnsHostSilent));
-        assert!(!is_settled(&dns.db, &wanted).await.unwrap());
+        assert!(!is_settled(&dns.db, HOST, &wanted).await.unwrap());
         *host.refuses.lock().unwrap() = None;
         // It got there all the same, and this machine has another address by now.
         host.put(&[(NAME, "A", "192.168.1.10")]);
@@ -722,7 +797,7 @@ mod tests {
         let (_folder, host, dns) = dns().await;
         host.put(&[(CHALLENGE, "TXT", "theirs")]);
         assert_eq!(challenge_name(NAME), CHALLENGE);
-        dns.add_text(&Record::new(CHALLENGE, "TXT", "ours"))
+        dns.add(&Record::new(CHALLENGE, "TXT", "ours"))
             .await
             .unwrap();
         assert_eq!(host.has().len(), 2);
@@ -732,10 +807,10 @@ mod tests {
         dns.remove_texts().await.unwrap();
         assert_eq!(host.has(), [(CHALLENGE.to_owned(), "theirs".to_owned())]);
 
-        assert_eq!(dns.try_out(NAME).await.unwrap(), []);
+        assert_eq!(dns.try_out(NAME, &[]).await.unwrap(), []);
         assert_eq!(host.has().len(), 1);
         *host.refuses.lock().unwrap() = Some(|| Error::Api("HTTP 403: no".into()));
-        let done = kind(dns.try_out(NAME).await.map(drop));
+        let done = kind(dns.try_out(NAME, &[]).await.map(drop));
         assert_eq!(done, Some(Problem::DnsTokenRefused));
     }
 

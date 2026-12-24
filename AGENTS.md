@@ -226,7 +226,7 @@ The server makes one by itself: the look for updates. With a name and a token fo
 
 ## HTTPS and DNS
 
-- **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes those, puts them right, and removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. What the owner handed over (`take_over`) stays until its name is on the list. Never call the library's `set_rrset` elsewhere: it deletes what others made.
+- **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes what is missing, and only when all of that worked removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. Ours is only the exact record in `dns_records`: DNS host, name, kind and content. What the owner handed over (`take_over`) stays until its name is on the list. Never call the library's `set_rrset`: it deletes what others made, also since we looked.
 - What goes wrong is a `Problem` in `https.rs`, with a sentence that says what to do. What the DNS host or Let's Encrypt said goes in `Trouble`, which takes it down to one line without tokens. It is for the log and the list of jobs, never for an answer or a warning.
 - `Outside` in `outside.rs` says which names are the server's own, the address links start with, and what the name `leads` to. `wanted` in `https.rs` makes the DNS records from that. `Visitors` never gets that address: only `http.public_address` makes a visit on the plain port count as HTTPS.
 - A request that came through the HTTPS port has `OverHttps`. Ask `Visitor::https`, which also knows about proxies.

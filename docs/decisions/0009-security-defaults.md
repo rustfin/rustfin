@@ -74,8 +74,10 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | A visitor whose place isn't sure never causes the warning about HTTPS | In Docker that is often someone at home, and a wrong warning teaches people to ignore all of them |
 | Backups hold no sessions, passes, links, TLS keys, DNS token or provider keys | Backups end up on shares and cloud drives; a DNS token gives away the domain |
 | A backup file is treated as hostile; FFmpeg path never comes from it or `/v1` | A path to a program runs any program |
-| The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere. A token is saved with its DNS host, and never goes to another one |
-| The server changes only DNS records it made, and writes down which before it makes them | A domain has other things on it, and a crash must not make it forget |
+| The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere. A token is saved with its DNS host, never goes to another one, and doesn't count without it |
+| The server removes only DNS records that are exactly as it made them, at the DNS host where it made them, and writes them down before it makes them | A domain has other things on it, and a crash must not make it forget. One that was edited, or that another server made, can be what the owner wants |
+| No first certificate while the name is taken | It would be for a name that doesn't lead here, and each try counts for the limits of Let's Encrypt |
+| A restart doesn't end the wait after a failed try for a certificate | Restarts in a row would use up those limits |
 | A certificate for every name beside the server's | The public list of certificates would give the server away |
 | Outside access is off until the owner switches it on, and opens only the HTTPS port | The sign-in page is then open to anyone |
 | Nothing is opened before setup is finished, the certificate counts and the DNS host has our records | A server without an admin, or one that sends passwords in the clear, must not be on the internet |

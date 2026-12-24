@@ -254,7 +254,7 @@ async fn serve(settings: Settings) -> Result<bool> {
     if app.https.is_on() {
         // The name can be another one since the job last ran.
         if !app.https.has_certificate() {
-            jobs::make_due(&db, https::RENEW).await?;
+            jobs::make_due_unless_it_failed(&db, https::RENEW).await?;
         }
         let app = app.clone();
         jobs.start(https::RENEW, HOUR, move || https::renew(app.clone()));

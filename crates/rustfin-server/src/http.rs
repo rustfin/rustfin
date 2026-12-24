@@ -41,7 +41,7 @@ use crate::{
     https::Https,
     playback, sessions,
     settings::Http,
-    visitor::OverHttps,
+    visitor::{OverHttps, asks_for},
     web,
 };
 
@@ -156,7 +156,7 @@ async fn serve_https(
                 .handle(Handle::with_control(control))
                 .first_request_timeout(FIRST_REQUEST_TIMEOUT)
                 .accept_error_handler(cant_accept)
-                .serve(connections(over_https(app)))
+                .serve(connections(over_https(app, &https)))
                 .await
         }
         Err(error) => {
@@ -166,16 +166,31 @@ async fn serve_https(
     }
 }
 
-/// What the HTTPS port adds. Browsers then use only HTTPS for this name, on every port of it, so never for
-/// the names beside it: those are not ours.
-fn over_https(app: Router) -> Router {
+/// What the HTTPS port adds.
+fn over_https(app: Router, https: &Https) -> Router {
     app.layer(Extension(OverHttps))
-        .layer(middleware::map_response(async |mut response: Response| {
-            let days_30 = HeaderValue::from_static("max-age=2592000");
-            let headers = response.headers_mut();
-            headers.insert(STRICT_TRANSPORT_SECURITY, days_30);
-            response
-        }))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(https.names()),
+            stay_with_https,
+        ))
+}
+
+/// Browsers that asked for a name of ours then use only HTTPS for it, on every port. Never for another name that
+/// leads here and that the certificate fits too: the owner can have other things there.
+async fn stay_with_https(
+    State(names): State<Arc<Vec<String>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let request = host_as_a_header(request).await;
+    let is_ours = names.iter().any(|name| asks_for(request.headers(), name));
+    let mut response = next.run(request).await;
+    if is_ours {
+        let days_30 = HeaderValue::from_static("max-age=2592000");
+        let headers = response.headers_mut();
+        headers.insert(STRICT_TRANSPORT_SECURITY, days_30);
+    }
+    response
 }
 
 /// HTTP/2 has the host in the address. Everything here looks for it in the header.
@@ -526,6 +541,30 @@ pub mod tests {
         TcpStream::connect((Ipv4Addr::LOCALHOST, address.port())).unwrap();
         if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
             TcpStream::connect((Ipv6Addr::LOCALHOST, address.port())).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn only_who_asks_for_our_name_is_told_to_stay_with_https() {
+        for (name, host, is_told) in [
+            (Some("tv.example.com"), "tv.example.com", true),
+            (Some("tv.example.com"), "TV.example.com:9000", true),
+            (Some("tv.example.com"), "nas.example.com:8421", false),
+            (Some("tv.example.com"), "192.168.77.2:8421", false),
+            (None, "tv.example.com:8421", false),
+        ] {
+            let mut settings = settings(Path::new("/nowhere"), &Http::default());
+            settings.https.name = name.map(str::to_owned);
+            let app = over_https(app(), &Https::new(&settings));
+            // As over HTTP/1.1, and as over HTTP/2.
+            let header = Request::get("/health").header(HOST, host);
+            let address = Request::get(format!("https://{host}/health"));
+            for request in [header, address] {
+                let request = request.body(Body::empty()).unwrap();
+                let answer = app.clone().oneshot(request).await.unwrap();
+                let told = answer.headers().contains_key(STRICT_TRANSPORT_SECURITY);
+                assert_eq!(told, is_told, "{name:?} {host}");
+            }
         }
     }
 

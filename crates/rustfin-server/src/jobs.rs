@@ -67,9 +67,16 @@ impl JobList {
     }
 }
 
-/// Lets a job run right at its start, whenever it last ran.
+/// Lets a job run at once when the server starts, whenever it last ran and however that went.
 pub async fn make_due(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
     let forget = sqlx::query("DELETE FROM jobs WHERE name = ?").bind(name);
+    forget.execute(db).await.map(drop)
+}
+
+/// The same, unless its last run failed: then it goes on waiting, longer each time. Otherwise restarts in a
+/// row would each try again.
+pub async fn make_due_unless_it_failed(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
+    let forget = sqlx::query("DELETE FROM jobs WHERE name = ? AND failures = 0").bind(name);
     forget.execute(db).await.map(drop)
 }
 
@@ -378,6 +385,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved, (63 * MINUTE, "no luck with rf_k_…".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_job_that_failed_waits_unless_it_has_a_new_chance() {
+        let (_dir, db) = database().await;
+        let (runs, fail) = (AtomicU32::new(0), AtomicBool::new(false));
+        let job = || {
+            runs.fetch_add(1, SeqCst);
+            let fail = fail.load(SeqCst);
+            async move { if fail { bail!("no luck") } else { Ok(()) } }
+        };
+        let look = async || {
+            let looked = run_if_due(&db, "test", HOUR, || 0, &job).await;
+            looked.unwrap();
+            runs.load(SeqCst)
+        };
+        assert_eq!((look().await, look().await), (1, 1));
+        make_due_unless_it_failed(&db, "test").await.unwrap();
+        fail.store(true, SeqCst);
+        assert_eq!(look().await, 2);
+        make_due_unless_it_failed(&db, "test").await.unwrap();
+        assert_eq!(look().await, 2);
+        make_due(&db, "test").await.unwrap();
+        assert_eq!(look().await, 3);
     }
 
     #[test]
