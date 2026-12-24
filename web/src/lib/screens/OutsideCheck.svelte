@@ -9,8 +9,8 @@
   import { ask } from "../session.svelte.ts";
   import TryAgain from "../TryAgain.svelte";
 
-  /** A connection over Wi-Fi that was just switched off can hang for minutes. */
-  const LONGEST = 10_000;
+  /** For each of two tries. A connection over Wi-Fi that was just switched off can hang for minutes. */
+  const LONGEST = 5_000;
 
   const secret = takeSecret();
   let seen = $state.raw<SeenDevice>();
@@ -22,23 +22,31 @@
     home: { title: m.outside_home_title, text: m.outside_home },
     not_sure: { title: m.outside_not_sure_title, text: m.outside_not_sure },
     silent: { title: m.outside_silent_title, text: m.outside_silent },
+    none: { title: m.link_none_title, text: m.outside_none },
     dead: { title: m.outside_dead_title, text: m.outside_dead },
     // Too many wrong links, or a busy server.
     other: { title: m.outside_title, text: () => problem?.message ?? "" },
   };
 
   let now = $derived.by((): keyof typeof STATES => {
-    if (!secret || ["not_found", "link_ended"].includes(problem?.code ?? "")) return "dead";
+    if (!secret) return "none";
+    if (["not_found", "link_ended"].includes(problem?.code ?? "")) return "dead";
     if (problem) return problem.code === "no_answer" ? "silent" : "other";
     return seen?.from ?? "asking";
   });
 
-  /** Unlike `Loaded`, it keeps no older answer: after one from home, no answer is the news. */
-  async function look() {
-    problem = await refusalOf(async () => {
+  const answer = () =>
+    refusalOf(async () => {
       const signal = AbortSignal.timeout(LONGEST);
       seen = await ask((client) => client.answerOutsideCheck({ secret }, { signal }));
     });
+
+  /** Unlike `Loaded`, it keeps no older answer: after one from home, no answer is the news. */
+  async function look() {
+    let found = await answer();
+    // Firefox asks over the old connection once more after Wi-Fi goes off. The next try takes a new one.
+    if (found?.code === "no_answer") found = await answer();
+    problem = found;
   }
 
   onMount(() => {
@@ -50,7 +58,7 @@
 <Frame title={STATES[now].title()}>
   {#if now === "asking"}
     <p>{STATES[now].text()}</p>
-  {:else if now === "dead"}
+  {:else if now === "dead" || now === "none"}
     <p role="alert">{STATES[now].text()}</p>
   {:else if now === "outside"}
     <div role="alert">
@@ -60,7 +68,7 @@
     <a class="button" href="/">{m.outside_open()}</a>
   {:else}
     <!-- A new one for each answer: the old one would say that nothing has changed. -->
-    {#key now}<TryAgain message={STATES[now].text()} again={look} />{/key}
+    {#key now + problem?.message}<TryAgain message={STATES[now].text()} again={look} />{/key}
   {/if}
 </Frame>
 

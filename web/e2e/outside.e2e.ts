@@ -1,6 +1,8 @@
 // The page of an outside check, for a device at home, one outside, and one that gets no answer.
 import { expect, type Page } from "@playwright/test";
 import type { Client } from "@rustfin/toolkit";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   button,
   COMPUTER,
@@ -26,6 +28,9 @@ const test = testAlone.extend<{ app: Client }>({
     async ({ own }, use) => {
       await own.claim();
       await own.stop();
+      // What the server learned less than an hour ago. Otherwise it would ask the internet for it.
+      const known = JSON.stringify({ seen_ipv4: ["203.0.113.9", Date.now()] });
+      writeFileSync(join(own.config, "outside-access.json"), known);
       own.settings = {
         RUSTFIN_HTTP__PUBLIC_ADDRESS: SERVER,
         RUSTFIN_HTTP__TRUSTED_PROXIES: "127.0.0.1",
@@ -97,7 +102,7 @@ test("no answer after a try from home says that the server can't be reached", as
   await page.route(ANSWER, () => {});
   await button(page, "Try again").click();
   await expect(button(page, "Checking...")).toBeFocused();
-  await expect(title(page)).toHaveText("No answer from your server", { timeout: 25_000 });
+  await expect(title(page)).toHaveText("Your server didn't answer", { timeout: 25_000 });
   await expect(title(page)).toBeFocused();
   await expect(problem(page)).toContainText("rustfin outside-access status");
   // The answer before this one was another.
@@ -110,6 +115,40 @@ test("no answer after a try from home says that the server can't be reached", as
   await comeFrom(page, OUTSIDE);
   await button(page, "Try again").click();
   await expect(title(page)).toHaveText("It works");
+});
+
+test("one lost connection is no news", async ({ page, app }) => {
+  await comeFrom(page, AT_HOME);
+  await open(page, await newLink(app));
+  await expect(title(page)).toHaveText("This device is at home");
+  await comeFrom(page, OUTSIDE);
+  await page.route(ANSWER, (route) => route.abort(), { times: 1 });
+  await button(page, "Try again").click();
+  await expect(title(page)).toHaveText("It works");
+});
+
+test("loading the page again asks for the link, which still works", async ({ page, app }) => {
+  const link = await newLink(app);
+  await comeFrom(page, AT_HOME);
+  await open(page, link);
+  await expect(title(page)).toHaveText("This device is at home");
+  await page.reload();
+  await expect(title(page)).toHaveText("Open your link again");
+  await comeFrom(page, OUTSIDE);
+  await open(page, link);
+  await expect(title(page)).toHaveText("It works");
+});
+
+test("another refusal is a change", async ({ page, app }) => {
+  const errors = ["service_unavailable", "internal_server_error"];
+  await page.route(ANSWER, (route) =>
+    route.fulfill({ status: 503, json: { error: errors.shift(), message: "" } }),
+  );
+  await open(page, await newLink(app));
+  await expect(problem(page)).toContainText("The server is busy.");
+  await button(page, "Try again").click();
+  await expect(problem(page)).toContainText("Something went wrong on the server");
+  await expect(page.getByText("Nothing has changed yet.")).toHaveCount(0);
 });
 
 /** Every state of the page. */
@@ -133,7 +172,7 @@ async function* everyState(page: Page, app: Client) {
   await page.unroute(ANSWER);
   await page.route(ANSWER, (route) => route.abort());
   await open(page, link);
-  await expect(title(page)).toHaveText("No answer from your server");
+  await expect(title(page)).toHaveText("Your server didn't answer");
   yield "no answer";
   await page.unroute(ANSWER);
   await comeFrom(page, OUTSIDE_IPV6);
@@ -141,11 +180,12 @@ async function* everyState(page: Page, app: Client) {
   await expect(title(page)).toHaveText("It works");
   yield "it works";
   await newLink(app);
-  for (const dead of [link, "/outside-check"]) {
-    await open(page, dead);
-    await expect(title(page)).toHaveText("This link doesn't work any more");
-  }
+  await open(page, link);
+  await expect(title(page)).toHaveText("This link doesn't work any more");
   yield "a link that doesn't work";
+  await open(page, "/outside-check");
+  await expect(title(page)).toHaveText("Open your link again");
+  yield "no link";
 }
 
 for (const [size, layout] of [
