@@ -116,7 +116,7 @@ Tested means run in Chromium 160, Firefox 162, WebKit 27.2 (Playwright 1.66.0) o
 
 After `rustfin setup-code`, "not sure" gets in for 15 minutes and "outside" still doesn't. On the default network that lets in anyone who reaches the port over IPv6, with only the code in their way.
 
-From docs, not run: [rootless Docker](https://docs.docker.com/engine/security/rootless/troubleshoot/) doesn't pass the address on by default, and host networking shows the real one.
+From docs, not run: [rootless Docker](https://docs.docker.com/engine/security/rootless/troubleshoot/) doesn't pass the address on by default. Host networking shows the real one: `docker/smoke.sh` checks that over IPv4.
 
 So "private address means home" would open the setup page to the IPv6 internet. A proxy that adds no header and rewrites `Host` to an address still looks home ([the model breaks here](../flows/links-setup/README.md)); the setup code still protects the claim.
 
