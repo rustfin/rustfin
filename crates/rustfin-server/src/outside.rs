@@ -92,7 +92,7 @@ impl Problem {
                 "The server finds no way through a router to the internet, so nobody can reach it from outside. Check this machine's internet connection. It is also like this when a VPN on this machine takes everything that goes to the internet."
             }
             Self::SharedAddress => {
-                "Nobody can reach your home from outside: your provider or a second router has your home's IPv4 address, and this machine has no IPv6 address that stays. Ask your provider for an IPv4 address of your own or for IPv6, let the second router pass the port on, or use Tailscale. If your router passes every port on to one device (DMZ, exposed host), the server can't tell that from a shared address: switch that off, and open only the port in https.port."
+                "Nobody can reach your home from outside: your provider or a second router has your home's IPv4 address, and this machine has no IPv6 address that stays. Ask your provider for an IPv4 address of your own or for IPv6, put a second router of your own in bridge mode, or use Tailscale. If your router passes every port on to one device (DMZ, exposed host), the server can't tell that from a shared address: switch that off, and open only the port in https.port."
             }
             Self::RouterRefused => {
                 "Your router didn't open the port. Switch on UPnP or PCP in its settings, or open the port there yourself and set https.outside_access to by_hand. If neither works, use Tailscale. `rustfin outside-access status` shows what the router answered."
@@ -849,14 +849,17 @@ struct ShownRecord {
 }
 
 impl Shown {
-    fn new(settings: &settings::Https, https: &Https, state: State) -> Self {
+    fn new(settings: &settings::Https, https: &Https, state: State, now: i64) -> Self {
         let mode = settings.outside_access;
         let is_on = mode != OutsideAccess::Off;
         let name = settings.name.as_deref().filter(|_| is_on);
+        // The job can have failed for so long that it is over.
+        let in_use = state.in_use();
+        let in_use = in_use.filter(|held| held.counts_until.is_some_and(|end| end > now));
         let has_second = state.leads.over() == Some(Over::Ipv4);
         let open = match mode {
             OutsideAccess::Off => None,
-            OutsideAccess::On => state.in_use().map(|held| ShownOpen {
+            OutsideAccess::On => in_use.map(|held| ShownOpen {
                 over: held.opening.line.address.into(),
                 asked: Some(held.opening.asked()),
                 ends_at: held.opening.ends_at.and(held.counts_until),
@@ -906,7 +909,8 @@ impl Shown {
 )]
 async fn show(_by: OrKey<Admin>, Shared(app): Shared<App>) -> Json<Shown> {
     let state = app.outside.state().clone();
-    Json(Shown::new(&app.outside.settings, &app.https, state))
+    let now = app.clock.now();
+    Json(Shown::new(&app.outside.settings, &app.https, state, now))
 }
 
 /// `rustfin outside-access status`. From the settings and the server's file, so also while it doesn't run.
@@ -929,7 +933,8 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
         state.use_nothing();
     }
     let mut held = state.unused();
-    let shown = Shown::new(&settings.https, &Https::new(settings), state);
+    let now = clock::now();
+    let shown = Shown::new(&settings.https, &Https::new(settings), state, now);
     let mut text = String::new();
     let mut say = |line: fmt::Arguments| writeln!(text, "{line}").expect("a text takes everything");
 
@@ -1006,7 +1011,6 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
             say(format_args!("  {asked} over {over}: {said}"));
         }
     }
-    let now = clock::now();
     held.retain(|opening| !opening.is_over(now));
     for opening in &held {
         say(format_args!(
@@ -1148,7 +1152,7 @@ mod tests {
                 "way": way,
                 "ends_at": ends_at,
             },
-            "counts_until": used.then(|| ends_at.unwrap_or(5)),
+            "counts_until": used.then(|| ends_at.unwrap_or(clock::now() + HOUR)),
         })
     }
 
@@ -1302,6 +1306,11 @@ mod tests {
             .ask(&key, "GET /v1/outside-access", Value::Null)
             .await;
         assert_eq!(answer.body, expected);
+        server.app.clock.move_on(Duration::from_secs(60 * 60));
+        let answer = server
+            .ask(&key, "GET /v1/outside-access", Value::Null)
+            .await;
+        assert_eq!(answer.body["open"], Value::Null);
 
         server.app.outside.state().problem = Some(Problem::SharedAddress);
         let shared = json!({"kind": "outside_access_not_working", "problem": "shared_address"});
