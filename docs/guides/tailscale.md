@@ -2,8 +2,6 @@
 
 [Tailscale](https://tailscale.com) connects your own devices, wherever they are, as if they were on one network. Nothing is opened on your router, and it also works when your internet provider shares your address with other homes. Every device that should reach the server needs Tailscale.
 
-**The steps with Tailscale itself have not been tried yet.** They come from its documentation. What the server does with such visits was tried, see "How this was checked".
-
 First [install Tailscale](https://tailscale.com/docs/install) on the server's machine and on your devices, and sign in on each.
 
 There are two ways. You can use both.
@@ -64,9 +62,10 @@ Invite them to your Tailscale network, or [share only this machine](https://tail
 
 ## How this was checked
 
-On 2026-12-23 the real server got visits as `tailscale serve` passes them on, with the headers its [source code](https://github.com/tailscale/tailscale/blob/v1.106.6/ipn/ipnlocal/serve.go) shows for version 1.106.6, and visits straight from an address in Tailscale's range. With the settings above:
+On 2026-12-23, on a real Tailscale network with version 1.106.6, a Linux server followed both ways above, on other ports. The visits came from the server's own machine, over its Tailscale address and its `ts.net` name:
 
-- Through `serve` the cookie is marked `Secure`, changes are accepted, an invite link starts with the `https://` address, and the activity shows the device's own Tailscale address.
-- With `home_networks` such a device can set the server up, and there is no warning. Without it, setup is refused as "outside".
+- By address: setup is refused as "outside" without `home_networks`, and open with it.
+- Through `serve`: the certificate is valid, sign-in works and its cookie is marked `Secure`, the activity shows the Tailscale address, an invite link starts with the `https://` address, and live updates arrive. Without `trusted_proxies` the server can't place the visitor, and the log says which setting is missing.
+- `sudo tailscale serve --https=… off` left everything as it was before.
 
-Not tried yet: Tailscale itself, on a real network.
+Not tried yet: a phone or another machine as the visitor, a machine shared with someone else, and Tailscale on Windows or a Mac.
