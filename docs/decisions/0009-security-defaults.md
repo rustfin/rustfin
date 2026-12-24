@@ -72,9 +72,9 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | A backup file is treated as hostile; FFmpeg path never comes from it or `/v1` | A path to a program runs any program |
 | The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere. A token is saved with its DNS host, never goes to another one, and doesn't count without it |
 | The server removes only DNS records that are exactly as it made them, at the DNS host where it made them, and writes them down before it makes them | A domain has other things on it, and a crash must not make it forget. One that was edited, or that another server made, can be what the owner wants. So can one that was gone or refused, and then turns up |
-| Of what the DNS host answers, only the status and the code are kept | Its words can repeat the token, in a form that no search finds |
+| Of what the DNS host answers, only the status and, from JSON, the code are kept | Its words can repeat the token, in a form that no search finds |
 | No first certificate while the name is taken | It would be for a name that doesn't lead here, and each try counts for the limits of Let's Encrypt |
-| A restart doesn't end the wait after a failed try for a certificate | Restarts in a row would use up those limits. A new token does end it: the wish for a run is saved, so an older run that fails later can't undo it |
+| A restart doesn't end the wait after a failed try for a certificate | Restarts in a row would use up those limits. A new token does end it, and so do other settings for HTTPS, because the failure says nothing about those: the wish for a run is saved, so an older run that fails later can't undo it |
 | A certificate for every name beside the server's | The public list of certificates would give the server away |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |
 

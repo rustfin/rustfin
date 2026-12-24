@@ -68,9 +68,9 @@ These steps follow from how the server works. They have not been tried with a re
 
 ## When it doesn't work
 
-`GET /v1/https` names each problem and says what to do. After a restart it still has the problems from before, until the server has tried again or you gave it a new token. `GET /v1/jobs` has more when one of the two jobs failed: `renew the certificate` and `keep the server's name right`. From Let's Encrypt that is what it said. From the DNS host it is only the status and the code of its answer, because the words can repeat your token. A failed job tries again after 1 minute, then waits longer each time: up to an hour for the certificate, and up to 5 minutes for the name.
+`GET /v1/https` names each problem and says what to do. After a restart it still has the problems from before, until the server has tried again, unless you changed the token or a setting of HTTPS. `GET /v1/jobs` has more when one of the two jobs failed: `renew the certificate` and `keep the server's name right`. From Let's Encrypt that is what it said. From the DNS host it is only the status and the code of its answer, because the words can repeat your token. A failed job tries again after 1 minute, then waits longer each time: up to an hour for the certificate, and up to 5 minutes for the name.
 
-A restart doesn't shorten the wait for the certificate, because Let's Encrypt limits how often a domain may ask. `rustfin https` with a restart does, and so does a token saved through `/v1`, also when a try with the old token still goes on. After any other change, such as removing the record that was in the way, it can take up to an hour. Or start the job yourself: `POST /v1/jobs/renew%20the%20certificate/start`.
+A restart doesn't shorten the wait for the certificate, because Let's Encrypt limits how often a domain may ask. These do: `rustfin https` with a restart, another setting `https.*` or a new file `dns-token` with a restart, and a token saved through `/v1`, also when a try with the old token still goes on. After any other change, such as removing the record that was in the way, it can take up to an hour. Or start the job yourself: `POST /v1/jobs/renew%20the%20certificate/start`.
 
 | What you see | What it is |
 |---|---|
