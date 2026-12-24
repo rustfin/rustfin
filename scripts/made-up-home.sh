@@ -1257,12 +1257,9 @@ answers_lost() {
   until_true shows '.open == null'
 }
 
-by_hand() {
-  echo "== the owner opens the port, with a server that must not ask the router"
-  program_home_starts $ipv4 yes
-  rm "$folder/config/secrets/dns-token"
-  router_starts yes yes
-  # Counted before anything else sees them. The last one is the page of miniupnpd's UPnP.
+# Counts what asks the router for something, before anything else sees it. The last one is the page of miniupnpd's
+# UPnP.
+counts_questions() {
   at router nft -f - <<'RULES'
 table inet count {
   chain asked {
@@ -1272,6 +1269,37 @@ table inet count {
   }
 }
 RULES
+}
+asked_nothing() {
+  [ "$(at router nft list table inet count | grep -c "packets 0 ")" = 2 ] || fail "it asked the router: $(at router nft list table inet count)"
+}
+
+by_hand_after_a_crash() {
+  echo "== a crash, and then the owner opens the same port, with a rule that looks like the server's"
+  program_home_starts $ipv4 no
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_open || fail "it didn't open"
+  is_killed
+  counts_questions
+  starts by_hand
+  signs_in
+  looks_again
+  is_so '.open.over == "ipv4" and .open.asked == null and .may_be_open'
+  [[ $(rustfin outside-access status) == *"so that ends by itself"* ]] || fail "status"
+  stops
+  is_open || fail "it closed the port of the owner"
+  asked_nothing
+}
+
+by_hand() {
+  echo "== the owner opens the port, with a server that must not ask the router"
+  program_home_starts $ipv4 yes
+  rm "$folder/config/secrets/dns-token"
+  router_starts yes yes
+  counts_questions
   at router nft add rule inet filter prerouting ip daddr $ipv4 tcp dport 8421 dnat ip to $home_address
   at router nft insert rule inet filter forward tcp dport 8421 accept
   starts by_hand
@@ -1283,7 +1311,7 @@ RULES
   grep -q "  $second A $home_address" "$folder/shown" || fail "status doesn't show the records"
   visitor_uses 9.0.77.2
   stops
-  [ "$(at router nft list table inet count | grep -c "packets 0 ")" = 2 ] || fail "it asked the router: $(at router nft list table inet count)"
+  asked_nothing
 
   echo "   in a container with a network of its own"
   container=yes starts on
@@ -1291,7 +1319,7 @@ RULES
   until_true shows '.problem.problem == "needs_host_network"'
   warns needs_host_network || fail "it warns: $(v1 GET warnings)"
   stops
-  [ "$(at router nft list table inet count | grep -c "packets 0 ")" = 2 ] || fail "it asked the router: $(at router nft list table inet count)"
+  asked_nothing
 
   echo "   shared, with IPv6"
   provider_shares
@@ -1425,6 +1453,7 @@ runs another_program
 runs cut_off
 runs with_everything_off
 runs by_hand
+runs by_hand_after_a_crash
 runs slow_router 7
 runs slow_router 2
 runs dns_host_silent

@@ -44,7 +44,7 @@ export interface OutsideAccess {
   records: OutsideAccessRecord[];
   /**
      * Always leads to the server at home. Some routers don't let devices at home use the other one. None: no
-     * DNS record is needed for it now, so nothing leads there.
+     * DNS record is needed for it now, so nothing leads there, or your own certificate isn't for this name.
      * @nullable
      */
   second_address?: string | null;

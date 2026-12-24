@@ -9242,7 +9242,7 @@
               "string",
               "null"
             ],
-            "description": "Always leads to the server at home. Some routers don't let devices at home use the other one. None: no\nDNS record is needed for it now, so nothing leads there."
+            "description": "Always leads to the server at home. Some routers don't let devices at home use the other one. None: no\nDNS record is needed for it now, so nothing leads there, or your own certificate isn't for this name."
           },
           "sharing": {
             "oneOf": [

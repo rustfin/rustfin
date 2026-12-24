@@ -75,7 +75,7 @@ If it says that the server can't tell where the device is, with Wi-Fi off too, t
 | IPv6 | Over IPv6 to the server's public address, over IPv4 to the server at home | Not needed, no record |
 | Nothing | The server at home | Not needed, no record |
 
-Not every router lets devices at home use the public address. If the first name doesn't open at home, use the second one. A certificate of your own has to be for both names: `*.example.com` is.
+Not every router lets devices at home use the public address. If the first name doesn't open at home, use the second one. A certificate of your own has to be for both names: `*.example.com` is. If it isn't, `status` says so and leaves the second address out.
 
 With a token for your DNS the server makes these records. Without one, `status` shows them, and you make them yourself.
 
@@ -89,7 +89,7 @@ If your router doesn't open ports for devices, or you don't want it to:
 2. On your router, let TCP port 8421 in to this machine: over IPv4 a port forwarding to its address at home, port 8421. Over IPv6 a firewall rule that allows this port to its IPv6 address.
 3. Restart the server.
 
-The server then asks the router for nothing. It still finds out your public address, so that the name leads there. It can't see whether the router lets anyone in: [check it on a phone](#check-it-on-a-phone).
+The server then asks the router for nothing, not even to close what it opened itself before a crash: that ends by itself within the hour. It still finds out your public address, so that the name leads there. It can't see whether the router lets anyone in: [check it on a phone](#check-it-on-a-phone).
 
 **With two routers in a row,** open the port on both: on the first one to the second, on the second one to this machine. It only works when the port is open on every router on the way, and never when your provider shares your address with other homes. The server can't tell these two apart. It takes your word, leads the name to your public address, and `status` says so. If this machine also has an IPv6 address that stays, it uses that one.
 

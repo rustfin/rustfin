@@ -825,6 +825,10 @@ impl Outside {
     }
 
     async fn close_unused(&self, app: &App) {
+        // What looks like ours in the router's list can be the rule that the owner made. Ours ends by itself.
+        if self.mode() == OutsideAccess::ByHand {
+            return;
+        }
         let (is_open, unused) = {
             let state = self.state();
             (state.in_use().is_some(), state.unused())
@@ -873,6 +877,10 @@ impl Outside {
     pub async fn close_at_stop(&self, clock: Clock, at_most: Duration) {
         let mut stopping = self.stopping.subscribe();
         let _ = stopping.wait_for(|is_stopping| *is_stopping).await;
+        // As in `close_unused`.
+        if self.mode() == OutsideAccess::ByHand {
+            return;
+        }
         let closing = async {
             // The job lets go of it once the router has answered what it was asked already.
             let _alone = self.working.lock().await;
@@ -948,7 +956,7 @@ struct Shown {
     /// Where to open the server from outside, such as `https://tv.example.com:8421`. None: the mode is `off`.
     address: Option<String>,
     /// Always leads to the server at home. Some routers don't let devices at home use the other one. None: no
-    /// DNS record is needed for it now, so nothing leads there.
+    /// DNS record is needed for it now, so nothing leads there, or your own certificate isn't for this name.
     second_address: Option<String>,
     /// How people get in. None: they don't. By hand it is the server's best guess: it can't see what the
     /// router does.
@@ -1022,7 +1030,9 @@ impl Shown {
             address: address(settings),
             second_address: name
                 .filter(|_| is_on && has_second)
-                .map(|name| https::address(&second_name(name), settings.port)),
+                .map(second_name)
+                .filter(|second| https::own_certificate_is_for(settings, second))
+                .map(|second| https::address(&second, settings.port)),
             open,
             sharing: state.sharing.filter(|_| is_on),
             problem: state.problem.map(|problem| ShownProblem {
@@ -1137,6 +1147,13 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
                 say(format_args!(
                     "At home, if that doesn't open there: {address}"
                 ));
+            } else if open.over == Over::Ipv4
+                && let Some(name) = &settings.https.name
+            {
+                let second = second_name(name);
+                say(format_args!(
+                    "Some routers don't let devices at home use that address. {second} would lead them here, but your own certificate isn't for that name. Get one for both, or for every name beside it."
+                ));
             }
             if open.asked.is_none()
                 && open.over == Over::Ipv4
@@ -1156,7 +1173,7 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
             say(format_args!("{}", problem.message));
         }
     }
-    // By hand and when it is off, the router was only asked to close something.
+    // When it is off, the router was only asked to close something.
     if !shown.answers.is_empty() && !is_new && mode == OutsideAccess::On {
         say(format_args!(
             "What the router refused when it was last asked:"
@@ -1166,7 +1183,9 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
             say(format_args!("  {asked} over {over}: {said}"));
         }
     }
-    let next = if runs && !is_new {
+    let next = if mode == OutsideAccess::ByHand && !(runs && is_new) {
+        "By hand the server asks the router for nothing, so that ends by itself."
+    } else if runs && !is_new {
         "The server goes on trying to close that."
     } else if mode == OutsideAccess::On {
         "At its next start the server goes on using that, or closes it."
@@ -1626,6 +1645,20 @@ mod tests {
             let state = serde_json::from_value(state.clone()).unwrap();
             status(&settings, state, runs, has_token)
         };
+        // The owner's own certificate.
+        let path = folder.path().join("own.pem");
+        for (made_for, is_shown) in [("tv.example.com", false), ("*.example.com", true)] {
+            fs::write(&path, https::tests::made(made_for, 30).0).unwrap();
+            let mut settings = testing::settings(folder.path(), &Http::default());
+            settings.https = settings::Https {
+                certificate: Some(path.clone()),
+                ..named(OutsideAccess::On)
+            };
+            let state = serde_json::from_value(open.clone()).unwrap();
+            let said = status(&settings, state, true, false);
+            assert_eq!(said.contains("https://tv-home."), is_shown, "{said}");
+            assert_eq!(said.contains("isn't for that name"), !is_shown, "{said}");
+        }
         let end = clock::show(end);
         let is_open = format!(
             "The router has TCP port 8421 open over IPv4 (asked with UPnP). It closes at {end} UTC"
@@ -1653,11 +1686,17 @@ mod tests {
                 changed.contains("A restart of the server closes that."),
                 "{changed}"
             );
-            let stopped = said(mode, &open, false, true);
-            assert!(
-                stopped.contains("closes that at its next start"),
-                "{stopped}"
-            );
+        }
+        let stopped = said(OutsideAccess::Off, &open, false, true);
+        assert!(
+            stopped.contains("closes that at its next start"),
+            "{stopped}"
+        );
+        let left = json!({"mode": "by_hand", "held": open["held"]});
+        for (state, runs) in [(&left, true), (&left, false), (&open, false)] {
+            let by_hand = said(OutsideAccess::ByHand, state, runs, true);
+            assert!(by_hand.contains(&may_be_open), "{by_hand}");
+            assert!(by_hand.contains("so that ends by itself"), "{by_hand}");
         }
         let stopped = said(OutsideAccess::On, &json!({"mode": "on"}), false, true);
         assert!(

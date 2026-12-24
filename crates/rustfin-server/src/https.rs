@@ -1039,6 +1039,16 @@ fn records_for(name: &str, home: Option<Ipv4Addr>, leads: Leads) -> Result<Vec<R
     })
 }
 
+/// Whether the owner's own certificate, if there is one, is also for this name. Ours is for every name beside the
+/// server's.
+pub fn own_certificate_is_for(settings: &settings::Https, name: &str) -> bool {
+    settings.certificate.as_ref().is_none_or(|path| {
+        let chain = fs::read(path).unwrap_or_default();
+        let certificate = Certificate::read(CertificateFrom::OwnFiles, &chain);
+        certificate.is_ok_and(|certificate| certificate.is_for(name))
+    })
+}
+
 /// Leaves out the port that browsers use by themselves.
 pub fn address(name: &str, port: u16) -> String {
     match port {
