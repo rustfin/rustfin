@@ -83,4 +83,8 @@ A restart doesn't shorten the wait for the certificate, because Let's Encrypt li
 
 ## How this was checked
 
-`scripts/check-https.sh` runs the real server in a closed-off network on Linux, with a test certificate authority and a stand-in for Cloudflare. A real phone opened a name of this kind in [trial 2](../trials/02-https-at-home.md), with an early prototype. That one also got a certificate from the real Let's Encrypt with a real Cloudflare token that had only "DNS: Edit" for one zone, and it looked the zone up the same way. `docker/smoke.sh` tries HTTPS in Docker with certificate files on every build, with `-p` and with host networking, on Intel/AMD and ARM. Not tried yet: the server itself with the real Let's Encrypt and Cloudflare, a container with a token, and a router that blocks the name.
+`scripts/check-https.sh` runs the real server in a closed-off network on Linux, with a test certificate authority and a stand-in for Cloudflare. `docker/smoke.sh` tries HTTPS in Docker with certificate files on every build, with `-p` and with host networking, on Intel/AMD and ARM.
+
+On 2026-12-24 the server itself ran with the real Let's Encrypt and Cloudflare, with a token that had only "DNS: Edit" for one zone. It had its certificate 14 seconds after the start, and `curl` trusted it. A wrong token was refused, the record moved with a new name, and without a name nothing was left at Cloudflare. A real phone opened a name of this kind in [trial 2](../trials/02-https-at-home.md), with an early prototype.
+
+Not tried yet: this version on a phone, renewal weeks later, a container with a token, and a router that blocks the name.
