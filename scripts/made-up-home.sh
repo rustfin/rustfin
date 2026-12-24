@@ -781,6 +781,13 @@ second_name_taken() {
   until_true has_ended "keep the server's name right"
   looks_again
   [[ $(rustfin outside-access status) == *"The DNS records aren't as they should be"* ]] || fail "status"
+
+  echo "   and after a restart it opens the port again"
+  stops
+  starts on
+  signs_in
+  opens_again() { looks_again && shows '.open.over == "ipv4"'; }
+  until_true opens_again
 }
 
 shared_with_ipv6() {

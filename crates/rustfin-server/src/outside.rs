@@ -567,6 +567,11 @@ impl Outside {
         if !self.dns_is_right(app, in_use.is_none()).await? {
             return Ok(match in_use {
                 Some(leads) => (leads, None),
+                // The records can be wrong for outside only, as when someone else has the second name. Those for
+                // home are asked for then, or nothing would ever be opened again.
+                None if app.https.has_records(self.leads()) == Some(false) => {
+                    (Leads::Home, Some(Problem::HttpsNotWorking))
+                }
                 None => (self.leads(), Some(Problem::HttpsNotWorking)),
             });
         }
