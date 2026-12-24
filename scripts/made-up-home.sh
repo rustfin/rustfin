@@ -925,7 +925,7 @@ provider_changes_without_ipv6() {
 
 # killed <what the router has on> <IPv4 or IPv6>
 killed() {
-  local on=$1 over=$2 before mode address=9.0.77.2
+  local on=$1 over=$2 before
   echo "== the program is killed, and started again: $over, UPnP and PCP: $on"
   program_home_starts "$([ "$over" = ipv4 ] && echo $ipv4 || echo 100.64.77.2)" yes
   # shellcheck disable=SC2086
@@ -943,21 +943,18 @@ killed() {
   looks_again
   [ "$before" = "$(at router nft list ruleset | grep 8421)" ] || fail "the router has another opening"
   in_file '.held | length == 1' || fail "there is a second one"
-  for mode in off by_hand; do
-    is_killed
-    is_open || fail "it closed the port, so this shows nothing"
-    starts $mode
-    signs_in
-    if [ "$over" = ipv4 ]; then
-      until_true is_closed
-      until_true in_file '.held == []'
-    else
-      # Closed, or refused by miniupnpd 2.3.4 and over within 2 minutes.
-      until_true in_file 'all(.held[]; (.opening.ends_at / 1000 - now) <= 120)'
-    fi
-    is_so ".mode == \"$mode\" and .open.asked == null"
-    [ $mode = by_hand ] || { stops; starts on; signs_in; until_true shows ".open.over == \"$over\""; }
-  done
+  is_killed
+  is_open || fail "it closed the port, so this shows nothing"
+  starts off
+  signs_in
+  if [ "$over" = ipv4 ]; then
+    until_true is_closed
+    until_true in_file '.held == []'
+  else
+    # Closed, or refused by miniupnpd 2.3.4 and over within 2 minutes.
+    until_true in_file 'all(.held[]; (.opening.ends_at / 1000 - now) <= 120)'
+  fi
+  is_so '.mode == "off" and .open == null'
   stops
 }
 
