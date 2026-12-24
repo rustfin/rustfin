@@ -45,7 +45,7 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Fuzzing | [Schemathesis](https://pypi.org/project/schemathesis/) (`uvx`), [proptest](https://crates.io/crates/proptest) | 4.36.4 MIT, 2026-12-19; 1.12.0 MIT/Apache-2.0, 2026-10-10 | run | `cargo-fuzz`: needs a nightly compiler |
 | Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | compiled (a staging run used `ring`) | |
 | DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | compiled | Own Cloudflare client: kept as fallback |
-| Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | compiled | `portmapper`: first UPnP mapping takes any free outside port |
+| Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | run, with miniupnpd 2.3.4 and 2.3.10 | `portmapper`: first UPnP mapping takes any free outside port |
 | Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | run | Nothing already used makes HTTPS requests |
 | Comparing versions | [semver](https://crates.io/crates/semver) (`serde`) | 1.0.28, MIT/Apache-2.0, 2026-04-04 | run | Our own: the order of betas is easy to get wrong |
 | Backup archive | [zip](https://crates.io/crates/zip) (`deflate` only) | 9.10.0, MIT, 2026-12-18 | compiled | |
@@ -93,7 +93,16 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - Renew certificates when the authority says (ARI, `Account::renewal_info`) or at 2/3 of the lifetime, never after a fixed number of days: Let's Encrypt's default drops from 90 to 64 days on 2027-02-10, then 45 in 2028 ([notice](https://letsencrypt.org/2026/10/07/64-day-certs.html)).
 - Store and reuse the ACME account.
 - Do not plan on DNS-PERSIST-01: [paused](https://community.letsencrypt.org/t/is-there-a-current-timeline-for-dns-persist-01-in-production/254629/2) with no date.
-- `crab_nat` must be told the router's address; on Linux read the routing table.
+- `crab_nat` must be told the router's address; on Linux read the routing table. An `fe80::` address also needs the number of the network card.
+- `crab_nat` opens another outside port without an error when the one we ask for is taken: compare `external_port()`.
+- `crab_nat` and `igd-next` wait too long for a home where nothing answers. `crab_nat` takes its times as an argument. `igd-next` has a fixed 10 seconds for each request after the search: put a time limit around it.
+- `igd-next` takes the first device that answers its search, and any device at home can answer. Compare its address with the default gateway's, and also send the search to the gateway alone (`broadcast_address`), or a faster device hides the router.
+- `igd-next` never finds miniupnpd's IPv6 service by itself. miniupnpd answers from its `fe80::` address and names its public one, and the library drops an answer that names another address. Read that address first and put it in `allowed_gateway_ips`.
+- UPnP openings for IPv6 (pinholes) are only for the address that asks: miniupnpd refuses with 606 when the request comes from an `fe80::` address, or over IPv4. `igd-next` can't choose the address it sends from, so this fails on a machine that sends from temporary addresses. PCP can choose, and comes first.
+- `igd-next`'s errors can hold a whole answer of the router: cut them before showing or logging.
+- miniupnpd 2.3.4 (Ubuntu 24.04) refuses to end an IPv6 opening over PCP once it was renewed: "not authorized". It does take a shorter time, 2 minutes at least. 2.3.10 ends it at once.
+- miniupnpd names no outside address when it has a private one: empty over UPnP, "network failure" over NAT-PMP. The router in [trial 8](../trials/08-outside-access.md) does the same.
+- A router's firewall that refuses with "administratively prohibited" would look like a shared address in the check with a TTL of 1, because Linux reports both as "no route to host". Known from Linux's list of errors, not tried.
 
 ### Logs and settings
 
@@ -153,7 +162,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 
 ## Consequences
 
-- `zxcvbn` must pass `cargo deny` when added. The certificate, DNS, router and `zip` crates have not been run with these settings.
+- `zxcvbn` must pass `cargo deny` when added. The certificate, DNS and `zip` crates have not been run with these settings.
 - reqwest with rustls made the release program 5.3 MB larger: 24.3 MB instead of 19.1 MB (2026-12-22, x86-64).
 - The ARM build is not measured (`aws-lc-sys` compiles C). Try it in the first piece.
 - Live updates are not tried on a real iPhone or through nginx, Caddy or Traefik.

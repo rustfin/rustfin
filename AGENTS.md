@@ -22,6 +22,7 @@ cargo deny check        # licenses, bans, sources, advisories (cargo install --l
 cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
 cargo run -- openapi > api/openapi.json   # write the description again after a change to /v1 (a test compares them)
 scripts/check-api.sh    # look for answers the description doesn't mention, on a server of its own (needs uv)
+scripts/made-up-home.sh # try router.rs in a made-up home with a real router program (needs Linux, sudo and miniupnpd)
 ```
 
 The toolkit and the web app need [Bun](https://bun.sh), in the version `package.json` names. Run `bun install` once, then in `toolkit/`:
@@ -43,7 +44,7 @@ bun run dev             # shows changes while you type; start the server too (`c
 bunx --bun playwright install --with-deps   # once, the browsers for e2e
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `web` (everything for the web app above), `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`, `scripts/made-up-home.sh`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `web` (everything for the web app above), `audit` and `deny`.
 
 `.github/workflows/build.yml` builds the web app, then the Linux program with it inside and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
 
@@ -89,6 +90,7 @@ docker build -t rustfin docker
   | `src/clock.rs` | The time, which tests can move |
   | `src/testing.rs` | For tests of routes: a server with a real database, a first admin (or none yet) and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
+  | `src/router.rs` | This machine's place in its network, whether the home shares its IPv4 address, and asking the router to open, renew and close a port. Nothing uses it yet |
   | `src/live.rs` | `/v1/live`, the live updates |
   | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1`, `/s` and `/health` |
   | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table, and their routes |
