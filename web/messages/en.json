@@ -69,6 +69,7 @@
   "restore_gone_names": "Joined after the backup, so they will be gone: {names}.",
   "restore_gone_count": "Accounts that are newer than the backup, and will be gone: {count}.",
   "restore_no_list": "This server has no list of who may do what now. So every account is off until an admin allows it, and all API keys stop working.",
+  "restore_dns_token": "The server of this backup had HTTPS with a token for its domain's DNS, which is never in a backup. To have HTTPS here, run this on the server's machine after the restore: `rustfin https`.",
   "restore_question": "Since {time}, was anyone removed, or was anything taken away from anyone?",
   "restore_question_hint": "The server knows of no change after that. Whatever you answer, all API keys stop working.",
   "restore_answer_no": "No",

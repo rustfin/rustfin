@@ -45,6 +45,7 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Fuzzing | [Schemathesis](https://pypi.org/project/schemathesis/) (`uvx`), [proptest](https://crates.io/crates/proptest) | 4.36.4 MIT, 2026-12-19; 1.12.0 MIT/Apache-2.0, 2026-10-10 | run | `cargo-fuzz`: needs a nightly compiler |
 | Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | run | |
 | Reading a certificate | [x509-parser](https://crates.io/crates/x509-parser) | 0.18, MIT/Apache-2.0 | run | `rustls`: checks the key and the name, but doesn't give the dates |
+| Certificates for tests | [rcgen](https://crates.io/crates/rcgen) | 0.14, MIT/Apache-2.0 | run | Files made beforehand: they end one day. It is in the tree already, through `instant-acme` |
 | DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | run, with a stand-in for Cloudflare | Own Cloudflare client: kept as fallback |
 | Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | run, with miniupnpd 2.3.4 and 2.3.10 | `portmapper`: first UPnP mapping takes any free outside port |
 | QR code in the terminal | [qrcode](https://crates.io/crates/qrcode) (no default features) | 0.15.0, MIT/Apache-2.0 | run, read back with OpenCV and `zbarimg` | |
