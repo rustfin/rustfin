@@ -853,7 +853,7 @@ mod tests {
     /// These work without the switch number, and for a household also while nobody is picked.
     const FROM_ANY_SCREEN: [&str; 2] = ["GET /v1/me", "POST /v1/sign-out"];
     /// An API key may call these, and nothing else.
-    const FOR_KEYS: [&str; 16] = [
+    const FOR_KEYS: [&str; 17] = [
         "GET /v1/live",
         "GET /v1/me",
         "GET /v1/libraries",

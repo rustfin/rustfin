@@ -181,7 +181,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - HTTPS at home (`dns-update`, `instant-acme`, TLS in `axum-server`) made it 19.5 MB larger: 44.2 MB instead of 24.6 MB (2026-12-23, x86-64). About 8 MB of the program's code was `dns-update`, which brings every DNS host it knows (`cargo bloat`, an estimate).
 - So a release build has `lto = "fat"` and `codegen-units = 1`: 28.0 MB instead of 44.2 MB for the same code. `lto = "thin"` saved nothing. The build takes longer: 264 seconds instead of 166 on one machine, side by side. On GitHub's runners it is not measured yet.
 - The ARM build is not measured (`aws-lc-sys` compiles C). Try it in the first piece.
-- Live updates are not tried on a real iPhone or through nginx, Caddy or Traefik.
+- Live updates arrive at once through Caddy 2.11.9, nginx 1.24.0 and Traefik 3.8.3, and stayed open for the 200 seconds of the test, over HTTP/1.1 and HTTP/2 (2026-12-23, see the [guide](../guides/reverse-proxy.md#how-this-was-checked)). They are not tried on a real iPhone.
 - `dns-update` is young. Fallback: our own Cloudflare-only client.
 - `dns-update` reads an answer of any length, for up to 10 seconds. A DNS host that sends one without an end can fill the memory. Only the DNS host itself could do that, over a checked HTTPS connection, so we accept it.
 - FFmpeg is not in the image until stage 2 ([0003](0003-ffmpeg.md)).

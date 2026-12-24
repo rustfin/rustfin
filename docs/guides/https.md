@@ -53,12 +53,12 @@ The DNS is yours to set then, unless you also give the server a name and a token
 
 ## In Docker
 
-These steps follow from how the server works. They have not been tried with a real container yet.
-
 - Attach a folder or volume to `/config`: the certificate and the token are in it.
 - Let port 8421 through: `-p 8421:8421`.
-- The server can't know the machine's address from inside. Set it: `-e RUSTFIN_HTTPS__HOME_ADDRESS=192.168.1.10`. With host networking you don't have to.
-- `docker exec -it <container> rustfin https` asks for the name and the token.
+- The server can't know the machine's address from inside. Set it: `-e RUSTFIN_HTTPS__HOME_ADDRESS=192.168.1.10`.
+- With host networking (`--network host`) you need neither of these two.
+- For a certificate of your own, attach its folder too, such as `-v /path/to/files:/own:ro`, and name the files as the container sees them: `-e RUSTFIN_HTTPS__CERTIFICATE=/own/certificate.pem -e RUSTFIN_HTTPS__KEY=/own/key.pem`. The container's user, 1000 unless you set another, has to be able to read them.
+- `docker exec -it <container> rustfin https` asks for the name and the token. This one step has not been tried in a container yet.
 
 ## Good to know
 
@@ -83,4 +83,4 @@ A restart doesn't shorten the wait for the certificate, because Let's Encrypt li
 
 ## How this was checked
 
-`scripts/check-https.sh` runs the real server in a closed-off network on Linux, with a test certificate authority and a stand-in for Cloudflare. A real phone opened a name of this kind in [trial 2](../trials/02-https-at-home.md), with an early prototype. That one also got a certificate from the real Let's Encrypt with a real Cloudflare token that had only "DNS: Edit" for one zone, and it looked the zone up the same way. Not tried yet: the server itself with the real Let's Encrypt and Cloudflare, and a router that blocks the name.
+`scripts/check-https.sh` runs the real server in a closed-off network on Linux, with a test certificate authority and a stand-in for Cloudflare. A real phone opened a name of this kind in [trial 2](../trials/02-https-at-home.md), with an early prototype. That one also got a certificate from the real Let's Encrypt with a real Cloudflare token that had only "DNS: Edit" for one zone, and it looked the zone up the same way. `docker/smoke.sh` tries HTTPS in Docker with certificate files on every build, with `-p` and with host networking, on Intel/AMD and ARM. Not tried yet: the server itself with the real Let's Encrypt and Cloudflare, a container with a token, and a router that blocks the name.
