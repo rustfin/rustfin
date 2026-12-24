@@ -15,7 +15,7 @@ folder=$(mktemp -d)
 export folder
 names="home phone router provider outside"
 trap 'home_ends; rm -rf "$folder"' EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' HUP INT PIPE TERM
 
 # at <who> <command>: runs it there, as root.
 at() {
@@ -226,23 +226,40 @@ opens() {
   visit not "$3"
   step home "open $1" ".opened | (.way | $2) and .ends_at"
   visit reached "$3"
-  step home renew ".refusal == null and .lasts > 3000 and .lasts <= 3600"
+  step home renew "$again"
   visit reached "$3"
+  closes "$1" "$3"
+}
+
+# closes <ipv4, ipv6 or nat_pmp> <address>
+closes() {
   step home close "true"
-  if jq -e ".refusal" "$folder/answer" >/dev/null; then
+  if jq -e ".[0].refusal" "$folder/answer" >/dev/null; then
     # miniupnpd 2.3.4 with PCP over IPv6: see router.rs. Then it has to say that, and when it ends.
-    jq -e '.way.pcp and .refusal.said and .lasts <= 120' "$folder/answer" >/dev/null || fail "close"
-    echo "   this miniupnpd doesn't close it at once: $(jq -c .refusal "$folder/answer")"
-    visit reached "$3"
+    [ "$1" = ipv6 ] || fail "close"
+    jq -e '.[0] | .way.pcp and .refusal.said and .lasts <= 120' "$folder/answer" >/dev/null || fail "close"
+    echo "   this miniupnpd doesn't close it at once: $(jq -c ".[0].refusal" "$folder/answer")"
+    visit reached "$2"
+    # Another try must not make it last longer.
+    sleep 3
+    step home close '.[0] | .refusal.said and .lasts <= 117'
   else
-    visit not "$3"
+    visit not "$2"
   fi
 }
+
+# Whether the router has the port open for anyone.
+is_open() { at router nft list ruleset | grep -q 8421; }
 
 ipv4=9.0.77.2 ipv6="[2001:db8:77:1::2]"
 own='.address == "9.0.77.2" and .sharing == "own"'
 shared='.address == "9.0.88.2" and .sharing == "shared"'
+not_known='.address == null and .sharing == "not_known"'
 refused='.opened == null and (.refusals | length) == '
+again='.[0] | .refusal == null and .lasts > 3000 and .lasts <= 3600'
+
+# The internet can't tell this home its address any more.
+trace_ends() { at outside ip addr del 1.1.1.1/32 dev lo; }
 
 # with_own_address <ipv6: yes or no>
 with_own_address() {
@@ -253,17 +270,112 @@ with_own_address() {
   opens ipv4 '. == "upnp"' $ipv4
   opens nat_pmp '. == "nat_pmp"' $ipv4
   if [ "$1" = yes ]; then opens ipv6 .pcp "$ipv6"; else step home home ".ipv6 == null"; fi
+  trace_ends
+  step home look "$own"
   home_ends
 }
 
-# with_shared_address <what is in front of the router> <the router's outside address> [another setting of miniupnpd]
+# with_shared_address <what is in front of the router> <the router's outside address>
 with_shared_address() {
   echo "== $1"
   home_starts "$2" yes
-  router_starts yes yes "${3:-}"
+  router_starts yes yes
   step home look "$shared"
-  [ -n "${3:-}" ] || step home "open ipv4" "$refused 3"
+  step home "open ipv4" "$refused 3 and .maybe_open == []"
   opens ipv6 .pcp "$ipv6"
+  trace_ends
+  step home look "$not_known"
+  home_ends
+}
+
+with_a_wrong_name() {
+  echo "== a router that names an address it doesn't have"
+  home_starts $ipv4 no
+  router_starts yes yes ext_ip=9.0.55.5
+  step home look '.address == "9.0.77.2" and .sharing == "shared"'
+  trace_ends
+  step home look '.address == "9.0.55.5" and .sharing == "shared"'
+  home_ends
+}
+
+with_a_vpn() {
+  echo "== a VPN on this machine takes what goes to the internet"
+  home_starts $ipv4 no
+  link home tunnel outside tunnel
+  at home ip addr add 9.0.99.9/24 dev tunnel
+  at outside ip addr add 9.0.99.1/24 dev tunnel
+  at home ip route add default via 9.0.99.1 table 99
+  at home ip rule add table 99 priority 20
+  at home ip rule add table main suppress_prefixlength 0 priority 10
+  step home look "$not_known"
+  router_starts yes yes
+  step home look '.address == "9.0.77.2" and .sharing == "not_known"'
+  home_ends
+}
+
+with_a_new_address() {
+  echo "== this machine gets another address, and another device the old one"
+  home_starts $ipv4 no
+  router_starts yes yes
+  for kind in ipv4 nat_pmp; do
+    step home "open $kind" .opened
+    at home ip addr flush dev eth0
+    at phone ip addr add 10.77.0.2/24 dev eth0
+    at home ip addr add 10.77.0.9/24 dev eth0
+    at home ip route add default via 10.77.0.1
+    for what in renew close; do
+      step home $what '.[0] | (.refusal.said | test("sends from 10.77.0.9")) and .lasts > 3000'
+    done
+    is_open || fail "the router closed it"
+    at phone ip addr del 10.77.0.2/24 dev eth0
+    at home ip addr flush dev eth0
+    at home ip addr add 10.77.0.2/24 dev eth0
+    at home ip route add default via 10.77.0.1
+    until_true at home ping -c 1 -W 1 10.77.0.1
+    step home close '.[0].refusal == null'
+    if is_open; then fail "the router kept it open"; fi
+  done
+  home_ends
+}
+
+with_ports_that_answer() {
+  echo "== the owner opened the port on the router"
+  home_starts $ipv4 no
+  at router nft add rule inet filter prerouting ip daddr $ipv4 tcp dport 8421 dnat ip to 10.77.0.2
+  at router nft insert rule inet filter forward tcp dport 8421 accept
+  visit reached $ipv4
+  step home look "$own"
+  echo "== a router that takes connections on every port"
+  at router python3 -m http.server 8080 >/dev/null 2>&1 &
+  at router nft add rule inet filter prerouting ip daddr $ipv4 tcp dport 49152-65535 redirect to :8080
+  until_true at home curl -s http://$ipv4:50000/
+  step home look "$own"
+  home_ends
+}
+
+with_lost_answers() {
+  echo "== a router whose answers get lost"
+  home_starts $ipv4 yes
+  router_starts no yes
+  while read -r kind address asked <&3; do
+    at router nft add chain inet filter lost '{ type filter hook output priority 0; }'
+    at router nft add rule inet filter lost udp sport 5351 drop
+    step home "open $kind" ".opened == null and (.maybe_open | length) == $asked"
+    visit reached "$address"
+    step home close "length == $asked and all(.refusal.said == null and .lasts > 3000)"
+    at router nft delete chain inet filter lost
+    if [ "$kind" = ipv6 ]; then
+      closes ipv6 "$address"
+    else
+      # Both mean the same opening here, and miniupnpd refuses to close it over PCP once it is gone.
+      step home close "any(.refusal == null)"
+      visit not "$address"
+      if is_open; then fail "the router kept it open"; fi
+    fi
+  done 3<<LIST
+ipv4 $ipv4 2
+ipv6 $ipv6 1
+LIST
   home_ends
 }
 
@@ -297,6 +409,13 @@ without_pcp() {
   step home look "$own"
   opens ipv4 '. == "upnp"' $ipv4
   opens ipv6 .upnp_pinhole "$ipv6"
+  # What is saved when the answer with the router's number got lost.
+  step home "open ipv6" .opened
+  jq -c '.[0].way.upnp_pinhole = null' "$folder/openings" >"$folder/without"
+  cat "$folder/without" >"$folder/openings"
+  visit reached "$ipv6"
+  step home close '.[0].refusal == null'
+  visit not "$ipv6"
   home_ends
 }
 
@@ -304,7 +423,7 @@ with_everything_off() {
   echo "== a router that opens nothing"
   home_starts $ipv4 yes
   step home look "$own"
-  step home "open ipv4" "$refused 3"
+  step home "open ipv4" "$refused 3 and .maybe_open == []"
   step home "open ipv6" "$refused 2"
   echo "== a router that is silent"
   at router nft add rule inet filter input meta l4proto '{ tcp, udp }' drop
@@ -319,15 +438,23 @@ with_a_restart() {
   echo "== a router that restarts and forgets"
   home_starts $ipv4 yes
   # What the router has on, how to open, how that works, and the address to visit.
-  while read -r upnp pcp kind way address; do
+  while read -r upnp pcp kind way address <&3; do
+    echo "   $kind, UPnP: $upnp, PCP: $pcp"
     router_restarts "$upnp" "$pcp"
     step home "open $kind" ".opened.way | $way"
-    visit reached "$address" </dev/null
-    router_restarts "$upnp" "$pcp" </dev/null
-    visit not "$address"
-    step home renew ".refusal == null"
     visit reached "$address"
-  done <<LIST
+    router_restarts "$upnp" "$pcp"
+    visit not "$address"
+    step home renew "$again"
+    visit reached "$address"
+    router_restarts "$upnp" "$pcp"
+    # It may refuse to close what it doesn't have. Trying must not open it.
+    for _ in 1 2; do
+      step home close "true"
+      visit not "$address"
+      if is_open; then fail "closing opened the port"; fi
+    done
+  done 3<<LIST
 yes no ipv4 .=="upnp" $ipv4
 no yes ipv4 .pcp $ipv4
 yes yes nat_pmp .=="nat_pmp" $ipv4
@@ -360,10 +487,14 @@ with_own_address yes
 with_own_address no
 with_shared_address "a provider that shares its address" 100.64.77.2
 with_shared_address "a second router in front" 192.168.77.2
-with_shared_address "a router that names an address it doesn't have" 100.64.77.2 ext_ip=9.0.55.5
+with_a_wrong_name
+with_a_vpn
+with_a_new_address
 without_upnp
 without_pcp
 with_everything_off
+with_ports_that_answer
+with_lost_answers
 with_a_restart
 with_the_port_taken
 echo "all as it should be"
