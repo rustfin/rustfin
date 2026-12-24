@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stands in front of miniupnpd's UPnP service in scripts/made-up-home.sh, and answers the way some routers do. The
-file `odd` in the folder says how: `slow <seconds>` before it opens a port, `garbage` or `cut` after it did, or
-`forever`, which knows no openings with an end. More than one can be in it."""
+file `odd` in the folder says how: `slow <seconds>` before it opens a port, `garbage` or `cut` after it did,
+`forever`, which knows no openings with an end, or `secretive`, which doesn't show its list of open ports."""
 
 import http.client
 import sys
@@ -10,19 +10,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FOLDER = sys.argv[1]
 HERE, ROUTER = 5001, ("10.77.0.1", 5000)
-NO_END = b"""<e><Body><Fault><detail><UPnPError><errorCode>725</errorCode>
-<errorDescription>OnlyPermanentLeasesSupported</errorDescription></UPnPError></detail></Fault></Body></e>"""
+
+
+def no(number, why):
+    return f"""<e><Body><Fault><detail><UPnPError><errorCode>{number}</errorCode>
+<errorDescription>{why}</errorDescription></UPnPError></detail></Fault></Body></e>""".encode()
 
 
 class Upnp(BaseHTTPRequestHandler):
     def do(self):
         body = self.rfile.read(int(self.headers.get("content-length", 0)))
-        odd = []
-        if "AddPortMapping" in self.headers.get("soapaction", ""):
-            with open(f"{FOLDER}/odd") as file:
-                odd = file.read().split()
+        with open(f"{FOLDER}/odd") as file:
+            odd = file.read().split()
+        action = self.headers.get("soapaction", "")
+        if "GetGenericPortMappingEntry" in action and "secretive" in odd:
+            return self.answer(500, no(606, "Action not authorized"))
+        if "AddPortMapping" not in action:
+            odd = []
         if "forever" in odd and b"<NewLeaseDuration>0<" not in body:
-            return self.answer(500, NO_END)
+            return self.answer(500, no(725, "OnlyPermanentLeasesSupported"))
         if "slow" in odd:
             time.sleep(float(odd[odd.index("slow") + 1]))
         onward = http.client.HTTPConnection(*ROUTER)

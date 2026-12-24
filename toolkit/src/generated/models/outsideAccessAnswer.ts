@@ -15,7 +15,7 @@ export interface OutsideAccessAnswer {
   asked: OutsideAccessAsked;
   over: OutsideAccessOver;
   /**
-     * In the router's own words. None: no answer came.
+     * What the router said, or what is wrong with that. None: no answer came.
      * @nullable
      */
   said?: string | null;

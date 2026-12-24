@@ -45,7 +45,8 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Certificate renewed | When Let's Encrypt says so ([ARI](https://www.rfc-editor.org/rfc/rfc9773.html), asked every 6 hours at most), or after 2/3 of its life | Works with any lifetime | 2/3: judgement |
 | "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
 | Outside access looked after | Every 5 minutes | A new address, a router that restarted, or a certificate that ended is noticed soon enough | judgement |
-| An opening on the router | 1 hour, renewed at each look | Ends by itself soon after a crash, and outlasts a router that is silent for some looks. Routers that only know openings without an end keep it until the next start | judgement |
+| An opening on the router | 1 hour, renewed at each look | Ends by itself soon after a crash, and outlasts a router that is silent for some looks. A router that only knows openings without an end is never asked for one | judgement |
+| Asking for a port again to learn whose it is | For 2 minutes, and only when ours lasts longer anyway | The shortest that routers take. One that forgot ours opens it then | judgement |
 | Asking for the home's address in an outside check | At each try, 3 seconds at most | The provider can change it at any moment, and the page waits 5 seconds for one try | judgement |
 | A router's "it isn't open" doesn't count yet | 1 minute after a request to open over UPnP without a clear answer | A slow router can still carry that out. The next look closes it again | judgement |
 | Trying IPv4 again while IPv6 is in use | Once an hour | More networks can use it, and a router that refused rarely changes its mind | judgement |
@@ -87,6 +88,7 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Nothing is opened before setup is finished, the certificate counts and the DNS host has our records | A server without an admin, or one that sends passwords in the clear, must not be on the internet |
 | What the server asks the router for is on disk before it asks | A crash must not leave a port open that nobody knows |
 | With a token, a port is only opened when the DNS host has our records. If it is silent after a start and the name led outside before, what it had then counts | The token worked for exactly these records, and the name still leads outside. With the port closed nobody could use it, at home either |
+| An opening that is over doesn't count as one in use | To open it again takes all that has to be true for a new one |
 | A port is called closed only when the router says so or its time is over, and one that another device has by now is left alone | People act on what they read, and many routers let anyone close anything |
 | Whether the home shares its address is never decided from the router's word alone | A router can name an address that isn't the home's, and the port would lead nowhere |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |

@@ -176,7 +176,7 @@ impl Display for Over {
 struct Answer {
     over: Over,
     asked: Asked,
-    /// In the router's own words. None: no answer came.
+    /// What the router said, or what is wrong with that. None: no answer came.
     said: Option<String>,
 }
 
@@ -246,9 +246,8 @@ impl State {
             Ok(text) => match serde_json::from_slice(&text) {
                 Ok(state) => (state, None),
                 Err(error) => {
-                    let held = openings_in(&text);
                     let state = Self {
-                        held,
+                        held: openings_in(&text),
                         ..Self::default()
                     };
                     (state, Some(anyhow::Error::from(error)))
@@ -257,6 +256,15 @@ impl State {
         };
         let cant_read = || format!("can't read {}", path.display());
         (state, error.map(|error| error.context(cant_read())))
+    }
+
+    /// What is over is not in use either. To use it again takes all that has to be true for a new one.
+    fn forget_over(&mut self, now: i64) {
+        let is_ahead = |end: &i64| *end > now;
+        for held in &mut self.held {
+            held.counts_until = held.counts_until.filter(is_ahead);
+        }
+        self.held.retain(|held| !held.opening.is_over(now));
     }
 
     fn in_use(&self) -> Option<&Held> {
@@ -294,10 +302,9 @@ impl State {
         }
     }
 
-    fn use_only(&mut self, opening: &Opening, now: i64) {
+    fn use_only(&mut self, opening: &Opening) {
         for held in &mut self.held {
-            let ends_at = held.opening.ends_at.unwrap_or(now + HOUR);
-            held.counts_until = held.is(opening).then_some(ends_at);
+            held.counts_until = held.is(opening).then_some(held.opening.ends_at);
         }
     }
 
@@ -461,9 +468,7 @@ impl Outside {
         let now = app.clock.now();
         let written = self.change(|state| {
             state.mode = Some(self.mode());
-            state
-                .held
-                .retain(|held| held.counts_until.is_some() || !held.opening.is_over(now));
+            state.forget_over(now);
         });
         let (leads, problem) = match self.mode() {
             OutsideAccess::Off => (Leads::Home, None),
@@ -671,10 +676,10 @@ impl Outside {
 
     /// Renews what is in use. After a no, or on another line than it was, it isn't in use any more.
     async fn keep(&self, home: &Home, port: NonZeroU16, clock: &Clock) {
-        let Some(held) = self.state().in_use().cloned() else {
+        let in_use = self.state().in_use().map(|held| held.opening.clone());
+        let Some(mut opening) = in_use else {
             return;
         };
-        let mut opening = held.opening;
         let address = opening.line.address;
         let line = if address.is_ipv4() {
             &home.ipv4
@@ -704,7 +709,7 @@ impl Outside {
             // The network can be down for a moment.
             true
         };
-        if !is_kept || held.counts_until.is_none_or(|end| end <= clock.now()) {
+        if !is_kept {
             self.note(State::use_nothing);
         }
     }
@@ -769,7 +774,7 @@ impl Outside {
         self.note(|state| {
             state.put(&opening, now);
             if asked.is_ok() {
-                state.use_only(&opening, now);
+                state.use_only(&opening);
             }
         });
         self.asking.send_replace(false);
@@ -853,10 +858,8 @@ fn dns_problem(https: &Https, leads: Leads) -> Option<Problem> {
 }
 
 fn can_stay_open(opening: &Opening) -> String {
-    opening.ends_at.map_or_else(
-        || "it can stay open until someone closes it on the router".to_owned(),
-        |end| format!("it can stay open until {} UTC", clock::show(end)),
-    )
+    let end = clock::show(opening.ends_at);
+    format!("it can stay open until {end} UTC")
 }
 
 /// Without any line when the system doesn't tell.
@@ -927,8 +930,7 @@ struct ShownOpen {
     over: Over,
     /// None: you opened the port yourself.
     asked: Option<Asked>,
-    /// When it closes unless the server renews it. None: it stays open until someone closes it, or you opened it
-    /// yourself.
+    /// When it closes unless the server renews it. None: you opened the port yourself.
     ends_at: Option<i64>,
 }
 
@@ -950,20 +952,19 @@ struct ShownRecord {
 }
 
 impl Shown {
-    fn new(settings: &settings::Https, https: &Https, state: State, now: i64) -> Self {
+    fn new(settings: &settings::Https, https: &Https, mut state: State, now: i64) -> Self {
+        // The job can have failed for that long.
+        state.forget_over(now);
         let mode = settings.outside_access;
         let is_on = mode != OutsideAccess::Off;
         let name = settings.name.as_deref();
-        // The job can have failed for so long that it is over.
-        let in_use = state.in_use();
-        let in_use = in_use.filter(|held| held.counts_until.is_some_and(|end| end > now));
         let has_second = state.leads.over() == Some(Over::Ipv4);
         let open = match mode {
             OutsideAccess::Off => None,
-            OutsideAccess::On => in_use.map(|held| ShownOpen {
+            OutsideAccess::On => state.in_use().map(|held| ShownOpen {
                 over: held.opening.line.address.into(),
                 asked: Some(held.opening.asked()),
-                ends_at: held.opening.ends_at.and(held.counts_until),
+                ends_at: held.counts_until,
             }),
             OutsideAccess::ByHand => state.leads.over().map(|over| ShownOpen {
                 over,
@@ -1040,8 +1041,9 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
     if mode != OutsideAccess::On {
         state.use_nothing();
     }
-    let mut held = state.unused();
     let now = clock::now();
+    state.forget_over(now);
+    let held = state.unused();
     let shown = Shown::new(&settings.https, &Https::new(settings), state, now);
     let mut text = String::new();
     let mut say = |line: fmt::Arguments| writeln!(text, "{line}").expect("a text takes everything");
@@ -1073,22 +1075,12 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
             Some(ShownOpen {
                 over,
                 asked: Some(asked),
-                ends_at,
-            }) => {
-                let end = ends_at.map_or_else(
-                    || "The router keeps it open until someone closes it.".to_owned(),
-                    |end| {
-                        format!(
-                            "It closes at {} UTC unless the server renews it.",
-                            clock::show(end)
-                        )
-                    },
-                );
-                say(format_args!(
-                    "The router has TCP port {} open over {over} (asked with {asked}). {end}",
-                    settings.https.port
-                ));
-            }
+                ends_at: Some(end),
+            }) => say(format_args!(
+                "The router has TCP port {} open over {over} (asked with {asked}). It closes at {} UTC unless the server renews it.",
+                settings.https.port,
+                clock::show(*end)
+            )),
             Some(ShownOpen { over, .. }) => say(format_args!(
                 "The server's name leads outside over {over}. Whether your router lets TCP port {} in, the server can't see.",
                 settings.https.port
@@ -1132,7 +1124,6 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
             say(format_args!("  {asked} over {over}: {said}"));
         }
     }
-    held.retain(|opening| !opening.is_over(now));
     let next = if runs && !is_new {
         "The server goes on trying to close that."
     } else if mode == OutsideAccess::On {
@@ -1285,8 +1276,7 @@ mod tests {
         }
     }
 
-    /// `ends_at` none: without an end.
-    fn held(address: &str, port: u16, way: &Value, ends_at: Option<i64>, used: bool) -> Value {
+    fn held(address: &str, port: u16, way: &Value, ends_at: i64, used: bool) -> Value {
         let router = if address.contains(':') {
             "fe80::1"
         } else {
@@ -1299,7 +1289,7 @@ mod tests {
                 "way": way,
                 "ends_at": ends_at,
             },
-            "counts_until": used.then(|| ends_at.unwrap_or(clock::now() + HOUR)),
+            "counts_until": used.then_some(ends_at),
         })
     }
 
@@ -1318,7 +1308,8 @@ mod tests {
         let mut settings = testing::settings(folder.path(), &Http::default());
         let file = folder.path().join(FILE);
         let leads = json!({"ipv4": "203.0.113.5"});
-        let open = held("192.168.77.2", 8421, &json!("upnp"), None, true);
+        let end = clock::now() + HOUR;
+        let open = held("192.168.77.2", 8421, &json!("upnp"), end, true);
         let text = json!({"mode": "on", "problem": "no_router", "leads": leads, "held": [open]});
         for (mode, leads, is_used, has_problem) in [
             (
@@ -1383,7 +1374,7 @@ mod tests {
         let server = TestServer::with_https(&named(OutsideAccess::On)).await;
         let end = clock::now() + HOUR;
         // No machine has this address, so nothing is sent.
-        let open = held("203.0.113.5", 8421, &json!("upnp"), Some(end), true);
+        let open = held("203.0.113.5", 8421, &json!("upnp"), end, true);
         let leads = json!({"ipv4": "203.0.113.5"});
         *server.app.outside.state() =
             serde_json::from_value(json!({"held": [open], "leads": leads})).unwrap();
@@ -1399,10 +1390,10 @@ mod tests {
 
     #[test]
     fn what_is_beside_the_one_in_use_is_left_alone() {
-        let end = Some(clock::now() + HOUR);
+        let end = clock::now() + HOUR;
         let pcp = json!({"pcp": [1, 2, 3]});
         let list = [
-            held("192.168.77.2", 8421, &json!("upnp"), None, false),
+            held("192.168.77.2", 8421, &json!("upnp"), end, false),
             held("192.168.77.2", 8421, &pcp, end, true),
             held("192.168.77.2", 8000, &pcp, end, false),
             held("192.168.77.9", 8421, &pcp, end, false),
@@ -1423,16 +1414,31 @@ mod tests {
         state.use_nothing();
         assert_eq!(unused(&state).len(), 5);
 
-        // One without an end counts for an hour after each yes.
-        let first = state.held[0].opening.clone();
-        state.use_only(&first, 5);
-        assert_eq!(state.in_use().unwrap().counts_until, Some(5 + HOUR));
         // One of each kind on a line, and none that is over.
+        let first = state.held[0].opening.clone();
         state.put(&first, 5);
         assert_eq!(state.held.len(), 5);
         let second = state.held[1].opening.clone();
-        state.put(&second, second.ends_at.unwrap());
+        state.put(&second, end);
         assert_eq!(state.held.len(), 4);
+    }
+
+    #[test]
+    fn what_is_over_is_not_in_use() {
+        let open = held("192.168.77.2", 8421, &json!("upnp"), 100, true);
+        // The router's last yes is over, and what it was asked for after that may be open.
+        let mut unclear = open.clone();
+        unclear["counts_until"] = json!(50);
+        for (held, now, is_held, is_used) in [
+            (&open, 99, true, true),
+            (&open, 100, false, false),
+            (&unclear, 50, true, false),
+        ] {
+            let mut state: State = serde_json::from_value(json!({"held": [held]})).unwrap();
+            state.forget_over(now);
+            let found = (!state.held.is_empty(), state.in_use().is_some());
+            assert_eq!(found, (is_held, is_used), "{now}");
+        }
     }
 
     #[test]
@@ -1465,14 +1471,8 @@ mod tests {
         let (key, _) = server.add_key(&admin).await;
         let end = clock::now() + HOUR;
         let list = [
-            held("192.168.77.2", 8421, &json!("upnp"), Some(end), true),
-            held(
-                "2001:db8::2",
-                8421,
-                &json!({"pcp": [1, 2, 3]}),
-                Some(end),
-                false,
-            ),
+            held("192.168.77.2", 8421, &json!("upnp"), end, true),
+            held("2001:db8::2", 8421, &json!({"pcp": [1, 2, 3]}), end, false),
         ];
         let leads = json!({"ipv4": "203.0.113.5"});
         *server.app.outside.state() =
@@ -1522,17 +1522,23 @@ mod tests {
     fn the_status_never_says_more_than_the_server_knows() {
         let folder = tempfile::tempdir().unwrap();
         let mut settings = testing::settings(folder.path(), &Http::default());
-        let forever = held("192.168.77.2", 8421, &json!("upnp"), None, true);
-        let open = json!({"mode": "on", "held": [forever], "leads": {"ipv4": "203.0.113.5"}});
+        let end = clock::now() + HOUR;
+        let open = held("192.168.77.2", 8421, &json!("upnp"), end, true);
+        let open = json!({"mode": "on", "held": [open], "leads": {"ipv4": "203.0.113.5"}});
         let mut said = |mode, state: &Value, runs, has_token| {
             settings.https = named(mode);
             let state = serde_json::from_value(state.clone()).unwrap();
             status(&settings, state, runs, has_token)
         };
-        let is_open = "The router has TCP port 8421 open over IPv4 (asked with UPnP). The router keeps it open until someone closes it.";
-        let may_be_open = "may still let TCP port 8421 in to 192.168.77.2: it can stay open until someone closes it";
+        let end = clock::show(end);
+        let is_open = format!(
+            "The router has TCP port 8421 open over IPv4 (asked with UPnP). It closes at {end} UTC"
+        );
+        let may_be_open = format!(
+            "may still let TCP port 8421 in to 192.168.77.2: it can stay open until {end} UTC"
+        );
         let on = said(OutsideAccess::On, &open, true, true);
-        assert!(on.contains(is_open) && !on.contains(may_be_open), "{on}");
+        assert!(on.contains(&is_open) && !on.contains(&may_be_open), "{on}");
         assert!(!on.contains("DNS records"), "{on}");
         let without_token = said(OutsideAccess::On, &open, true, false);
         assert!(
@@ -1543,10 +1549,10 @@ mod tests {
         for mode in [OutsideAccess::Off, OutsideAccess::ByHand] {
             let changed = said(mode, &open, true, true);
             assert!(
-                changed.contains("Restart it") && changed.contains(may_be_open),
+                changed.contains("Restart it") && changed.contains(&may_be_open),
                 "{changed}"
             );
-            assert!(!changed.contains(is_open), "{changed}");
+            assert!(!changed.contains(&is_open), "{changed}");
             assert!(
                 changed.contains("A restart of the server closes that."),
                 "{changed}"
@@ -1579,7 +1585,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut settings = testing::settings(folder.path(), &Http::default());
         settings.https = named(OutsideAccess::On);
-        let end = Some(clock::now() + HOUR);
+        let end = clock::now() + HOUR;
         let mut open = held("127.0.0.1", 8421, &json!({"pcp": [1, 2, 3]}), end, true);
         open["opening"]["line"]["router"] = json!(router);
         fs::write(

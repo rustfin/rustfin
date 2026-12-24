@@ -9276,7 +9276,7 @@
               "string",
               "null"
             ],
-            "description": "In the router's own words. None: no answer came."
+            "description": "What the router said, or what is wrong with that. None: no answer came."
           }
         }
       },
@@ -9321,7 +9321,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When it closes unless the server renews it. None: it stays open until someone closes it, or you opened it\nyourself."
+            "description": "When it closes unless the server renews it. None: you opened the port yourself."
           },
           "over": {
             "$ref": "#/components/schemas/OutsideAccessOver"

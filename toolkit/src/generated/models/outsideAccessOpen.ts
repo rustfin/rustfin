@@ -11,8 +11,7 @@ import type { OutsideAccessOver } from './outsideAccessOver';
 export interface OutsideAccessOpen {
   asked?: OutsideAccessAsked | null;
   /**
-     * When it closes unless the server renews it. None: it stays open until someone closes it, or you opened it
-     * yourself.
+     * When it closes unless the server renews it. None: you opened the port yourself.
      * @nullable
      */
   ends_at?: number | null;

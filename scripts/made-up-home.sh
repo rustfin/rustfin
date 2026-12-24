@@ -741,6 +741,10 @@ RULES
   sees not_sure phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
   at outside ip addr add 1.1.1.1/32 dev lo
   sees outside phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
+  echo "   and with a link that doesn't work it asks nobody"
+  : >"$folder/stand-ins.log"
+  sees link_ended phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
+  if grep -q trace "$folder/stand-ins.log"; then fail "it asked 1.1.1.1"; fi
   [[ $(rustfin outside-access status) == *"look at your reverse proxy"* ]] || fail "status"
 }
 
@@ -966,14 +970,17 @@ cut_off() {
   until_true is_closed
 }
 
+# The requests then come from the router itself.
+behind_odd=$'http_port=5000\nsecure_mode=no'
 # With the UPnP of a router that does the odd things in the file `odd`.
 odd_router_starts() {
-  # The requests now come from the router itself.
-  router_starts yes no "http_port=5000
-secure_mode=no"
+  router_starts yes no "$behind_odd"
   echo "$1" >"$folder/odd"
-  at router python3 "$odd_router" "$folder" >"$folder/odd.log" 2>&1 &
   at router nft add rule inet filter prerouting iifname lan tcp dport 5000 redirect to :5001
+  odd_answers_start
+}
+odd_answers_start() {
+  at router python3 "$odd_router" "$folder" >"$folder/odd.log" 2>&1 &
   until_true at home curl -s http://10.77.0.1:5000/
 }
 # A request can come so late only for a minute.
@@ -983,11 +990,69 @@ a_minute_ago() {
 }
 knows_it() { in_file '.held | length == 1'; }
 
-# slow_router <seconds> [forever]
-slow_router() {
-  echo "== a router that takes $1 seconds to open a port${2:+, and then $2}"
+only_without_an_end() {
+  echo "== a router that can only open a port without an end"
   program_home_starts $ipv4 no
-  odd_router_starts "slow $1 ${2:-}"
+  odd_router_starts forever
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open == null and .problem.problem == "router_refused" and .may_be_open == false'
+  is_so '[.answers[] | .asked] == ["upnp", "pcp", "nat_pmp"] and (.answers[0].said | test("without an end"))'
+  is_closed || fail "it opened the port all the same"
+  [[ $(rustfin outside-access status) == *"Open the port there by hand"* ]] || fail "status"
+}
+
+secretive_router() {
+  echo "== a router that doesn't tell whose port it is"
+  program_home_starts $ipv4 no
+  odd_router_starts secretive
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open.asked == "upnp"'
+  stops
+  is_closed || fail "it didn't close its own"
+  in_file '.held == []' || fail "the file"
+
+  echo "   and gave ours to another device after a restart"
+  starts on
+  signs_in
+  until_true shows '.open.asked == "upnp"'
+  is_killed
+  router_restarts yes no "$behind_odd"
+  odd_answers_start
+  step phone "open ipv4" '.opened.way == "upnp"'
+  starts off
+  until_true in_file '.held == []'
+  [[ $(at router nft list ruleset) == *dnat*10.77.0.3:8421* ]] || fail "it closed the port of the other device"
+}
+
+over_while_it_was_off() {
+  echo "== the program was killed, and starts again when its opening is over and the DNS host refuses the token"
+  program_home_starts $ipv4 no
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open.over == "ipv4"'
+  is_killed
+  router_restarts
+  jq '.held |= map(.counts_until = 1000 | .opening.ends_at = 1000)' "$folder/config/outside-access.json" >"$folder/edited"
+  cat "$folder/edited" >"$folder/config/outside-access.json"
+  gives_token wrong-token
+  starts on
+  signs_in
+  until_true shows '.problem.problem == "https_not_working"'
+  is_so '.open == null'
+  is_closed || fail "it is open while the DNS host refuses the token"
+}
+
+# slow_router <seconds>
+slow_router() {
+  echo "== a router that takes $1 seconds to open a port"
+  program_home_starts $ipv4 no
+  odd_router_starts "slow $1"
   starts on
   makes_admin
   until_true starts_job "look after outside access"
@@ -1238,7 +1303,6 @@ runs cut_off
 runs with_everything_off
 runs by_hand
 runs slow_router 7
-runs slow_router 7 forever
 runs slow_router 2
 runs dns_host_silent
 runs own_address yes
@@ -1257,6 +1321,9 @@ runs everything_refused
 runs https_ends
 runs unclear_answers garbage
 runs unclear_answers cut
+runs only_without_an_end
+runs secretive_router
+runs over_while_it_was_off
 runs second_name_taken
 runs behind_a_proxy
 runs with_own_address yes
