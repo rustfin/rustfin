@@ -15,8 +15,16 @@ if [ $# = 0 ]; then
   cd "$(dirname "$0")/.."
   cargo build --locked
   dir=$(mktemp -d)
-  # Whatever still runs in the namespace is ours.
-  trap 'sudo ip netns pids rf-https 2>/dev/null | xargs -r sudo kill 2>/dev/null; sudo ip netns del rf-https 2>/dev/null; rm -rf "$dir"' EXIT
+  # A name of its own, because another run can go on at the same time.
+  namespace=rf-https-${dir##*.} is_made=
+  clean_up() {
+    if [ -n "$is_made" ]; then
+      sudo ip netns pids "$namespace" | xargs -r sudo kill 2>/dev/null || true
+      sudo ip netns del "$namespace"
+    fi
+    rm -rf "$dir"
+  }
+  trap clean_up EXIT
   trap 'exit 1' INT TERM
   if [ -n "${PEBBLE:-}" ]; then
     cp "$PEBBLE" "$dir/pebble"
@@ -27,8 +35,9 @@ if [ $# = 0 ]; then
     tar -xzf "$dir/pebble.tar.gz" -C "$dir" --strip-components=3 pebble-linux-amd64/linux/amd64/pebble
   fi
   chmod +x "$dir/pebble"
-  sudo ip netns add rf-https
-  sudo ip netns exec rf-https unshare --mount "$PWD/scripts/check-https.sh" "$dir" "$(id -u)" "$(id -g)"
+  sudo ip netns add "$namespace"
+  is_made=1
+  sudo ip netns exec "$namespace" unshare --mount "$PWD/scripts/check-https.sh" "$dir" "$(id -u)" "$(id -g)"
   exit
 fi
 
@@ -107,7 +116,7 @@ start() {
 }
 stop() {
   kill "$server"
-  timeout 10 tail --pid "$server" -f /dev/null || fail "it did not stop in 10 seconds"
+  timeout 10 tail -s 0.1 --pid "$server" -f /dev/null || fail "it did not stop in 10 seconds"
   wait "$server" || fail "it did not stop cleanly"
 }
 v1() { curl -fsS -X "$1" "http://$home_address:8420/v1/$2" -H "Authorization: Bearer $admin" ${3:+--json "$3"}; }
@@ -126,6 +135,7 @@ db.commit()
 PYTHON
 }
 job() { v1 POST "jobs/$(jq -rn --arg job "$1" '$job | @uri')/start"; }
+renewal() { v1 GET jobs | jq -e ".[] | select(.name == \"renew the certificate\") | $1"; }
 warns() { [ "$(warnings)" = "$1" ]; }
 serial() { openssl s_client -connect $home_address:8421 -servername $name </dev/null 2>/dev/null | openssl x509 -noout -serial; }
 
@@ -179,6 +189,8 @@ say "what works over HTTP/2"
 is "HTTP/2, and HTTPS only from now on" \
   "$(https /health -o /dev/null -w '%{http_version} %header{strict-transport-security}')" "2 max-age=2592000"
 is "not over http://" "$(curl -sS http://$home_address:8420/health -o /dev/null -w '%header{strict-transport-security}')" ""
+is "not for another name that leads here" \
+  "$(https /health -H "Host: nas.example.com:8421" -o /dev/null -w '%{http_code}%header{strict-transport-security}')" 200
 page=(-H "Origin: https://$name:8421" -H "Sec-Fetch-Site: same-origin")
 https /v1/sign-in -f "${page[@]}" -c cookies --json "{\"name\": \"alex\", \"password\": \"$password\"}" >/dev/null
 grep -q __Host-rustfin cookies || fail "the cookie is not one for HTTPS"
@@ -260,25 +272,50 @@ if grep -rlaF -e MARKED -e "$key" -e "$account" --exclude-dir secrets config unp
   fail "a secret is in the files above"
 fi
 
-say "a record that someone edited, and a name that is taken"
+say "a record that someone edited is theirs, and there is no first certificate for a name that is taken"
 empty $name A
 add_record $name A 203.0.113.9
 start env
 sign_in
-until_ok "it is put right" leads_to "$home_address"
+until_ok "a warning" warns name_taken
+# The certificate from before still counts, though the name leads elsewhere.
+https /health -f --resolve "$name:8421:$home_address" >/dev/null
 stop
-add_record $name AAAA 2001:db8::9
+rm config/secrets/certificate.pem
+orders() { grep -c /order-plz stand-ins.log; } # Pebble's address for a new order.
+before=$(orders)
 start env
 sign_in
-until_ok "a warning" warns name_taken
-is "it is still theirs" "$(records $name AAAA)" 2001:db8::9
-empty $name AAAA
+until_ok "it says why there is no certificate" renewal '.last_error | contains("The name in https.name has a DNS record")'
+stop
+is "no new order" "$(orders)" "$before"
+is "it is still theirs" "$(records $name A)" 203.0.113.9
+
+say "a restart doesn't end the wait after failures, and rustfin https does"
+# So often that the next try is an hour away.
+database "UPDATE jobs SET failures = 10 WHERE name = 'renew the certificate'"
+start env
+sign_in
+until_ok "the other job has looked" warns name_taken
+renewal '.next_run_at - .last_run_at == 60 * 60 * 1000' >/dev/null || fail "it tried again at once"
+stop
+# Let's Encrypt doesn't know this account any more.
+jq '.id += "0"' config/secrets/acme-account.json >other-account
+cat other-account >config/secrets/acme-account.json
+set_up $name $token yes >/dev/null
+start env
+sign_in
+until_ok "the name leads here again" leads_to "$home_address"
+until_ok "Let's Encrypt refuses the account" renewal '.last_error | contains("accountDoesNotExist")'
+until_ok "the jobs end" is_idle
+job "renew the certificate"
+until_ok "there is a certificate, from a new account" https /health -f
 
 say "files of the owner's own"
 stop
 # As if a stop in the middle of a proof had left it.
 add_record _acme-challenge.example.com TXT '\"left\"' # In quotes, as the library sends it.
-database "INSERT INTO dns_records (name, kind, content) VALUES ('_acme-challenge.example.com', 'TXT', 'left')"
+database "INSERT INTO dns_records (host, name, kind, content) VALUES ('cloudflare', '_acme-challenge.example.com', 'TXT', 'left')"
 cp own.key good.key
 start env RUSTFIN_HTTPS__CERTIFICATE="$dir/own.pem" RUSTFIN_HTTPS__KEY="$dir/own.key"
 sign_in
