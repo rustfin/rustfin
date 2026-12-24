@@ -15,7 +15,7 @@ miniupnpd=$(command -v "${MINIUPNPD:-miniupnpd}") || { echo "miniupnpd isn't her
 cargo build --locked
 rustfin=$PWD/target/debug/rustfin
 tests=$(cargo test --locked --no-run --bin rustfin --message-format=json | jq -r 'select(.profile.test).executable')
-stand_ins=$PWD/scripts/stand-ins.py
+stand_ins=$PWD/scripts/stand-ins.py odd_router=$PWD/scripts/odd-router.py
 
 names="home phone router provider outside"
 name=tv.example.com second=tv-home.example.com token=good-token password="seven green lamps by the harbour"
@@ -462,6 +462,16 @@ with_the_port_taken() {
   step home "open ipv4" "$refused 3 and (.refusals[1:] | all(.said | test(\"in place of 8421, so we closed that again\")))"
   [ "$mappings" = "$(at router nft list chain inet filter prerouting_miniupnpd)" ] || fail "the router kept another port open"
 
+  echo "   and what it opened in place of that can't be closed at once"
+  at router nft add chain inet filter lost '{ type filter hook input priority -1; }'
+  # Without a time, PCP and NAT-PMP mean: close it.
+  at router nft add rule inet filter lost udp dport 5351 @th,64,8 2 @th,96,32 0 drop
+  at router nft add rule inet filter lost udp dport 5351 @th,64,8 0 @th,128,32 0 drop
+  step home "open ipv4" "$refused 3 and .maybe_open == 2"
+  at router nft delete chain inet filter lost
+  step home close 'any(.refusal == null)'
+  [ "$mappings" = "$(at router nft list chain inet filter prerouting_miniupnpd)" ] || fail "nobody knows about the other port"
+
   echo "   and has it since the router forgot ours"
   router_restarts
   step home "open ipv4" '.opened.way == "upnp"'
@@ -520,6 +530,23 @@ program_id() {
   for id in $(programs home); do
     if [ "$(cat "/proc/$id/comm" 2>/dev/null)" = rustfin ]; then echo "$id"; fi
   done
+}
+
+# asks_check <who> <address of this server> <secret> [more for curl]: opens the link of an outside check there.
+asks_check() {
+  local who=$1 address=$2 secret=$3
+  shift 3
+  at "$who" curl -gsS -m 10 --cacert "$folder/ca.pem" --resolve "$name:8421:$address" \
+    "https://$name:8421/v1/outside-access/check/answer" --json "{\"secret\": \"$secret\"}" "$@" |
+    jq -r '.from // .error'
+}
+new_check() { v1 POST outside-access/check | jq -r '.address | split("#")[1]'; }
+# sees <what> <what asks_check takes>
+sees() {
+  local expected=$1 seen
+  shift
+  seen=$(asks_check "$@")
+  [ "$seen" = "$expected" ] || fail "outside check from $1: $seen, not $expected"
 }
 
 # As Docker stops it: after 10 seconds it would be killed.
@@ -635,6 +662,28 @@ own_address() {
   grep -q "The router has TCP port 8421 open over IPv4 (asked with UPnP)" "$folder/shown" || fail "status"
   looks_again
   is_so '.open.over == "ipv4"'
+
+  echo "   the outside check"
+  secret=$(new_check)
+  sees home phone $home_address "$secret"
+  # A router that leads devices at home back in, and shows them with its own outside address.
+  at router nft -f - <<'RULES'
+table inet back {
+  chain in { type nat hook prerouting priority -101; iifname "lan" ip daddr 9.0.77.2 tcp dport 8421 dnat ip to 10.77.0.2; }
+  chain out { type nat hook postrouting priority 99; iifname "lan" ip daddr 10.77.0.2 tcp dport 8421 snat ip to 9.0.77.2; }
+}
+RULES
+  sees home phone $ipv4 "$secret"
+  at router nft delete table inet back
+  if [ "$1" = yes ]; then
+    sees home phone "$ipv6" "$secret"
+    # A guest network of the same home.
+    at phone ip addr add 2001:db8:77:2::3/64 dev eth0
+    at router ip route add 2001:db8:77:2::/64 dev lan
+    sees not_sure phone "$ipv6" "$secret" --interface 2001:db8:77:2::3
+  fi
+  sees outside outside $ipv4 "$secret"
+  sees link_ended outside $ipv4 "$secret"
   [ "$(stat -c %a "$folder/config/outside-access.json")" = 600 ] || fail "others can read the file"
 
   echo "   a stop closes it, and a restart doesn't send the name home and back"
@@ -666,6 +715,58 @@ own_address() {
   until_true leads_to A $second ""
   is_so '.mode == "off" and .open == null and .address == null'
   if is_open; then fail "the port is open while it is off"; fi
+  if [[ $(rustfin outside-access status) == *"another setting"* ]]; then fail "status wants another restart"; fi
+}
+
+behind_a_proxy() {
+  echo "== the outside check for a server behind a reverse proxy, with outside access off"
+  program_home_starts $ipv4 no
+  trace_ends
+  starts off "RUSTFIN_HTTP__PUBLIC_ADDRESS=https://$name:8421 RUSTFIN_HTTP__TRUSTED_PROXIES=10.77.0.3"
+  makes_admin
+  until_true serves
+  secret=$(new_check)
+  # The phone is the proxy here.
+  sees not_sure phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
+  at outside ip addr add 1.1.1.1/32 dev lo
+  sees home phone $home_address "$secret" -H "X-Forwarded-For: 9.0.77.2"
+  sees outside phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
+  [[ $(rustfin outside-access status) == *"look at your reverse proxy"* ]] || fail "status"
+}
+
+dns_host_silent() {
+  echo "== started again while the DNS host is silent"
+  program_home_starts $ipv4 no
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  until_true leads_to A $second $home_address
+  until_true has_ended "keep the server's name right"
+  stops
+  if is_open; then fail "the port is open after a stop"; fi
+  printf '%s\n' "127.0.0.1 localhost" "9.0.88.99 api.cloudflare.com" >"$folder/hosts"
+  starts on
+  signs_in
+  until_true shows '.open.over == "ipv4" and .problem == null'
+  gets_in outside $name 4
+}
+
+second_name_taken() {
+  echo "== the owner has a record of their own at the second name"
+  program_home_starts $ipv4 no
+  router_starts yes yes
+  at outside curl -fsS --cacert "$folder/ca.pem" --resolve api.cloudflare.com:443:1.1.1.1 \
+    "https://api.cloudflare.com/client/v4/zones/zone/dns_records" -H "Authorization: Bearer $token" \
+    --json "{\"name\": \"$second\", \"type\": \"A\", \"content\": \"9.0.55.5\", \"proxied\": false}" >/dev/null
+  starts on
+  makes_admin
+  looks_again
+  until_true shows '.open.over == "ipv4" and .problem.problem == "dns_not_right"'
+  warns name_taken || fail "it warns: $(v1 GET warnings)"
+  until_true has_ended "keep the server's name right"
+  looks_again
+  [[ $(rustfin outside-access status) == *"The DNS records aren't as they should be"* ]] || fail "status"
 }
 
 shared_with_ipv6() {
@@ -855,6 +956,72 @@ cut_off() {
   until_true is_closed
 }
 
+# With the UPnP of a router that does the odd things in the file `odd`.
+odd_router_starts() {
+  # The requests now come from the router itself.
+  router_starts yes no "http_port=5000
+secure_mode=no"
+  echo "$1" >"$folder/odd"
+  at router python3 "$odd_router" "$folder" >"$folder/odd.log" 2>&1 &
+  at router nft add rule inet filter prerouting iifname lan tcp dport 5000 redirect to :5001
+  until_true at home curl -s http://10.77.0.1:5000/
+}
+# A request can come so late only for a minute.
+a_minute_ago() {
+  jq '.held |= map(.opening.unclear_at -= 60000)' "$folder/config/outside-access.json" >"$folder/edited"
+  cat "$folder/edited" >"$folder/config/outside-access.json"
+}
+knows_it() { in_file '.held | length == 1'; }
+
+# slow_router <seconds> [forever]
+slow_router() {
+  echo "== a router that takes $1 seconds to open a port${2:+, and then $2}"
+  program_home_starts $ipv4 no
+  odd_router_starts "slow $1 ${2:-}"
+  starts on
+  makes_admin
+  until_true starts_job "look after outside access"
+  until_true knows_it
+  stops
+  # Whatever it was asked it has done by then.
+  sleep "$1"
+  sleep 1
+  is_closed || knows_it || fail "nobody knows about the open port"
+  if knows_it && grep -q "the port on the router is closed" "$folder/log"; then fail "it says that the port is closed"; fi
+
+  echo "   and while the server runs"
+  starts on
+  signs_in
+  looks_again
+  sleep "$1"
+  is_closed || shows '.open or .may_be_open' >/dev/null || fail "nobody knows about the open port"
+  stops
+  is_closed || knows_it || fail "nobody knows about the open port"
+  : >"$folder/odd"
+  if knows_it; then a_minute_ago; fi
+  starts off
+  until_true is_closed
+  until_true in_file '.held == []'
+}
+
+# unclear_answers <garbage or cut>
+unclear_answers() {
+  echo "== a router that opens the port, and then its answer is: $1"
+  program_home_starts $ipv4 no
+  odd_router_starts "$1"
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open == null and .problem.problem == "router_refused" and .may_be_open and any(.answers[]; .said != null)'
+  knows_it || fail "the file doesn't know it"
+  # It was closed right away, but the request could still have been on its way.
+  is_closed || fail "it is open"
+  is_killed
+  a_minute_ago
+  starts off
+  until_true in_file '.held == []'
+}
+
 answers_lost() {
   echo "== the program with a router whose answers get lost"
   program_home_starts $ipv4 yes
@@ -936,6 +1103,14 @@ RULES
   starts by_hand
   signs_in
   until_true shows '.open.over == "ipv6" and .sharing == "shared"'
+  stops
+
+  echo "   shared, without IPv6: the owner can have opened the port on both routers"
+  starts by_hand RUSTFIN_HTTP__ADDRESS=0.0.0.0
+  signs_in
+  until_true shows '.open.over == "ipv4" and .sharing == "shared" and .problem == null'
+  is_so '.records[0].content == "9.0.88.2"'
+  [[ $(rustfin outside-access status) == *"open on every router on the way"* ]] || fail "status"
   stops
 
   echo "   in such a container, whose own router always looks as if the address is shared"
@@ -1052,6 +1227,10 @@ runs answers_lost
 runs cut_off
 runs with_everything_off
 runs by_hand
+runs slow_router 7
+runs slow_router 7 forever
+runs slow_router 2
+runs dns_host_silent
 runs own_address yes
 runs own_address no
 runs provider_changes
@@ -1066,6 +1245,10 @@ runs waits_for_everything
 runs router_forgets
 runs everything_refused
 runs https_ends
+runs unclear_answers garbage
+runs unclear_answers cut
+runs second_name_taken
+runs behind_a_proxy
 runs with_own_address yes
 runs with_own_address no
 runs with_shared_address "a provider that shares its address" 100.64.77.2
