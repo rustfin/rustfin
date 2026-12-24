@@ -17,13 +17,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use url::Url;
 use utoipa::ToSchema;
 
+use crate::outside::second_name;
+
 const NETWORKS: &str =
     "This takes a list of addresses or ranges, such as 192.0.2.7 or 192.168.1.0/24.";
 
 /// Every setting, and what it takes, for people who change it through `/v1`. None: only on the
 /// server's machine, because a wrong value could run any program or leave no way back in.
 /// The parser refuses an unknown setting too, but can't say which file it is in.
-pub const KEYS: [(&str, Option<&str>); 20] = [
+pub const KEYS: [(&str, Option<&str>); 21] = [
     ("ffmpeg_path", None),
     ("folders.backups", None),
     ("folders.cache", None),
@@ -53,7 +55,15 @@ pub const KEYS: [(&str, Option<&str>); 20] = [
     ("https.key", None),
     (
         "https.name",
-        Some("This takes a name below your own domain, in lower case, such as tv.example.com."),
+        Some(
+            "This takes a name below your own domain, in lower case, such as tv.example.com. Unless https.outside_access is off, there has to be one, and with -home added to its first part it must still be a valid name.",
+        ),
+    ),
+    (
+        "https.outside_access",
+        Some(
+            "This takes off, on or by_hand. For on and by_hand, https.name has to be set, and with -home added to its first part it must still be a valid name.",
+        ),
     ),
     ("https.port", None),
     ("log.format", Some("This takes text or json.")),
@@ -146,6 +156,7 @@ pub struct Https {
     pub key: Option<PathBuf>,
     #[serde(deserialize_with = "home_address")]
     pub home_address: Option<Ipv4Addr>,
+    pub outside_access: OutsideAccess,
 }
 
 impl Default for Https {
@@ -157,8 +168,20 @@ impl Default for Https {
             certificate: None,
             key: None,
             home_address: None,
+            outside_access: OutsideAccess::Off,
         }
     }
+}
+
+/// Whether people can reach the server from outside through its own HTTPS port.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideAccess {
+    Off,
+    /// The server asks the router to open the port.
+    On,
+    /// The owner opened the port, and the server asks the router for nothing.
+    ByHand,
 }
 
 /// Where the domain's DNS is.
@@ -288,6 +311,15 @@ impl Source {
             https.certificate.is_some() == https.key.is_some(),
             "https.certificate and https.key belong together: set both or neither"
         );
+        if https.outside_access != OutsideAccess::Off {
+            let name = https.name.as_deref().context(
+                "https.outside_access needs https.name: set that too, or set https.outside_access to off",
+            )?;
+            ensure!(
+                is_server_name(&second_name(name)),
+                "https.name is too long for outside access, which adds -home to its first part: choose a shorter name, or set https.outside_access to off"
+            );
+        }
         let files = [
             ("https.certificate", &https.certificate),
             ("https.key", &https.key),
@@ -715,6 +747,32 @@ mod tests {
         let files = [("HOME", "/h"), (certificate, "/c.pem"), (key, "k.pem")];
         let e = error(None, &files);
         assert!(e.contains("https.key must be a full path"), "{e}");
+    }
+
+    #[test]
+    fn outside_access_needs_a_name_with_room_for_the_second_one() {
+        let load = |mode: &str, name: Option<&str>| {
+            let mode = ("RUSTFIN_HTTPS__OUTSIDE_ACCESS", mode);
+            let name = name.map(|name| ("RUSTFIN_HTTPS__NAME", name));
+            let set: Vec<_> = [("HOME", "/h"), mode].into_iter().chain(name).collect();
+            Settings::load(None, env(&set))
+                .map(|settings| settings.https.outside_access)
+                .map_err(|error| format!("{error:#}"))
+        };
+        let name = |first: usize| format!("{}.example.com", "a".repeat(first));
+        for (word, mode) in [
+            ("on", OutsideAccess::On),
+            ("by_hand", OutsideAccess::ByHand),
+        ] {
+            assert_eq!(load(word, Some(&name(58))), Ok(mode));
+            let e = load(word, Some(&name(59))).unwrap_err();
+            assert!(e.contains("choose a shorter name"), "{e}");
+            let e = load(word, None).unwrap_err();
+            assert!(e.contains("needs https.name"), "{e}");
+        }
+        assert_eq!(load("off", Some(&name(63))), Ok(OutsideAccess::Off));
+        assert_eq!(load("off", None), Ok(OutsideAccess::Off));
+        assert!(load("yes", Some(&name(2))).is_err());
     }
 
     #[test]

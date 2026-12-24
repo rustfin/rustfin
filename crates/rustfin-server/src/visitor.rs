@@ -69,8 +69,8 @@ pub struct Visitors {
     home_networks: Vec<IpNet>,
     /// The host, and the port if there is one, of the `https://` address people use from outside.
     public_host: Option<String>,
-    /// The server's own name, in `https.name`.
-    own_name: Option<String>,
+    /// The server's own names: `https.name`, and the second one of outside access.
+    own_names: Vec<String>,
     warned: Mutex<HashMap<IpAddr, Instant>>,
 }
 
@@ -132,7 +132,7 @@ impl FromRequestParts<App> for Visitor {
 }
 
 impl Visitors {
-    pub fn new(settings: &Http, own_name: Option<&str>) -> Self {
+    pub fn new(settings: &Http, own_names: Vec<String>) -> Self {
         let public_host = settings.public_address.as_deref();
         Self {
             trusted_proxies: settings.trusted_proxies.clone(),
@@ -140,7 +140,7 @@ impl Visitors {
             public_host: public_host
                 .and_then(|address| address.strip_prefix("https://"))
                 .map(str::to_owned),
-            own_name: own_name.map(str::to_owned),
+            own_names,
             warned: Mutex::default(),
         }
     }
@@ -183,8 +183,8 @@ impl Visitors {
         asked_for.is_some() && asked_for == self.public_host.as_deref()
     }
 
-    /// Whether the page was opened at an IP address, `localhost`, the public address or the server's own
-    /// name. Any other name can belong to a website that made it lead here.
+    /// Whether the page was opened at an IP address, `localhost`, the public address or one of the
+    /// server's own names. Any other name can belong to a website that made it lead here.
     pub fn is_our_address(&self, headers: &HeaderMap) -> bool {
         let Some(host) = headers.get(HOST).and_then(|host| host.to_str().ok()) else {
             return false;
@@ -194,10 +194,12 @@ impl Visitors {
         }
         host.parse::<Authority>().is_ok_and(|authority| {
             let name = authority.host().trim_matches(['[', ']']);
-            let is_own = |own: &String| name.eq_ignore_ascii_case(own);
             name.parse::<IpAddr>().is_ok()
                 || name.eq_ignore_ascii_case("localhost")
-                || self.own_name.as_ref().is_some_and(is_own)
+                || self
+                    .own_names
+                    .iter()
+                    .any(|own| name.eq_ignore_ascii_case(own))
         })
     }
 
@@ -376,7 +378,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::testing::TestServer;
+    use crate::{
+        settings::{Https, OutsideAccess},
+        testing::TestServer,
+    };
 
     // What Linux prints for a default gateway of 172.18.0.1 and fe80::1, and own addresses
     // 2001:db8:1:2::10, fe80::10 and Tailscale's fd7a:115c:a1e0::10.
@@ -411,7 +416,7 @@ fd7a115ca1e000000000000000000010 03 80 00 80 tailscale0
                 public_address: Some("https://tv.example.com".into()),
                 ..Http::default()
             },
-            None,
+            Vec::new(),
         )
     }
 
@@ -558,18 +563,44 @@ fd7a115ca1e000000000000000000010 03 80 00 80 tailscale0
     }
 
     #[test]
-    fn the_servers_own_name_is_our_address_on_any_port() {
-        let visitors = Visitors::new(&Http::default(), Some("tv.example.com"));
+    fn the_servers_own_names_are_our_address_on_any_port() {
+        let own = ["tv.example.com", "tv-home.example.com"];
+        let visitors = Visitors::new(&Http::default(), own.map(str::to_owned).into());
         for (host, expected) in [
             ("tv.example.com", true),
             ("TV.example.com:8421", true),
             ("tv.example.com:8420", true),
+            ("tv-home.example.com:8421", true),
             ("nas.example.com", false),
             ("a.tv.example.com", false),
             ("example.com", false),
         ] {
             let headers = HeaderMap::from_iter([(HOST, host.parse().unwrap())]);
             assert_eq!(visitors.is_our_address(&headers), expected, "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn our_name_from_outside_on_the_plain_port_is_not_https() {
+        let server = TestServer::with_https(&Https {
+            name: Some("tv.example.com".into()),
+            // Without a port in the address, as a browser asks at port 80.
+            port: 443,
+            outside_access: OutsideAccess::On,
+            ..Https::default()
+        })
+        .await;
+        for (over, expected) in [(false, false), (true, true)] {
+            let peer = SocketAddr::new(ip("203.0.113.5"), 40000);
+            let mut request = Request::get("/")
+                .header("host", "tv.example.com")
+                .extension(ConnectInfo(peer));
+            if over {
+                request = request.extension(OverHttps);
+            }
+            let mut parts = request.body(()).unwrap().into_parts().0;
+            let visitor = Visitor::from_request_parts(&mut parts, &server.app).await;
+            assert_eq!(visitor.unwrap().https, expected);
         }
     }
 

@@ -252,7 +252,8 @@ async fn cancel(
 /// A link that was made just now.
 #[derive(Serialize, ToSchema)]
 struct NewLink {
-    /// The whole link, at the server's `http.public_address`. None: that isn't set. Then put the
+    /// The whole link, at the server's `http.public_address`, or else at `https.name` while
+    /// `https.outside_access` isn't `off`. None: it has neither. Then put the
     /// address you use yourself in front of `path`, and say that the link only works at home. Not
     /// `localhost`: that is another machine for everyone else. It is shown only now.
     address: Option<String>,
@@ -629,7 +630,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        settings::Http,
+        settings::{Http, Https, OutsideAccess},
         testing::{ADMIN_PASSWORD, Answer, PASSWORD, TestServer},
         tries::WRONG_HERE,
         visitor::Place,
@@ -787,6 +788,35 @@ mod tests {
                 let expected = public_address.map(|address| format!("{address}{path}"));
                 assert_eq!(answer["address"], json!(expected));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_public_address_a_link_starts_with_the_one_of_outside_access() {
+        let mut https = Https {
+            name: Some("tv.example.com".into()),
+            ..Https::default()
+        };
+        for (mode, public_address, expected) in [
+            (OutsideAccess::Off, None, None),
+            (OutsideAccess::On, None, Some("https://tv.example.com:8421")),
+            (
+                OutsideAccess::On,
+                Some("https://films.example.com"),
+                Some("https://films.example.com"),
+            ),
+        ] {
+            https.outside_access = mode;
+            let http = Http {
+                public_address: public_address.map(Into::into),
+                ..Http::default()
+            };
+            let server = TestServer::with_both(&http, &https).await;
+            let admin = server.admin().await;
+            let made = server.ask(&admin, "POST /v1/invites", json!({})).await.body;
+            let path = made["path"].as_str().unwrap();
+            let expected = expected.map(|address| format!("{address}{path}"));
+            assert_eq!(made["address"], json!(expected));
         }
     }
 

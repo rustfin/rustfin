@@ -36,6 +36,7 @@ cargo run -- setup-code                # show the setup code again
 cargo run -- recover-admin alex        # let an admin back in, or make the first one
 cargo run -- backup                    # make a backup, see docs/backup.md
 cargo run -- https                     # set up HTTPS at home, see docs/guides/https.md
+cargo run -- outside-access on         # let people in from outside your home, also by-hand and off
 ```
 
 **First start:**
@@ -75,7 +76,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `http.address` | `::` | Address to listen on. `::` is every address, IPv6 and IPv4 (only IPv4 on a machine without IPv6). `0.0.0.0` is every IPv4 address |
 | `http.port` | `8420` | Port to listen on |
 | `http.trusted_proxies` | none | Your reverse proxies: a list of addresses or ranges. Only these are believed about who is asking. **List every proxy you use.** Visitors from outside can count as home if they come through an unlisted proxy that adds no forwarding header, such as `X-Forwarded-For`: the server then only sees the proxy's own address |
-| `http.public_address` | none | The `https://` address people use from outside. A visit to it counts as HTTPS, unless a trusted proxy says otherwise. Invites and reset links start with it. Needed when a reverse proxy changes the `Host` header, or changes from the web app are refused |
+| `http.public_address` | none | The `https://` address people use from outside. A visit to it counts as HTTPS, unless a trusted proxy says otherwise. Invites and reset links start with it, or without it with `https.name` while `https.outside_access` isn't `off`. Needed when a reverse proxy changes the `Host` header, or changes from the web app are refused |
 | `http.home_networks` | none | More networks that count as home: a list of addresses or ranges, such as `100.64.0.0/10` for Tailscale |
 | `http.allowed_websites` | none | Other websites that may call `/v1` from a browser: a list of exact addresses, such as `https://app.example.com` |
 | `https.name` | none | The server's own name, below a domain of yours, such as `tv.example.com`. It switches HTTPS on: see the [HTTPS guide](docs/guides/https.md). With a token for the domain's DNS the server gets its certificate from Let's Encrypt, whose terms you accept by setting this |
@@ -83,6 +84,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `https.dns_host` | `cloudflare` | Where the domain's DNS is: `cloudflare`, or one that nobody has tried yet: `bunny`, `desec`, `digitalocean`, `gandi` or `hetzner` |
 | `https.certificate`, `https.key` | none | Files of your own instead of a certificate from Let's Encrypt, in PEM form. Set both. New ones in the same place count within the hour |
 | `https.home_address` | found by itself | This machine's IPv4 address at home, where `https.name` should lead. Set it in Docker, unless you use host networking |
+| `https.outside_access` | `off` | `on`: the server asks your router to let `https.port` in, so that people can reach it from outside your home. `by_hand`: you open that port on the router yourself, and the server asks the router for nothing. Both need `https.name`, and use a second name beside it: `tv-home.example.com` for `tv.example.com`. `rustfin outside-access on`, `by-hand` or `off` sets it too |
 | `folders.config` | `~/.config/rustfin` | Database, settings, secrets and logs, and the data that the last restore replaced. Must be on a local disk |
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time |

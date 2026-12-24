@@ -19,6 +19,7 @@ mod links;
 mod live;
 mod logging;
 mod logs;
+mod outside;
 mod passwords;
 mod playback;
 mod record;
@@ -52,7 +53,7 @@ use clap::{Parser, Subcommand};
 use futures_util::FutureExt;
 use tokio::signal::unix::{SignalKind, signal};
 
-use settings::Settings;
+use settings::{OutsideAccess, Settings};
 
 // Together under the 10 seconds Docker waits before it kills a container.
 const REQUESTS_GRACE: Duration = Duration::from_secs(4);
@@ -89,6 +90,11 @@ enum Command {
     },
     /// Set up HTTPS at home: asks for the server's name and for a token for its domain's DNS
     Https,
+    /// Let people reach the server from outside your home, over HTTPS
+    OutsideAccess {
+        #[command(subcommand)]
+        what: OutsideAccessCommand,
+    },
     /// Make a backup in the backups folder, also while the server runs
     Backup {
         #[command(subcommand)]
@@ -112,6 +118,16 @@ enum BackupCommand {
         /// Its name, as `list` shows it
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+enum OutsideAccessCommand {
+    /// The server asks the router to open its HTTPS port
+    On,
+    /// The server closes the port it opened
+    Off,
+    /// You open the port on the router yourself, and the server asks the router for nothing
+    ByHand,
 }
 
 fn main() -> ExitCode {
@@ -138,6 +154,14 @@ fn main() -> ExitCode {
             settings().and_then(|settings| recover::recover_admin(settings, name))
         }
         Command::Https => settings().and_then(https::set_up),
+        Command::OutsideAccess { what } => settings().and_then(|settings| {
+            let mode = match what {
+                OutsideAccessCommand::On => OutsideAccess::On,
+                OutsideAccessCommand::Off => OutsideAccess::Off,
+                OutsideAccessCommand::ByHand => OutsideAccess::ByHand,
+            };
+            outside::change_mode(settings, mode)
+        }),
         Command::Backup { what } => settings().and_then(|settings| match what {
             None => backup::make_one(settings),
             Some(BackupCommand::List) => backup::print_list(settings),

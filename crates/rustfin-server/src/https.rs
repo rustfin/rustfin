@@ -45,6 +45,7 @@ use crate::{
     http,
     logging::{Secret, redact},
     logs,
+    outside::{Leads, second_name},
     record::replace_file,
     self_check::Warning,
     sessions::{Admin, ConfirmedAdmin, OrKey},
@@ -364,12 +365,15 @@ fn has_real_network_card() -> bool {
     })
 }
 
+/// Whether the addresses this machine has are the ones others know it by.
+pub fn knows_own_addresses() -> bool {
+    !in_container() || has_real_network_card()
+}
+
 /// This machine's address at home, if the server can know it.
-fn home_address(settings: &settings::Https) -> Option<Ipv4Addr> {
-    settings.home_address.or_else(|| {
-        let is_known = !in_container() || has_real_network_card();
-        is_known.then(own_address)?
-    })
+pub fn home_address(settings: &settings::Https) -> Option<Ipv4Addr> {
+    let own = || knows_own_addresses().then(own_address)?;
+    settings.home_address.or_else(own)
 }
 
 impl Https {
@@ -685,12 +689,21 @@ impl Https {
     }
 
     /// The records that should be there.
-    fn wanted(&self) -> Result<Vec<Record>, Trouble> {
+    fn wanted(&self, leads: Leads) -> Result<Vec<Record>, Trouble> {
         let Some(name) = &self.settings.name else {
             return Ok(Vec::new());
         };
         let home = home_address(&self.settings).ok_or(Problem::HomeAddressUnknown)?;
-        Ok(vec![Record::new(name, "A", home)])
+        let at_home = Record::new(name, "A", home);
+        Ok(match leads {
+            Leads::Home => vec![at_home],
+            // Not every router lets devices at home use the first one, so the second leads them here.
+            Leads::Ipv4(public) => vec![
+                Record::new(name, "A", public),
+                Record::new(&second_name(name), "A", home),
+            ],
+            Leads::Ipv6(own) => vec![at_home, Record::new(name, "AAAA", own)],
+        })
     }
 
     /// Returns whether this machine's own DNS hides the name.
@@ -700,7 +713,7 @@ impl Https {
             self.keep_records(app, token, now).await?
         } else if self.own_files().is_some() {
             // The owner looks after the DNS. Without the address there is nothing to compare it with.
-            self.wanted().unwrap_or_default()
+            self.wanted(app.outside.leads()).unwrap_or_default()
         } else {
             return Ok(false);
         };
@@ -728,7 +741,7 @@ impl Https {
         if self.own_files().is_some() || self.settings.name.is_none() {
             dns.remove_texts().await?;
         }
-        let wanted = self.wanted()?;
+        let wanted = self.wanted(app.outside.leads())?;
         let asked = self.now().asked_dns_host.clone();
         let asked_at = asked.filter(|(_, had)| *had == wanted).map(|(at, _)| at);
         if asked_at.is_some_and(|at| (0..ASK_DNS_HOST_EVERY).contains(&(now - at))) {
@@ -839,7 +852,8 @@ async fn public_dns_shows(record: &Record) -> Result<bool> {
     Ok(found.any(|data| data.trim_matches('"') == record.content))
 }
 
-/// Whether this machine's own DNS, which is mostly the router, gives one of the `wanted` addresses.
+/// Whether this machine's own DNS, which is mostly the router, gives one of the `wanted` addresses. Any of
+/// them: some routers lead the name to the server at home while it leads elsewhere from outside.
 async fn leads_to(name: &str, wanted: &[Record]) -> bool {
     let found = timeout(ONE_LOOK, tokio::net::lookup_host((name, 443))).await;
     let Ok(Ok(mut found)) = found else {
@@ -847,8 +861,7 @@ async fn leads_to(name: &str, wanted: &[Record]) -> bool {
     };
     found.any(|address| {
         let address = address.ip().to_string();
-        let mut wanted = wanted.iter();
-        wanted.any(|record| record.name == name && record.content == address)
+        wanted.iter().any(|record| record.content == address)
     })
 }
 
@@ -942,7 +955,8 @@ async fn show(_by: OrKey<Admin>, State(app): State<App>) -> Json<Shown> {
     })
 }
 
-fn address(name: &str, port: u16) -> String {
+/// Leaves out the port that browsers use by themselves.
+pub fn address(name: &str, port: u16) -> String {
     match port {
         443 => format!("https://{name}"),
         port => format!("https://{name}:{port}"),
@@ -1090,11 +1104,9 @@ If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/rep
     let db = db::open_existing(config).await?;
     // The name first and the records last: without the name nobody wants them, and the server must not take
     // away what is there when a step before that failed.
-    let changed = running.change("https.name", &json!(name));
-    changed.map_err(|failure| {
-        anyhow::anyhow!(failure.message.unwrap_or("can't write the settings file"))
-    })?;
-    note(&db, What::SettingChanged, "https.name").await?;
+    running
+        .change_by_command(&db, "https.name", &json!(name))
+        .await?;
     save_token(&secrets(config), settings.https.dns_host, &token)?;
     note(&db, What::DnsTokenSet, "").await?;
     dns::take_over(&db, &others).await?;
@@ -1383,6 +1395,27 @@ pub mod tests {
             .unwrap();
             https.take_what_is_there(clock::now()).await;
             assert_eq!(https.has_certificate(), is_used, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_records_follow_what_the_name_leads_to() {
+        let server = TestServer::with_https(&named("tv.example.com")).await;
+        let (name, second) = ("tv.example.com", "tv-home.example.com");
+        for (leads, expected) in [
+            (Leads::Home, vec![(name, "A", "192.168.77.2")]),
+            (
+                Leads::Ipv4(Ipv4Addr::new(203, 0, 113, 5)),
+                vec![(name, "A", "203.0.113.5"), (second, "A", "192.168.77.2")],
+            ),
+            (
+                Leads::Ipv6("2001:db8::5".parse().unwrap()),
+                vec![(name, "A", "192.168.77.2"), (name, "AAAA", "2001:db8::5")],
+            ),
+        ] {
+            let expected = expected.into_iter();
+            let expected: Vec<_> = expected.map(|(n, k, c)| Record::new(n, k, c)).collect();
+            assert_eq!(server.app.https.wanted(leads).unwrap(), expected);
         }
     }
 

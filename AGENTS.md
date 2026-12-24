@@ -69,6 +69,7 @@ docker build -t rustfin docker
   | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
   | `src/https.rs` | HTTPS at home: its certificate, the two jobs that look after it and the name, its routes, `rustfin https` |
   | `src/dns.rs` | The DNS records of the server's name: which are ours, and changing only those |
+  | `src/outside.rs` | Outside access: the server's names and its address from outside, what its name leads to, `rustfin outside-access` |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
   | `src/accounts.rs` | Accounts of people and households, libraries, and every change to who may do what |
   | `src/households.rs` | Adding a household, the picker, opening and leaving a profile, PINs |
@@ -93,7 +94,7 @@ docker build -t rustfin docker
   | `src/clock.rs` | The time, which tests can move |
   | `src/testing.rs` | For tests of routes: a server with a real database, a first admin (or none yet) and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
-  | `src/router.rs` | This machine's place in its network, whether the home shares its IPv4 address, and asking the router to open, renew and close a port. Nothing uses it yet |
+  | `src/router.rs` | This machine's place in its network, whether the home shares its IPv4 address, and asking the router to open, renew and close a port |
   | `src/live.rs` | `/v1/live`, the live updates |
   | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1`, `/s` and `/health` |
   | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table, and their routes |
@@ -227,6 +228,7 @@ The server makes one by itself: the look for updates. With a name and a token fo
 
 - **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes those, puts them right, and removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. What the owner handed over (`take_over`) stays until its name is on the list. Never call the library's `set_rrset` elsewhere: it deletes what others made.
 - What goes wrong is a `Problem` in `https.rs`, with a sentence that says what to do. What the DNS host or Let's Encrypt said goes in `Trouble`, which takes it down to one line without tokens. It is for the log and the list of jobs, never for an answer or a warning.
+- `Outside` in `outside.rs` says which names are the server's own, the address links start with, and what the name `leads` to. `wanted` in `https.rs` makes the DNS records from that. `Visitors` never gets that address: only `http.public_address` makes a visit on the plain port count as HTTPS.
 - A request that came through the HTTPS port has `OverHttps`. Ask `Visitor::https`, which also knows about proxies.
 - `check-https.sh` runs the program as it is. Never add a setting or a variable only for a test: change what is around the program, as its names, addresses and trusted certificates.
 

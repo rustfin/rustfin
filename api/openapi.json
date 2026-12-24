@@ -8654,7 +8654,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The whole link, at the server's `http.public_address`. None: that isn't set. Then put the\naddress you use yourself in front of `path`, and say that the link only works at home. Not\n`localhost`: that is another machine for everyone else. It is shown only now."
+                "description": "The whole link, at the server's `http.public_address`, or else at `https.name` while\n`https.outside_access` isn't `off`. None: it has neither. Then put the\naddress you use yourself in front of `path`, and say that the link only works at home. Not\n`localhost`: that is another machine for everyone else. It is shown only now."
               },
               "path": {
                 "type": "string",

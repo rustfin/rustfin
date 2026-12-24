@@ -41,6 +41,7 @@ use crate::{
     links,
     live::{self, Live},
     logs,
+    outside::Outside,
     passwords::Passwords,
     playback,
     record::Keeper,
@@ -68,7 +69,10 @@ pub struct App {
     pub live: Live,
     pub looks_for_updates: bool,
     pub log_folder: Arc<FilePath>,
+    pub outside: Arc<Outside>,
     pub passwords: Passwords,
+    /// Where people open the server from outside: `http.public_address`, or else its own name while outside
+    /// access isn't off.
     pub public_address: Option<Arc<str>>,
     pub record: Arc<Keeper>,
     pub restores: Arc<Restores>,
@@ -86,6 +90,10 @@ impl App {
     pub fn new(settings: &Settings, db: SqlitePool) -> Self {
         let http = &settings.http;
         let record = Arc::new(Keeper::new(&settings.folders));
+        let outside = Outside::new(settings);
+        let public_address = http.public_address.clone().or_else(|| outside.address());
+        // Not that address: a visitor on the plain port who asks for our name must not count as HTTPS.
+        let visitors = Visitors::new(http, outside.names());
         Self {
             db,
             backups: Arc::default(),
@@ -95,8 +103,9 @@ impl App {
             live: Live::new(),
             looks_for_updates: settings.updates.check,
             log_folder: settings.folders.logs().into(),
+            outside: Arc::new(outside),
             passwords: Passwords::new(),
-            public_address: http.public_address.as_deref().map(Into::into),
+            public_address: public_address.map(Into::into),
             restores: Arc::new(Restores::new(settings, record.clone())),
             record,
             restart: watch::Sender::new(false),
@@ -104,7 +113,7 @@ impl App {
             settings: Arc::new(Running::new(settings)),
             setup: Arc::new(Setup::new(&settings.folders.config)),
             tries: Arc::default(),
-            visitors: Arc::new(Visitors::new(http, settings.https.name.as_deref())),
+            visitors: Arc::new(visitors),
             wrong_links: Arc::default(),
         }
     }

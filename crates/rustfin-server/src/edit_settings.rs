@@ -11,6 +11,7 @@ use anyhow::{Context, ensure};
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::SqlitePool;
 use toml_edit::{Array, DocumentMut, Item};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -19,7 +20,7 @@ use crate::{
     accounts::Change,
     activity::What,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
-    backup::{MovingSettings, refused},
+    backup::{MovingSettings, note, refused},
     sessions::{Admin, ConfirmedAdmin},
     settings::{KEYS, MOVING, Origin, Settings, Source},
 };
@@ -137,6 +138,19 @@ impl Running {
             )
         })?;
         self.find(name)
+    }
+
+    /// For a command: also notes it in the activity record.
+    pub async fn change_by_command(
+        &self,
+        db: &SqlitePool,
+        name: &str,
+        value: &Value,
+    ) -> anyhow::Result<()> {
+        self.change(name, value).map_err(|failure| {
+            anyhow::anyhow!(failure.message.unwrap_or("can't write the settings file"))
+        })?;
+        Ok(note(db, What::SettingChanged, name).await?)
     }
 
     fn find(&self, name: &str) -> Result<Setting, Failure> {
