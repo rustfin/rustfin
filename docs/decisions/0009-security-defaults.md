@@ -28,10 +28,10 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Profile back to picker | 4 hours unused | A child should not find a grown-up's profile open | judgement |
 | Setup code | 16 characters (80 bits) | Too long to guess | judgement |
 | Wrong setup codes | 10 a minute per network, 60 a minute in total | The length is what protects; this keeps a flood small. A refused try isn't counted, so each wait is a minute at most, and `rustfin recover-admin` has no limit | judgement |
-| Wrong links | The same limit for wrong invites and reset links. The right one never waits | 32 random bytes can't be guessed, and nobody should keep people out by sending wrong ones through the same proxy | judgement |
+| Wrong links | The same limit for wrong invites, reset links and outside checks. The right one never waits | 32 random bytes can't be guessed, and nobody should keep people out by sending wrong ones through the same proxy | judgement |
 | Setup opened by `rustfin setup-code` | 15 minutes, only for "not sure" | Long enough to walk to the browser. Never for a visitor known to be outside | judgement |
 | Restore confirm step | 15 minutes, then setup reopens | An abandoned restore must not hold setup | judgement |
-| Links | Invite 7 days, reset 24 hours | A week to accept; a reset is more sensitive | 24 h: NIST's limit for an emailed code. 7 days: judgement |
+| Links | Invite 7 days, reset 24 hours, outside check 30 minutes | A week to accept; a reset is more sensitive; a check is done with the phone in hand | 24 h: NIST's limit for an emailed code. The rest: judgement |
 | Video pass | Ends after 2 hours of silence or 24 hours | A film with a dinner break must survive | judgement |
 | Update check | Once a day | Often enough to hear of a security release | judgement |
 | Longest wait for GitHub | 30 seconds for the whole answer | An answer that trickles in must not hold the job for ever | judgement |
@@ -63,7 +63,8 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Trusted websites list is empty by default, exact addresses only | A listed site still needs a token |
 | Sessions, API keys and links stored only as hashes | A leaked database gives no usable token |
 | Secrets in links go after `#` | Browsers never send that part |
-| Opening a link uses nothing up | Previews and mail scanners open links ([Slack](https://api.slack.com/robots), [report](https://community.ibm.com/community/user/blogs/akshat-rastogi/2025/06/20/safe-links-and-one-time-tokens-in-v10010)) |
+| Opening an invite or a reset link uses nothing up | Previews and mail scanners open links ([Slack](https://api.slack.com/robots), [report](https://community.ibm.com/community/user/blogs/akshat-rastogi/2025/06/20/safe-links-and-one-time-tokens-in-v10010)) |
+| The outside check passes only for an address that can't be at home | It must not say that outside access works when nobody tried it. So the home's public IPv4 address and its whole IPv6 /48 count as home, and `100.64.0.0/10` as not sure |
 | Links are built from the configured address, never the request's | A forged `Host` would redirect the secret ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)) |
 | Wrong tries counted per account and network, never per address alone | Behind a proxy or Docker everyone can share one address |
 | Not sure means not home: default gateway, unlisted forwarded header | See the Docker trap below. Read forwarded addresses only from trusted proxies ([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For)) |

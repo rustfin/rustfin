@@ -22,7 +22,7 @@ use crate::{
     logging::Secret,
     passwords::NewPassword,
     restore,
-    sessions::{self, ConfirmedAdmin},
+    sessions::{self, ConfirmedAdmin, TokenHash},
     sign_in::{self, Me},
     tries,
     visitor::Visitor,
@@ -120,6 +120,12 @@ async fn find(db: &mut SqliteConnection, id: &str, now: i64) -> Result<Link, Fai
     link.ok_or_else(|| Failure::from(ErrorCode::NotFound).message("There is no such link."))
 }
 
+/// What the database has of the secret in a link.
+#[expect(clippy::disallowed_methods, reason = "to look it up by its hash")]
+pub fn hash(secret: &Secret) -> TokenHash {
+    Sha256::digest(secret.expose_secret().trim()).into()
+}
+
 /// The link with this secret, whether it still works or not.
 async fn find_by_secret(
     app: &App,
@@ -127,8 +133,7 @@ async fn find_by_secret(
     db: &mut SqliteConnection,
     secret: &Secret,
 ) -> Result<Link, Failure> {
-    #[expect(clippy::disallowed_methods, reason = "to look it up by its hash")]
-    let hash: sessions::TokenHash = Sha256::digest(secret.expose_secret().trim()).into();
+    let hash = hash(secret);
     let link = sqlx::query_as(select_links!("WHERE l.token_hash = ?2"));
     let link = link.bind(app.clock.now()).bind(&hash[..]);
     link.fetch_optional(db)
@@ -138,7 +143,7 @@ async fn find_by_secret(
 
 /// Only a wrong secret is counted, and only a wrong one waits. The right one is far too long to
 /// guess, and nobody may keep people out by sending wrong ones from their network.
-fn unknown(app: &App, visitor: &Visitor) -> Failure {
+pub fn unknown(app: &App, visitor: &Visitor) -> Failure {
     let network = tries::network(visitor.address);
     match app.wrong_links.judge(false, &network, app.clock.now()) {
         Ok(_) => Failure::from(ErrorCode::NotFound).message(
@@ -381,10 +386,10 @@ async fn add_reset_link(
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct LinkSecret {
+pub struct LinkSecret {
     /// What comes after the `#` in the link.
     #[schema(value_type = String, max_length = 64)]
-    secret: Secret,
+    pub secret: Secret,
 }
 
 /// What whoever holds a link may know about it.

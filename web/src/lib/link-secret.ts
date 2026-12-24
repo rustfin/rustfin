@@ -1,5 +1,5 @@
-// The secret of an invite or a reset link: it comes after the # in the address, and leaves it at once.
-const PAGES = /^\/(join|set-password)\/?$/;
+// The secret of a link that someone was sent: it comes after the # in the address, and leaves it at once.
+const PAGES = /^\/(join|outside-check|set-password)\/?$/;
 
 let secret = "";
 

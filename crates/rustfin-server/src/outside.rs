@@ -373,7 +373,6 @@ impl Outside {
     }
 
     /// The home's own public IPv4 address, as last seen. None: it has none of its own, or nobody knows yet.
-    #[expect(dead_code, reason = "the outside check comes next")]
     pub fn public_ipv4(&self) -> Option<Ipv4Addr> {
         self.state().public_ipv4
     }

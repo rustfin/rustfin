@@ -42,6 +42,7 @@ use crate::{
     live::{self, Live},
     logs,
     outside::{self, Outside},
+    outside_check,
     passwords::Passwords,
     playback,
     record::Keeper,
@@ -71,8 +72,7 @@ pub struct App {
     pub log_folder: Arc<FilePath>,
     pub outside: Arc<Outside>,
     pub passwords: Passwords,
-    /// Where people open the server from outside: `http.public_address`, or else its own name while outside
-    /// access isn't off.
+    /// What `public_address` said at the start.
     pub public_address: Option<Arc<str>>,
     pub record: Arc<Keeper>,
     pub restores: Arc<Restores>,
@@ -91,7 +91,7 @@ impl App {
         let http = &settings.http;
         let record = Arc::new(Keeper::new(&settings.folders));
         let outside = Outside::new(settings);
-        let public_address = http.public_address.clone().or_else(|| outside.address());
+        let public_address = public_address(settings);
         // Not that address: a visitor on the plain port who asks for our name must not count as HTTPS.
         let visitors = Visitors::new(http, outside::names(&settings.https));
         Self {
@@ -117,6 +117,13 @@ impl App {
             wrong_links: Arc::default(),
         }
     }
+}
+
+/// Where people open the server from outside: `http.public_address`, or else its own name while outside
+/// access isn't off.
+pub fn public_address(settings: &Settings) -> Option<String> {
+    let own = || Outside::new(settings).address();
+    settings.http.public_address.clone().or_else(own)
 }
 
 #[derive(OpenApi)]
@@ -172,6 +179,7 @@ fn routes() -> OpenApiRouter<App> {
         .merge(edit_settings::routes())
         .merge(https::routes())
         .merge(outside::routes())
+        .merge(outside_check::routes())
         .merge(self_check::routes())
         .merge(updates::routes())
         .merge(backup::routes())
@@ -228,7 +236,7 @@ pub enum ErrorCode {
     NotFound,
     MethodNotAllowed,
     Conflict,
-    /// The invite or reset link was used, got too old, or was cancelled or replaced.
+    /// The link was used, got too old, or was cancelled or replaced.
     LinkEnded,
     PayloadTooLarge,
     UnsupportedMediaType,

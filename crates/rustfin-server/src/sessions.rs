@@ -798,7 +798,7 @@ mod tests {
     };
 
     /// Anyone may call these. Everything else asks who is there.
-    const OPEN: [&str; 13] = [
+    const OPEN: [&str; 14] = [
         "GET /v1/server",
         "GET /v1/openapi.json",
         "GET /v1/setup",
@@ -812,6 +812,7 @@ mod tests {
         "POST /v1/check-link",
         "POST /v1/join",
         "POST /v1/reset-password",
+        "POST /v1/outside-access/check/answer",
     ];
     /// Everyone who is signed in may call these. Everything else is for admins.
     const FOR_EVERYONE: [&str; 20] = [
@@ -863,6 +864,7 @@ mod tests {
         "GET /v1/updates",
         "GET /v1/https",
         "GET /v1/outside-access",
+        "GET /v1/outside-access/check",
         "POST /v1/me/playback",
         "GET /v1/me/playback/{id}",
         "DELETE /v1/me/playback/{id}",
@@ -871,9 +873,11 @@ mod tests {
         "DELETE /v1/playback/{id}",
     ];
     /// An admin may call these without typing their password again.
-    const WITHOUT_PASSWORD: [&str; 15] = [
+    const WITHOUT_PASSWORD: [&str; 17] = [
         "GET /v1/https",
         "GET /v1/outside-access",
+        "GET /v1/outside-access/check",
+        "POST /v1/outside-access/check",
         "GET /v1/warnings",
         "GET /v1/accounts",
         "GET /v1/devices",

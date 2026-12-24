@@ -4808,6 +4808,292 @@
         }
       }
     },
+    "/v1/outside-access/check": {
+      "get": {
+        "summary": "The newest outside check, and whether it passed. For admins.",
+        "operationId": "getOutsideCheck",
+        "responses": {
+          "200": {
+            "description": "As it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutsideCheck"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Start an outside check: a link that shows whether the server is reached from outside. Open it on a phone\nthat uses mobile data. It works once, for 30 minutes, and takes the place of the one before. For admins.",
+        "description": "It starts with the server's `http.public_address`, or else with `https.name` while\n`https.outside_access` isn't `off`.",
+        "operationId": "startOutsideCheck",
+        "responses": {
+          "201": {
+            "description": "The new check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewOutsideCheck"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The server has no address for people outside",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/outside-access/check/answer": {
+      "post": {
+        "summary": "Answer an outside check from the device that opened its link. Only a visit from outside uses it up.",
+        "operationId": "answerOutsideCheck",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkSecret"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where the server sees the device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeenDevice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such link, or there is a newer one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The link was used or is too old (`link_ended`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong links. Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/v1/playback": {
       "get": {
         "summary": "Who is watching what, and on which device: every playback session with a pass that works. A player that\nwas closed without `stopPlayback` stays in it for 2 hours. For admins.",
@@ -8138,6 +8424,13 @@
           "secrets_folder"
         ]
       },
+      "IpVersion": {
+        "type": "string",
+        "enum": [
+          "ipv4",
+          "ipv6"
+        ]
+      },
       "JobState": {
         "type": "object",
         "description": "A scheduled job.",
@@ -8734,6 +9027,25 @@
         ],
         "description": "A link that was made just now."
       },
+      "NewOutsideCheck": {
+        "type": "object",
+        "description": "A link that was made just now.",
+        "required": [
+          "address",
+          "ends_at"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The whole link. It is shown only now."
+          },
+          "ends_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since 1970."
+          }
+        }
+      },
       "NewPlayback": {
         "type": "object",
         "required": [
@@ -9072,6 +9384,58 @@
           "not_known"
         ]
       },
+      "OutsideCheck": {
+        "type": "object",
+        "description": "The newest outside check, without the secret of its link.",
+        "required": [
+          "ends_at"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the link stops working. Milliseconds since 1970."
+          },
+          "passed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When a device from outside opened the link, which used it up. Milliseconds since 1970. None: not yet."
+          },
+          "passed_over": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IpVersion",
+                "description": "How that device came. Over `ipv6`: some networks don't have that yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tried_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last time someone opened the link and it didn't count. Milliseconds since 1970. None: never."
+          },
+          "tried_from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Place",
+                "description": "Where that was from: `home` or `not_sure`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "PasswordAgain": {
         "type": "object",
         "required": [
@@ -9406,6 +9770,23 @@
           "admin",
           "regular"
         ]
+      },
+      "SeenDevice": {
+        "type": "object",
+        "description": "How the server sees the device that opened the link.",
+        "required": [
+          "from",
+          "over"
+        ],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/Place",
+            "description": "Only `outside` passes the check and uses the link up."
+          },
+          "over": {
+            "$ref": "#/components/schemas/IpVersion"
+          }
+        }
       },
       "Server": {
         "type": "object",
