@@ -148,8 +148,9 @@ if https /health -o /dev/null 2>/dev/null; then fail "something answers on 8421"
 
 say "rustfin https: a wrong token, a name that is taken, and taking it over"
 set_up() { printf '%s\n' "$@" | "$rustfin" https 2>&1; }
-if said=$(set_up $name wrong-MARKED); then fail "it took a wrong token"; fi
-grep -q "refuses the token" <<<"$said" || fail "it said: $said"
+# JSON writes this one in another way.
+if said=$(set_up $name 'wrong-"\MARKED'); then fail "it took a wrong token"; fi
+grep -q "refuses the token.*HTTP 403, code 9109$" <<<"$said" || fail "it said: $said"
 if grep -q MARKED <<<"$said"; then fail "it repeats the token"; fi
 if said=$(set_up tv.example.net $token); then fail "it took another domain"; fi
 grep -q "has no domain" <<<"$said" || fail "it said: $said"
@@ -243,7 +244,7 @@ is "the proof is gone" "$(records _acme-challenge.example.com TXT)" ""
 
 say "a new token: a wrong one is refused and the old one stays"
 is "the answer" "$(curl -sS -X PUT "http://$home_address:8420/v1/https/dns-token" -H "Authorization: Bearer $admin" \
-  --json '{"token": "wrong-MARKED"}' | jq -r .error)" conflict
+  --json '{"token": "wrong-\"\\MARKED"}' | jq -r .error)" conflict
 is "the saved token" "$(head -n 1 config/secrets/dns-token)" $token
 v1 PUT https/dns-token "{\"token\": \"$token\"}"
 
@@ -271,6 +272,19 @@ python3 -m zipfile -e config/backups/*.zip unpacked
 if grep -rlaF -e MARKED -e "$key" -e "$account" --exclude-dir secrets config unpacked log console cache transcode; then
   fail "a secret is in the files above"
 fi
+
+say "a DNS host that doesn't answer is no problem while the records are right, also after a restart"
+is_silent() {
+  v1 GET jobs | jq -e '.[] | select(.name == "keep the server'"'"'s name right") | .last_error | contains("The DNS host doesn")'
+}
+for _ in 1 2; do
+  start env HTTPS_PROXY=http://127.0.0.1:9 # Nobody is there.
+  sign_in
+  until_ok "the job fails" is_silent
+  is "no problem" "$(problems)" ""
+  stop
+done
+if grep "The DNS host doesn't answer" log | grep -v "As far as the server knows"; then fail "it warned"; fi
 
 say "a record that someone edited is theirs, and there is no first certificate for a name that is taken"
 empty $name A
@@ -303,6 +317,8 @@ stop
 jq '.id += "0"' config/secrets/acme-account.json >other-account
 cat other-account >config/secrets/acme-account.json
 set_up $name $token yes >/dev/null
+# As if a run with the old token had still been going on, and failed after that.
+database "UPDATE jobs SET failed_at = unixepoch() * 1000, failures = 10 WHERE name = 'renew the certificate'"
 start env
 sign_in
 until_ok "the name leads here again" leads_to "$home_address"
@@ -323,6 +339,9 @@ trust=ca.pem https /health -f >/dev/null
 no_proof() { ! has_proof; }
 until_ok "the proof that was left goes" no_proof
 is "where it is from" "$(v1 GET https | jq -r .certificate.from)" own_files
+said=$(RUSTFIN_HTTPS__CERTIFICATE="$dir/own.pem" RUSTFIN_HTTPS__KEY="$dir/own.key" set_up $name $token)
+grep -q "take both settings out" <<<"$said" || fail "it said: $said"
+grep -q "Saved.*goes on using the files" <<<"$said" || fail "it said: $said"
 cp ca.key own.key
 job "renew the certificate"
 until_ok "a warning about a key that doesn't fit" warns certificate_files
