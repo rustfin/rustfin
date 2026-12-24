@@ -424,6 +424,13 @@ impl Https {
         Ok(is_for_host.then(|| token.into()))
     }
 
+    /// What the jobs go by: the settings, and which token there is, of which it only has when it was saved.
+    fn goes_by(&self) -> String {
+        let has_token = self.token().ok().map(|token| token.is_some());
+        let saved_at = fs::metadata(self.secrets.join(TOKEN)).and_then(|file| file.modified());
+        json!([self.settings, has_token, saved_at.ok()]).to_string()
+    }
+
     /// The port, without taking connections yet: until there is a certificate, it refuses them at once. None:
     /// HTTPS is off, or can't have the port. The server goes on without it.
     pub fn bind(&self, address: IpAddr) -> Option<Socket> {
@@ -516,8 +523,12 @@ impl Https {
     }
 
     /// At a start: uses the certificate there is, so nobody waits for the job. And until the jobs run again,
-    /// which can take an hour, what went wrong the last time still counts.
+    /// which can take an hour, what went wrong the last time still counts. Unless the settings or the token
+    /// changed since: then the jobs run right away.
     pub async fn take_what_is_there(&self, db: &SqlitePool, now: i64) -> sqlx::Result<()> {
+        for job in [RENEW, KEEP_NAME] {
+            jobs::want_if_changed(db, job, &self.goes_by()).await?;
+        }
         let renewing = if let Some((certificate, key)) = self.own_files() {
             // All that the job would do.
             let taken = self.take_own_files(certificate, key, now).await;
@@ -571,6 +582,7 @@ impl Https {
     }
 
     async fn renew(&self, app: &App) -> Result<(), Trouble> {
+        jobs::goes_by(&app.db, RENEW, &self.goes_by()).await?;
         let now = app.clock.now();
         if let Some((certificate, key)) = self.own_files() {
             return self.take_own_files(certificate, key, now).await;
@@ -732,6 +744,7 @@ impl Https {
 
     /// Returns whether this machine's own DNS hides the name.
     async fn keep_name(&self, app: &App) -> Result<bool, Trouble> {
+        jobs::goes_by(&app.db, KEEP_NAME, &self.goes_by()).await?;
         let now = app.clock.now();
         let wanted = if let Some(token) = self.token()? {
             self.keep_records(app, token, now).await?
@@ -1530,6 +1543,7 @@ pub mod tests {
             panic!("it had a token")
         };
         run(&server, RENEW, no_token).await;
+        https.keep_name(&server.app).await.unwrap();
         let taken = Trouble::new(Problem::NameTaken, "more");
         run(&server, KEEP_NAME, taken).await;
         let start = async |server: &mut TestServer| {
@@ -1548,6 +1562,63 @@ pub mod tests {
         // Not any more once someone did something about it.
         jobs::want(&server.app.db, RENEW).await.unwrap();
         assert_eq!(start(&mut server).await, ["name_taken"]);
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_other_settings_or_another_token_says_nothing_after_a_restart() {
+        // Nothing is closed to a user who may do anything.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        type Change = fn(&mut settings::Https, &Path);
+        let rights = |token: &Path, mode| {
+            fs::set_permissions(token, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let changes: [(&str, Change); 7] = [
+            ("nothing", |_, _| ()),
+            ("name", |https, _| {
+                https.name = Some("tv2.example.com".into())
+            }),
+            ("DNS host", |https, _| https.dns_host = DnsHost::Bunny),
+            ("address", |https, _| https.home_address = None),
+            // Only one of the two, because with both the files themselves are looked at.
+            ("files", |https, _| https.key = Some("/k.pem".into())),
+            ("token", |_, token| {
+                let file = fs::File::options().write(true).open(token).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH).unwrap();
+            }),
+            ("rights of the token", |_, _| ()),
+        ];
+        for (what, change) in changes {
+            let mut server = TestServer::with_https(&named("tv.example.com")).await;
+            let token = server.app.https.secrets.join(TOKEN);
+            save(&server.app.https.secrets, TOKEN, "of another host\nhetzner").unwrap();
+            if what.starts_with("rights") {
+                rights(&token, 0);
+            }
+            // Real runs, which save what they went by. They have no token that counts.
+            assert!(renew(server.app.clone()).await.is_err());
+            let _ = keep_name(server.app.clone()).await;
+            let fail = sqlx::query("UPDATE jobs SET failed_at = ?, failures = 9, error = ?");
+            let fail = fail.bind(clock::now()).bind(Problem::NameTaken.message());
+            fail.execute(&server.app.db).await.unwrap();
+
+            change(server.https(), &token);
+            rights(&token, 0o600);
+            server.start_again().await;
+            let (https, db) = (&server.app.https, &server.app.db);
+            https.take_what_is_there(db, clock::now()).await.unwrap();
+            let is_known = what == "nothing";
+            let expected = is_known.then_some(Problem::NameTaken);
+            let shown = {
+                let state = https.now();
+                [state.renewing, state.name]
+            };
+            assert_eq!(shown, [expected; 2], "{what}");
+            let wanted = sqlx::query_scalar::<_, bool>("SELECT is_wanted FROM jobs");
+            let wanted = wanted.fetch_all(db).await.unwrap();
+            assert_eq!(wanted, [!is_known; 2], "{what}");
+        }
     }
 
     #[tokio::test]

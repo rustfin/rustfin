@@ -84,6 +84,21 @@ async fn begin_wanted(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
     begin.bind(name).execute(db).await.map(drop)
 }
 
+/// Saves what the run that begins goes by, for `want_if_changed`.
+pub async fn goes_by(db: &SqlitePool, name: &str, what: &str) -> sqlx::Result<()> {
+    let save = sqlx::query(
+        "INSERT INTO jobs (name, went_by) VALUES (?, ?)
+         ON CONFLICT DO UPDATE SET went_by = excluded.went_by WHERE went_by IS NOT excluded.went_by",
+    );
+    save.bind(name).bind(what).execute(db).await.map(drop)
+}
+
+/// Asks for a run if the last one went by something else: what went wrong then says nothing about now.
+pub async fn want_if_changed(db: &SqlitePool, name: &str, what: &str) -> sqlx::Result<()> {
+    let want = sqlx::query("UPDATE jobs SET is_wanted = 1 WHERE name = ? AND went_by IS NOT ?");
+    want.bind(name).bind(what).execute(db).await.map(drop)
+}
+
 /// Lets a job run at once when the server starts, whenever it last ran.
 pub async fn make_due(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
     let forget = sqlx::query("UPDATE jobs SET finished_at = NULL, failed_at = NULL WHERE name = ?");
