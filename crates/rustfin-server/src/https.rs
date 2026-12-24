@@ -1099,10 +1099,18 @@ pub async fn set_up(settings: Settings) -> Result<()> {
     );
     // Before the questions, so nobody answers them for nothing.
     db::open_existing(config).await?.close().await;
-    println!(
-        "This gets your server a name of its own and a certificate from Let's Encrypt. You need a domain, and a token from its DNS host that may read and change the domain's DNS records.
+    let has_own_files = settings.https.certificate.is_some();
+    if has_own_files {
+        println!(
+            "This gives your server a name of its own. You need a domain, and a token from its DNS host that may read and change the domain's DNS records.
+The server goes on using your own files in https.certificate and https.key, and they have to be for the new name. For a certificate from Let's Encrypt, take both settings out. With that you accept its terms: https://letsencrypt.org/repository/"
+        );
+    } else {
+        println!(
+            "This gets your server a name of its own and a certificate from Let's Encrypt. You need a domain, and a token from its DNS host that may read and change the domain's DNS records.
 If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/repository/"
-    );
+        );
+    }
     let name = ask("The server's name below your domain, such as tv.example.com: ")?;
     ensure!(
         is_server_name(&name),
@@ -1145,8 +1153,13 @@ If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/rep
         jobs::want(&*db, job).await?;
     }
     db.close().await;
+    let next = if has_own_files {
+        "Restart the server. It goes on using the files in https.certificate and https.key, which have to be for this name."
+    } else {
+        "Restart the server: it then gets its certificate, which takes a few minutes."
+    };
     println!(
-        "Saved. Restart the server: it then gets its certificate, which takes a few minutes. After that, open {}",
+        "Saved. {next} After that, open {}",
         address(&name, settings.https.port)
     );
     if wanted.is_none() {
