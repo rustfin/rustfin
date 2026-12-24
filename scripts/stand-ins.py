@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Stands in for the outside world in scripts/check-https.sh: the DNS host (Cloudflare's API), public DNS over
-HTTPS, the way to the test certificate authority, and a DNS server. Only for a network without a way out."""
+"""Stands in for the outside world in scripts/check-https.sh and scripts/made-up-home.sh: the DNS host (Cloudflare's
+API), public DNS over HTTPS, the page that tells visitors their address, the way to the test certificate authority,
+and a DNS server. Only for a network without a way out, where this machine has the address 1.1.1.1."""
 
 import http.client
 import itertools
@@ -43,6 +44,8 @@ class Https(BaseHTTPRequestHandler):
         host = self.headers["host"]
         if host == "api.cloudflare.com":
             self.dns_host(body)
+        elif host == "1.1.1.1" and self.path == "/cdn-cgi/trace":
+            self.reply(200, "text/plain", f"fl=1\nip={self.client_address[0]}\n".encode())
         elif host == "1.1.1.1":
             self.public_dns()
         elif host == "acme-v02.api.letsencrypt.org":
@@ -53,9 +56,11 @@ class Https(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_DELETE = do
 
     def answer(self, status, body):
-        text = json.dumps(body).encode()
+        self.reply(status, "application/json", json.dumps(body).encode())
+
+    def reply(self, status, kind, text):
         self.send_response(status)
-        self.send_header("content-type", "application/json")
+        self.send_header("content-type", kind)
         self.send_header("content-length", str(len(text)))
         self.end_headers()
         self.wfile.write(text)
@@ -171,11 +176,13 @@ tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(f"{FOLDER}/stand-ins.pem", f"{FOLDER}/stand-ins.key")
 https = Server(("", 443), Https)
 https.socket = tls.wrap_socket(https.socket, server_side=True, do_handshake_on_connect=False)
-for server in (
-    socketserver.ThreadingUDPServer(("127.0.0.1", 53), DnsOverUdp),
-    socketserver.ThreadingTCPServer(("127.0.0.1", 53), DnsOverTcp),
-):
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+# One for each address: an answer has to come from the one that was asked.
+for address in ("127.0.0.1", "1.1.1.1"):
+    for server in (
+        socketserver.ThreadingUDPServer((address, 53), DnsOverUdp),
+        socketserver.ThreadingTCPServer((address, 53), DnsOverTcp),
+    ):
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
 print("ready", flush=True)
 https.serve_forever()

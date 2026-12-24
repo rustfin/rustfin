@@ -1,48 +1,58 @@
-#!/bin/sh
-# Makes up a home network out of network namespaces, with a real router program (miniupnpd), a provider and an
-# internet of one machine, and tries router.rs in it. Nothing is connected to the real network.
-# Needs Linux, sudo, nft, jq, openssl, python3 and miniupnpd, or its path in MINIUPNPD.
+#!/usr/bin/env bash
+# Makes up home networks out of network namespaces, each with a real router program (miniupnpd), a provider and an
+# internet of one machine. Tries router.rs in them, and then the real program with outside access. Nothing is
+# connected to the real network. Every case has a home of its own, so they run side by side.
+# Needs Linux, sudo, nft, jq, openssl, curl, python3 and miniupnpd, or its path in MINIUPNPD.
 #
-#   rf-home  --\
-#               rf-router -- rf-provider -- rf-outside (a visitor, and 1.1.1.1)
-#   rf-phone --/
-set -eu
+#   home  --\
+#             router -- provider -- outside (a visitor, 1.1.1.1 and the DNS host: stand-ins.py)
+#   phone --/
+#
+# With names of cases it runs only those: scripts/made-up-home.sh own_address by_hand
+set -euo pipefail
 cd "$(dirname "$0")/.."
 miniupnpd=$(command -v "${MINIUPNPD:-miniupnpd}") || { echo "miniupnpd isn't here" >&2; exit 1; }
+cargo build --locked
+rustfin=$PWD/target/debug/rustfin
 tests=$(cargo test --locked --no-run --bin rustfin --message-format=json | jq -r 'select(.profile.test).executable')
+stand_ins=$PWD/scripts/stand-ins.py
 
-folder=$(mktemp -d)
-export folder
 names="home phone router provider outside"
-trap 'home_ends; rm -rf "$folder"' EXIT
-trap 'exit 1' HUP INT PIPE TERM
+name=tv.example.com second=tv-home.example.com token=good-token password="seven green lamps by the harbour"
 
 # at <who> <command>: runs it there, as root.
 at() {
-  where=$1
+  local where=$1
   shift
-  sudo ip netns exec "rf-$where" "$@"
+  sudo ip netns exec "rf-$number-$where" "$@"
 }
 
-# Waits up to 20 seconds.
+# Waits up to a minute, far more than any of it takes.
 until_true() {
-  for _ in $(seq 100); do
-    if "$@" >/dev/null 2>&1; then return; fi
+  for _ in $(seq 300); do
+    # The 0 is needed: at the end of a case that failed, `return` alone would give that failure.
+    if "$@" >/dev/null 2>&1; then return 0; fi
     sleep 0.2
   done
-  echo "never came true: $*" >&2
-  exit 1
+  fail "never came true: $*"
 }
 
 fail() {
-  echo "FAILED: $*" >&2
-  { cat "$folder/answer"; echo; tail -n 20 "$folder/router.log"; } >&2 2>/dev/null || true
+  trap - ERR
+  echo "FAILED: $*"
+  for file in answer router.log shown log; do
+    if [ -s "$folder/$file" ]; then
+      echo "-- $file"
+      tail -n 25 "$folder/$file"
+      echo
+    fi
+  done
   exit 1
 }
 
 # link <who> <name of its card> <who> <name of its card>
 link() {
-  sudo ip link add "$2" netns "rf-$1" type veth peer name "$4" netns "rf-$3"
+  sudo ip link add "$2" netns "rf-$number-$1" type veth peer name "$4" netns "rf-$number-$3"
   at "$1" ip link set "$2" up
   at "$3" ip link set "$4" up
 }
@@ -54,28 +64,27 @@ link() {
 # 9.0.77.0/24 lies between the router and the provider when the home has an address of its own. In all other
 # cases the provider (or a second router, which does the same) puts its own address, 9.0.88.2, on everything.
 home_starts() {
-  wan=$1 net=${1%.*}
-  for name in $names; do
-    sudo ip netns add "rf-$name"
-    made="$made $name"
+  local wan=$1 net=${1%.*} who last
+  for who in $names; do
+    sudo ip netns add "rf-$number-$who"
     # Otherwise a new IPv6 address can't be used for a second or two.
-    at "$name" sysctl -qw net.ipv6.conf.default.accept_dad=0
-    at "$name" ip link set lo up
+    at "$who" sysctl -qw net.ipv6.conf.default.accept_dad=0
+    at "$who" ip link set lo up
   done
-  for name in router provider; do
-    at "$name" sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+  for who in router provider; do
+    at "$who" sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
   done
 
   at router ip link add lan type bridge
   at router ip link set lan up
   at router ip addr add 10.77.0.1/24 dev lan
-  number=2
-  for name in home phone; do
-    link "$name" eth0 router "$name"
-    at router ip link set "$name" master lan
-    at "$name" ip addr add 10.77.0.$number/24 dev eth0
-    at "$name" ip route add default via 10.77.0.1
-    number=$((number + 1))
+  last=2
+  for who in home phone; do
+    link "$who" eth0 router "$who"
+    at router ip link set "$who" master lan
+    at "$who" ip addr add 10.77.0.$last/24 dev eth0
+    at "$who" ip route add default via 10.77.0.1
+    last=$((last + 1))
   done
   link router wan provider home
   at router ip addr add "$wan/24" dev wan
@@ -90,11 +99,11 @@ home_starts() {
   if [ "$2" = yes ]; then
     at router ip addr add fe80::1/64 dev lan
     at router ip addr add 2001:db8:77:1::1/64 dev lan
-    number=2
-    for name in home phone; do
-      at "$name" ip addr add 2001:db8:77:1::$number/64 dev eth0
-      at "$name" ip route add default via fe80::1 dev eth0
-      number=$((number + 1))
+    last=2
+    for who in home phone; do
+      at "$who" ip addr add 2001:db8:77:1::$last/64 dev eth0
+      at "$who" ip route add default via fe80::1 dev eth0
+      last=$((last + 1))
     done
     at router ip addr add 2001:db8:77::2/64 dev wan
     at provider ip addr add 2001:db8:77::1/64 dev home
@@ -129,55 +138,54 @@ RULES
   if [ "$net" = 9.0.77 ]; then
     at outside ip route add 9.0.77.0/24 via 9.0.88.2
   else
-    at provider nft -f - <<'RULES'
+    provider_shares
+  fi
+
+  at outside python3 "$stand_ins" "$folder" $token example.com >"$folder/stand-ins.log" 2>&1 &
+  until_true at home curl -sf --cacert "$folder/ca.pem" https://1.1.1.1/cdn-cgi/trace
+}
+
+# From now on the provider puts its own address on everything.
+provider_shares() {
+  at provider nft -f - <<'RULES'
 table ip nat {
   chain postrouting { type nat hook postrouting priority 100; oifname "internet" masquerade; }
 }
 RULES
-  fi
+}
 
-  at outside python3 -c "$trace" "$folder/1.1.1.1.pem" 2>"$folder/trace.log" &
-  # In place of the server.
+# With a page in place of the server, for router.rs alone.
+home_with_a_page_starts() {
+  home_starts "$@"
+  mkdir "$folder/page"
+  printf 'the server at home' >"$folder/page/index.html"
   at home python3 -m http.server 8421 --bind :: --directory "$folder/page" >/dev/null 2>&1 &
-  until_true at home curl -sf --cacert "$folder/1.1.1.1.pem" https://1.1.1.1/cdn-cgi/trace
   until_true at home curl -sf http://127.0.0.1:8421/
 }
 
-# Everything this home needs of 1.1.1.1.
-trace='
-import http.server, ssl, sys
-class Trace(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = f"fl=1\nip={self.client_address[0]}\n".encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-server = http.server.HTTPServer(("1.1.1.1", 443), Trace)
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(sys.argv[1])
-server.socket = context.wrap_socket(server.socket, server_side=True)
-server.serve_forever()
-'
-
-# Ends every program in it, and takes it away. Only what this run made: another may be running.
-made=
+# Ends every program in it, and takes it away.
 home_ends() {
-  for name in $made; do programs_end "$name"; done
-  for name in $made; do sudo ip netns del "rf-$name"; done
-  made=
+  local who
+  for who in $names; do
+    if [ -e "/run/netns/rf-$number-$who" ]; then programs_end "$who"; fi
+  done
+  for who in $names; do
+    if [ -e "/run/netns/rf-$number-$who" ]; then sudo ip netns del "rf-$number-$who"; fi
+  done
 }
 
-nobody_at() { [ -z "$(sudo ip netns pids "rf-$1")" ]; }
+programs() { sudo ip netns pids "rf-$number-$1"; }
+nobody_at() { [ -z "$(programs "$1")" ]; }
 
 programs_end() {
   # One can end by itself in between.
-  sudo ip netns pids "rf-$1" | xargs -r sudo kill 2>/dev/null || true
+  programs "$1" | xargs -r sudo kill 2>/dev/null || true
   until_true nobody_at "$1"
 }
 
 # router_starts <UPnP: yes or no> <PCP and NAT-PMP: yes or no> [another setting of miniupnpd]
 router_starts() {
+  router_on="$*"
   cat >"$folder/router.conf" <<SETTINGS
 ext_ifname=wan
 listening_ip=lan
@@ -196,12 +204,14 @@ SETTINGS
 
 listens() { at "$1" ss -Huln | grep -q ":$2 "; }
 
-# The router was switched off and on: it forgets what it opened.
+# router_restarts [what router_starts takes]: switched off and on, it forgets what it opened.
 router_restarts() {
+  local chain
   programs_end router
   for chain in miniupnpd prerouting_miniupnpd postrouting_miniupnpd; do
     at router nft flush chain inet filter "$chain"
   done
+  if [ $# = 0 ]; then set -- $router_on; fi
   router_starts "$@"
 }
 
@@ -209,7 +219,7 @@ router_restarts() {
 step() {
   # A proxy that isn't there: the server must not use one to learn its own address.
   at "$1" sudo -u "$(id -un)" env MADE_UP_HOME="$folder" STEP="$2" HTTPS_PROXY=http://127.0.0.1:9 \
-    SSL_CERT_FILE="$folder/1.1.1.1.pem" \
+    SSL_CERT_FILE="$folder/ca.pem" \
     "$tests" --exact --ignored router::tests::made_up_home >"$folder/test.log" 2>&1 ||
     { cat "$folder/test.log" >&2; fail "$2"; }
   jq -e "$3" "$folder/answer" >/dev/null || fail "$2: not $3"
@@ -251,7 +261,7 @@ closes() {
 # Whether the router has the port open for anyone.
 is_open() { at router nft list ruleset | grep -q 8421; }
 
-ipv4=9.0.77.2 ipv6="[2001:db8:77:1::2]"
+ipv4=9.0.77.2 home_address=10.77.0.2 ipv6="[2001:db8:77:1::2]"
 own='.address == "9.0.77.2" and .sharing == "own"'
 shared='.address == "9.0.88.2" and .sharing == "shared"'
 not_known='.address == null and .sharing == "not_known"'
@@ -264,7 +274,7 @@ trace_ends() { at outside ip addr del 1.1.1.1/32 dev lo; }
 # with_own_address <ipv6: yes or no>
 with_own_address() {
   echo "== an address of its own, IPv6: $1"
-  home_starts $ipv4 "$1"
+  home_with_a_page_starts $ipv4 "$1"
   router_starts yes yes
   step home look "$own"
   opens ipv4 '. == "upnp"' $ipv4
@@ -272,33 +282,30 @@ with_own_address() {
   if [ "$1" = yes ]; then opens ipv6 .pcp "$ipv6"; else step home home ".ipv6 == null"; fi
   trace_ends
   step home look "$own"
-  home_ends
 }
 
 # with_shared_address <what is in front of the router> <the router's outside address>
 with_shared_address() {
   echo "== $1"
-  home_starts "$2" yes
+  home_with_a_page_starts "$2" yes
   router_starts yes yes
   step home look "$shared"
-  step home "open ipv4" "$refused 3 and .maybe_open == []"
+  step home "open ipv4" "$refused 3 and .maybe_open == 0"
   opens ipv6 .pcp "$ipv6"
-  home_ends
 }
 
 with_a_wrong_name() {
   echo "== a router that names an address it doesn't have"
-  home_starts $ipv4 no
+  home_with_a_page_starts $ipv4 no
   router_starts yes yes ext_ip=9.0.55.5
   step home look '.address == "9.0.77.2" and .sharing == "shared"'
   trace_ends
   step home look '.address == "9.0.55.5" and .sharing == "shared"'
-  home_ends
 }
 
 with_a_vpn() {
   echo "== a VPN on this machine takes what goes to the internet"
-  home_starts $ipv4 no
+  home_with_a_page_starts $ipv4 no
   link home tunnel outside tunnel
   at home ip addr add 9.0.99.9/24 dev tunnel
   at outside ip addr add 9.0.99.1/24 dev tunnel
@@ -308,12 +315,11 @@ with_a_vpn() {
   step home look "$not_known"
   router_starts yes yes
   step home look '.address == "9.0.77.2" and .sharing == "not_known"'
-  home_ends
 }
 
 with_a_new_address() {
   echo "== this machine gets another address, and another device the old one"
-  home_starts $ipv4 no
+  home_with_a_page_starts $ipv4 no
   router_starts yes yes
   for kind in ipv4 nat_pmp; do
     step home "open $kind" .opened
@@ -333,12 +339,11 @@ with_a_new_address() {
     step home close '.[0].refusal == null'
     if is_open; then fail "the router kept it open"; fi
   done
-  home_ends
 }
 
 with_ports_that_answer() {
   echo "== the owner opened the port on the router"
-  home_starts $ipv4 no
+  home_with_a_page_starts $ipv4 no
   at router nft add rule inet filter prerouting ip daddr $ipv4 tcp dport 8421 dnat ip to 10.77.0.2
   at router nft insert rule inet filter forward tcp dport 8421 accept
   visit reached $ipv4
@@ -348,17 +353,16 @@ with_ports_that_answer() {
   at router nft add rule inet filter prerouting ip daddr $ipv4 tcp dport 49152-65535 redirect to :8080
   until_true at home curl -s http://$ipv4:50000/
   step home look "$own"
-  home_ends
 }
 
 with_lost_answers() {
   echo "== a router whose answers get lost"
-  home_starts $ipv4 yes
+  home_with_a_page_starts $ipv4 yes
   router_starts no yes
   while read -r kind address asked <&3; do
     at router nft add chain inet filter lost '{ type filter hook output priority 0; }'
     at router nft add rule inet filter lost udp sport 5351 drop
-    step home "open $kind" ".opened == null and (.maybe_open | length) == $asked"
+    step home "open $kind" ".opened == null and .maybe_open == $asked"
     visit reached "$address"
     step home close "length == $asked and all(.refusal.said == null and .lasts > 3000)"
     at router nft delete chain inet filter lost
@@ -374,12 +378,11 @@ with_lost_answers() {
 ipv4 $ipv4 2
 ipv6 $ipv6 1
 LIST
-  home_ends
 }
 
 without_upnp() {
   echo "== a router with PCP and without UPnP, and another device that says it is a router"
-  home_starts $ipv4 yes
+  home_with_a_page_starts $ipv4 yes
   # It offers to open ports too, on an outside of its own.
   at phone ip link add outside type dummy
   at phone ip link set outside up
@@ -397,12 +400,11 @@ SETTINGS
   router_restarts yes yes
   step home look "$own"
   opens ipv4 '. == "upnp"' $ipv4
-  home_ends
 }
 
 without_pcp() {
   echo "== a router with UPnP and without PCP"
-  home_starts $ipv4 yes
+  home_with_a_page_starts $ipv4 yes
   router_starts yes no
   step home look "$own"
   opens ipv4 '. == "upnp"' $ipv4
@@ -414,14 +416,13 @@ without_pcp() {
   visit reached "$ipv6"
   step home close '.[0].refusal == null'
   visit not "$ipv6"
-  home_ends
 }
 
 with_everything_off() {
   echo "== a router that opens nothing"
-  home_starts $ipv4 yes
+  home_with_a_page_starts $ipv4 yes
   step home look "$own"
-  step home "open ipv4" "$refused 3 and .maybe_open == []"
+  step home "open ipv4" "$refused 3 and .maybe_open == 0"
   step home "open ipv6" "$refused 2"
   echo "== a router that is silent"
   at router nft add rule inet filter input meta l4proto '{ tcp, udp }' drop
@@ -429,70 +430,634 @@ with_everything_off() {
   step home "open ipv4" "$refused 3 and all(.refusals[]; .said == null)"
   step home "open ipv6" "$refused 2 and all(.refusals[]; .said == null)"
   visit not $ipv4
-  home_ends
 }
 
 with_a_restart() {
-  echo "== a router that restarts and forgets"
-  home_starts $ipv4 yes
-  # What the router has on, how to open, how that works, and the address to visit.
-  while read -r upnp pcp kind way address <&3; do
-    echo "   $kind, UPnP: $upnp, PCP: $pcp"
-    router_restarts "$upnp" "$pcp"
-    step home "open $kind" ".opened.way | $way"
-    visit reached "$address"
-    router_restarts "$upnp" "$pcp"
+  local upnp=$1 pcp=$2 kind=$3 way=$4 address=$5
+  echo "== a router that restarts and forgets: $kind, UPnP: $upnp, PCP: $pcp"
+  home_with_a_page_starts $ipv4 yes
+  router_starts "$upnp" "$pcp"
+  step home "open $kind" ".opened.way | $way"
+  visit reached "$address"
+  router_restarts
+  visit not "$address"
+  step home renew "$again"
+  visit reached "$address"
+  router_restarts
+  # It may refuse to close what it doesn't have. Trying must not open it.
+  for _ in 1 2; do
+    step home close "true"
     visit not "$address"
-    step home renew "$again"
-    visit reached "$address"
-    router_restarts "$upnp" "$pcp"
-    # It may refuse to close what it doesn't have. Trying must not open it.
-    for _ in 1 2; do
-      step home close "true"
-      visit not "$address"
-      if is_open; then fail "closing opened the port"; fi
-    done
-  done 3<<LIST
-yes no ipv4 .=="upnp" $ipv4
-no yes ipv4 .pcp $ipv4
-yes yes nat_pmp .=="nat_pmp" $ipv4
-no yes ipv6 .pcp $ipv6
-yes no ipv6 .upnp_pinhole $ipv6
-LIST
-  home_ends
+    if is_open; then fail "closing opened the port"; fi
+  done
 }
 
 with_the_port_taken() {
   echo "== another device has the port"
-  home_starts $ipv4 yes
+  home_with_a_page_starts $ipv4 yes
   router_starts yes yes
   step phone "open ipv4" '.opened.way == "upnp"'
   mappings=$(at router nft list chain inet filter prerouting_miniupnpd)
   step home "open ipv4" "$refused 3 and (.refusals[1:] | all(.said | test(\"in place of 8421, so we closed that again\")))"
   [ "$mappings" = "$(at router nft list chain inet filter prerouting_miniupnpd)" ] || fail "the router kept another port open"
-  home_ends
+
+  echo "   and has it since the router forgot ours"
+  router_restarts
+  step home "open ipv4" '.opened.way == "upnp"'
+  mv "$folder/openings" "$folder/ours"
+  router_restarts
+  step phone "open ipv4" '.opened.way == "upnp"'
+  mv "$folder/ours" "$folder/openings"
+  step home close '.[0].refusal == null'
+  is_open || fail "it closed the port of the other device"
 }
 
-mkdir "$folder/page"
-printf 'the server at home' >"$folder/page/index.html"
-# Rustfin takes no certificate that could sign others.
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=1.1.1.1 \
-  -addext "subjectAltName=IP:1.1.1.1" -addext "basicConstraints=critical,CA:FALSE" \
-  -keyout "$folder/key.pem" -out "$folder/certificate.pem" 2>/dev/null
-cat "$folder/key.pem" "$folder/certificate.pem" >"$folder/1.1.1.1.pem"
+# From here on the real program is in it, as `rustfin`.
 
-with_own_address yes
-with_own_address no
-with_shared_address "a provider that shares its address" 100.64.77.2
-with_shared_address "a second router in front" 192.168.77.2
-with_a_wrong_name
-with_a_vpn
-with_a_new_address
-without_upnp
-without_pcp
-with_everything_off
-with_ports_that_answer
-with_lost_answers
-with_a_restart
-with_the_port_taken
+# inside <who> <command>: runs it there as this user, with the DNS of the stand-ins. With `container` set, the
+# machine looks like a container on a network of its own.
+inside() {
+  local where=$1
+  shift
+  at "$where" unshare --mount bash -c '
+    folder=$1 user=$2 group=$3 container=$4
+    shift 4
+    resolv=$(realpath /etc/resolv.conf)
+    if [ -n "$container" ]; then
+      mount -t tmpfs none /run
+      touch /run/.containerenv
+      mkdir -p "$(dirname "$resolv")"
+      touch "$resolv"
+    fi
+    mount --bind "$folder/hosts" "$(realpath /etc/hosts)"
+    mount --bind "$folder/resolv.conf" "$resolv"
+    mount --bind "$folder/nsswitch.conf" "$(realpath /etc/nsswitch.conf)"
+    exec setpriv --reuid "$user" --regid "$group" --clear-groups --no-new-privs "$@"
+  ' bash "$folder" "$(id -u)" "$(id -g)" "${container:-}" "$@"
+}
+
+# rustfin <command>. `outside` has the mode, and `more` other settings.
+rustfin() {
+  # A proxy that isn't there: it must not be used to learn the address.
+  inside home env HOME="$folder" SSL_CERT_FILE="$folder/ca.pem" RUSTFIN_UPDATES__CHECK=false RUSTFIN_LOG__LEVEL=debug \
+    RUSTFIN_FOLDERS__CONFIG="$folder/config" RUSTFIN_FOLDERS__CACHE="$folder/cache" \
+    RUSTFIN_FOLDERS__TRANSCODE="$folder/transcode" RUSTFIN_HTTPS__NAME=$name \
+    RUSTFIN_HTTPS__CERTIFICATE="$folder/own.pem" RUSTFIN_HTTPS__KEY="$folder/own.key" \
+    RUSTFIN_HTTPS__OUTSIDE_ACCESS="$outside" ${more:-} "$rustfin" "$@"
+}
+
+# starts <mode> [other settings, as variables]
+starts() {
+  outside=$1 more=${2:-}
+  rustfin serve >>"$folder/console" 2>>"$folder/log" &
+  server=$!
+  until_true at home curl -fsS "http://$home_address:8420/health"
+}
+
+program_id() {
+  local id
+  for id in $(programs home); do
+    if [ "$(cat "/proc/$id/comm" 2>/dev/null)" = rustfin ]; then echo "$id"; fi
+  done
+}
+
+# As Docker stops it: after 10 seconds it would be killed.
+stops() {
+  local id
+  id=$(program_id)
+  kill "$id"
+  timeout 10 tail --pid "$id" -f /dev/null || fail "it did not stop in 10 seconds"
+  wait "$server" || fail "it did not stop cleanly"
+}
+
+is_killed() {
+  kill -9 "$(program_id)"
+  wait "$server" 2>/dev/null || true
+}
+
+v1() { at home curl -fsS -X "$1" "http://$home_address:8420/v1/$2" -H "Authorization: Bearer $admin" ${3:+--json "$3"}; }
+makes_admin() {
+  echo "$password" | rustfin recover-admin alex >/dev/null
+  signs_in
+}
+signs_in() {
+  admin=$(at home curl -fsS "http://$home_address:8420/v1/tokens" --json "{\"name\": \"alex\", \"password\": \"$password\"}" | jq -r .token)
+}
+
+# shows <what jq has to find true in GET /v1/outside-access>
+shows() { v1 GET outside-access >"$folder/shown" && jq -e "$1" "$folder/shown"; }
+is_so() { shows "$1" >/dev/null || fail "outside access: not $1"; }
+warns() { [ "$(v1 GET warnings | jq -r '[.[] | select(.kind != "backups_on_same_disk") | .problem // .kind] | join(" ")')" = "$1" ]; }
+
+starts_job() { v1 POST "jobs/$(jq -rn --arg job "$1" '$job | @uri')/start"; }
+has_ended() { v1 GET jobs | jq -e --arg job "$1" 'any(.name == $job and (.is_running | not))'; }
+# Runs the job now, after a run that is under way already.
+looks_again() {
+  until_true starts_job "look after outside access"
+  until_true has_ended "look after outside access"
+}
+
+# records <kind> <name>: what the DNS host has, as anyone sees it.
+records() {
+  at outside curl -fsS --cacert "$folder/ca.pem" "https://1.1.1.1/dns-query?type=$1&name=$2" | jq -r '[.Answer // [] | .[].data] | join(" ")'
+}
+leads_to() { [ "$(records "$1" "$2")" = "$3" ]; }
+
+# comes_in <who> <name> <over 4 or 6>: over HTTPS, by the name.
+comes_in() { inside "$1" curl "-$3" -fsS -m 3 --cacert "$folder/ca.pem" "https://$2:8421/health"; }
+gets_in() { until_true comes_in "$@"; }
+stays_out() { if comes_in "$@" >/dev/null 2>&1; then fail "$1 gets in at $2 over IPv$3"; fi; }
+
+# What the program has in its file.
+in_file() { jq -e "$1" "$folder/config/outside-access.json" >/dev/null; }
+
+# A new server, with a token for the DNS host.
+program_home_starts() {
+  home_starts "$@"
+  printf '%s\n' "127.0.0.1 localhost" "1.1.1.1 api.cloudflare.com" >"$folder/hosts"
+  echo "nameserver 1.1.1.1" >"$folder/resolv.conf"
+  echo "hosts: files dns" >"$folder/nsswitch.conf"
+  mkdir -m 700 "$folder/config" "$folder/config/secrets"
+  gives_token "$token"
+}
+gives_token() { (umask 077; printf '%s\ncloudflare\n' "$1" >"$folder/config/secrets/dns-token"); }
+
+is_closed() { ! is_open; }
+
+waits_for_everything() {
+  echo "== nothing is opened before it may be"
+  program_home_starts $ipv4 no
+  router_starts yes yes
+  gives_token wrong-token
+  mv "$folder/own.pem" "$folder/later.pem"
+  starts on
+  until_true in_file '.problem == "setup_not_finished"'
+  if is_open; then fail "it is open before setup"; fi
+  makes_admin
+  looks_again
+  is_so '.problem.problem == "https_not_working" and .open == null'
+  if is_open; then fail "it is open without a certificate"; fi
+  mv "$folder/later.pem" "$folder/own.pem"
+  until_true starts_job "renew the certificate"
+  until_true serves
+  looks_again
+  is_so '.problem.problem == "https_not_working" and .open == null'
+  if is_open; then fail "it is open while the DNS host refuses the token"; fi
+  warns dns_token_refused || fail "it warns: $(v1 GET warnings)"
+  v1 PUT https/dns-token "{\"token\": \"$token\"}"
+  until_true leads_to A $name $home_address
+  looks_again
+  is_so '.problem == null and .open.over == "ipv4"'
+  gets_in outside $name 4
+}
+serves() { v1 GET https | jq -e '.certificate != null'; }
+
+# own_address <IPv6: yes or no>
+own_address() {
+  echo "== the program in a home with an address of its own, IPv6: $1"
+  program_home_starts $ipv4 "$1"
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open.over == "ipv4" and .open.asked == "upnp" and .open.ends_at > .looked_at and .sharing == "own"'
+  is_so '.problem == null and .answers == [] and .may_be_open == false'
+  is_so ".address == \"https://$name:8421\" and .second_address == \"https://$second:8421\""
+  until_true leads_to A $name 9.0.77.2
+  until_true leads_to A $second $home_address
+  leads_to AAAA $name "" || fail "there is an AAAA record"
+  gets_in outside $name 4
+  gets_in phone $second 4
+  if at outside curl -s -m 3 http://9.0.77.2:8420/health; then fail "the port without HTTPS is open"; fi
+  warns "" || fail "it warns: $(v1 GET warnings)"
+  rustfin outside-access status >"$folder/shown"
+  grep -q "The router has TCP port 8421 open over IPv4 (asked with UPnP)" "$folder/shown" || fail "status"
+  looks_again
+  is_so '.open.over == "ipv4"'
+  [ "$(stat -c %a "$folder/config/outside-access.json")" = 600 ] || fail "others can read the file"
+
+  echo "   a stop closes it, and a restart doesn't send the name home and back"
+  stops
+  if is_open; then fail "the port is open after a stop"; fi
+  stays_out outside $name 4
+  in_file '.held == []' || fail "the file"
+  rustfin outside-access status >"$folder/shown"
+  grep -q "The server isn't running" "$folder/shown" || fail "status"
+  if grep -q "has TCP port" "$folder/shown"; then fail "status says that it is open"; fi
+  # Every question about the records after this is in the log.
+  : >"$folder/stand-ins.log"
+  starts on
+  signs_in
+  until_true shows '.open.over == "ipv4"'
+  gets_in outside $name 4
+  if grep -q '"POST\|"DELETE' "$folder/stand-ins.log"; then fail "it changed the records"; fi
+
+  echo "   a restart through /v1, and switched off"
+  v1 PATCH settings/http.home_networks '{"value": []}' >/dev/null
+  v1 POST restart
+  until_true at home curl -fsS "http://$home_address:8420/health"
+  signs_in
+  until_true shows '.open.over == "ipv4"'
+  stops
+  starts off
+  signs_in
+  until_true leads_to A $name $home_address
+  until_true leads_to A $second ""
+  is_so '.mode == "off" and .open == null and .address == null'
+  if is_open; then fail "the port is open while it is off"; fi
+}
+
+shared_with_ipv6() {
+  echo "== the program behind a provider that shares its address, with IPv6"
+  program_home_starts 100.64.77.2 yes
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open.over == "ipv6" and .open.asked == "pcp" and .sharing == "shared" and .problem == null and .second_address == null'
+  until_true leads_to AAAA $name 2001:db8:77:1::2
+  leads_to A $name $home_address || fail "over IPv4 the name leads elsewhere"
+  gets_in outside $name 6
+  gets_in phone $name 4
+  rustfin outside-access status >"$folder/shown"
+  grep -q "Some networks have no IPv6 yet" "$folder/shown" || fail "status"
+  stops
+  # miniupnpd 2.3.4 can refuse this: see router.rs.
+  if is_open; then in_file '.held | length == 1 and (.[0].opening.ends_at / 1000 - now) <= 120' || fail "it is open, and the file doesn't say so"; fi
+
+  echo "   this machine gets another IPv6 address"
+  starts on
+  signs_in
+  until_true shows '.open.over == "ipv6"'
+  at home ip addr del 2001:db8:77:1::2/64 dev eth0
+  at home ip addr add 2001:db8:77:1::9/64 dev eth0
+  looks_again
+  until_true leads_to AAAA $name 2001:db8:77:1::9
+  gets_in outside $name 6
+  is_so '.open.over == "ipv6" and .problem == null'
+
+  echo "   the server listens only on another address: closed, and the name goes home"
+  is_killed
+  is_open || fail "nothing was left, so this shows nothing"
+  starts on RUSTFIN_HTTP__ADDRESS=0.0.0.0
+  signs_in
+  until_true shows '.problem.problem == "not_listening"'
+  is_so '.open == null'
+  until_true leads_to AAAA $name ""
+  in_file 'all(.held[]; .counts_until == null)' || fail "it is still in use"
+}
+
+shared_without_ipv6() {
+  echo "== the program behind a provider that shares its address, without IPv6"
+  program_home_starts 100.64.77.2 no
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open == null and .problem.problem == "shared_address" and .sharing == "shared"'
+  until_true leads_to A $name $home_address
+  leads_to A $second "" || fail "the second name leads somewhere"
+  warns shared_address || fail "it warns: $(v1 GET warnings)"
+  looks_again
+  [ "$(grep -c "your provider or a second router has" "$folder/log")" = 1 ] || fail "the log says it more than once, or never"
+  if is_open; then fail "it is open"; fi
+  rustfin outside-access status | grep -q "use Tailscale" || fail "status"
+}
+
+# The provider starts to share its address, and stops again.
+provider_changes() {
+  echo "== the provider starts to share its address, and later doesn't any more"
+  program_home_starts $ipv4 yes
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open.over == "ipv4"'
+  until_true leads_to A $second $home_address
+  until_true has_ended "keep the server's name right"
+  provider_shares
+  # First the new way. The old one goes once the DNS host has the new record.
+  looks_again
+  is_so '.open.over == "ipv6" and .sharing == "shared"'
+  in_file '.held | length == 2' || fail "it closed the old one before the name leads to the new one"
+  until_true leads_to AAAA $name 2001:db8:77:1::2
+  until_true has_ended "keep the server's name right"
+  gets_in outside $name 6
+  looks_again
+  is_so '.open.over == "ipv6" and .may_be_open == false'
+  in_file '.held | length == 1' || fail "the old one is still there"
+
+  at provider nft delete table ip nat
+  # It tried IPv4 less than an hour ago.
+  looks_again
+  is_so '.open.over == "ipv6" and .sharing == "own"'
+  is_killed
+  jq '.ipv4_tried_at -= 3600000' "$folder/config/outside-access.json" >"$folder/edited"
+  cat "$folder/edited" >"$folder/config/outside-access.json"
+  starts on
+  signs_in
+  until_true has_ended "keep the server's name right"
+  looks_again
+  is_so '.open.over == "ipv4"'
+  until_true leads_to A $name 9.0.77.2
+  until_true leads_to AAAA $name ""
+  gets_in outside $name 4
+  until_true has_ended "keep the server's name right"
+  looks_again
+  # Closed, or refused by miniupnpd 2.3.4 and over within 2 minutes.
+  in_file '[.held[] | select(.counts_until == null)] | all((.opening.ends_at / 1000 - now) <= 120)' || fail "the old one is still there"
+}
+
+# killed <what the router has on> <IPv4 or IPv6>
+killed() {
+  local on=$1 over=$2 before mode address=9.0.77.2
+  echo "== the program is killed, and started again: $over, UPnP and PCP: $on"
+  program_home_starts "$([ "$over" = ipv4 ] && echo $ipv4 || echo 100.64.77.2)" yes
+  # shellcheck disable=SC2086
+  router_starts $on
+  starts on
+  makes_admin
+  looks_again
+  is_so ".open.over == \"$over\""
+  is_killed
+  is_open || fail "it closed the port, so this shows nothing"
+  before=$(at router nft list ruleset | grep 8421)
+  starts on
+  signs_in
+  until_true shows ".open.over == \"$over\" and .problem == null"
+  looks_again
+  [ "$before" = "$(at router nft list ruleset | grep 8421)" ] || fail "the router has another opening"
+  in_file '.held | length == 1' || fail "there is a second one"
+  for mode in off by_hand; do
+    is_killed
+    is_open || fail "it closed the port, so this shows nothing"
+    starts $mode
+    signs_in
+    if [ "$over" = ipv4 ]; then
+      until_true is_closed
+      until_true in_file '.held == []'
+    else
+      # Closed, or refused by miniupnpd 2.3.4 and over within 2 minutes.
+      until_true in_file 'all(.held[]; (.opening.ends_at / 1000 - now) <= 120)'
+    fi
+    is_so ".mode == \"$mode\" and .open.asked == null"
+    [ $mode = by_hand ] || { stops; starts on; signs_in; until_true shows ".open.over == \"$over\""; }
+  done
+  stops
+}
+
+# The answers of the router get lost, and so does what the server asks after that.
+cut_off() {
+  echo "== a stop while a router is asked that is slow"
+  program_home_starts $ipv4 yes
+  router_starts no yes
+  at router nft add chain inet filter lost '{ type filter hook output priority 0; }'
+  at router nft add rule inet filter lost udp sport 5351 drop
+  starts on
+  makes_admin
+  until_true starts_job "look after outside access"
+  until_true is_open
+  at router nft insert rule inet filter input iifname lan udp dport 5351 drop
+  stops
+  is_open || fail "nothing was left, so this shows nothing"
+  in_file '.held | length > 0 and all(.[]; .counts_until == null)' || fail "the file doesn't know it"
+  grep -q "it can stay open until" "$folder/log" || fail "the log doesn't say it"
+  rustfin outside-access status >"$folder/shown"
+  grep -q "may still let TCP port 8421 in" "$folder/shown" || fail "status"
+
+  at router nft delete chain inet filter lost
+  at router nft flush chain inet filter input
+  starts off
+  until_true is_closed
+}
+
+answers_lost() {
+  echo "== the program with a router whose answers get lost"
+  program_home_starts $ipv4 yes
+  router_starts no yes
+  at router nft add chain inet filter lost '{ type filter hook output priority 0; }'
+  at router nft add rule inet filter lost udp sport 5351 drop
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open == null and .problem.problem == "router_refused" and .may_be_open and any(.answers[]; .said == null)'
+  numbers='[.held[].opening.way | select(type == "object")] | sort'
+  jq "$numbers" "$folder/config/outside-access.json" >"$folder/before"
+  looks_again
+  jq "$numbers" "$folder/config/outside-access.json" | cmp - "$folder/before" || fail "it asked with other numbers"
+
+  echo "   the router answers again: what is beside the one in use stays"
+  at router nft delete chain inet filter lost
+  at router nft flush chain inet filter input
+  looks_again
+  is_so '.open.over == "ipv4" and .open.asked == "pcp"'
+  is_open || fail "it closed the one in use"
+  gets_in outside $name 4
+  looks_again
+  is_open || fail "it closed the one in use"
+
+  echo "   silent while something is open: that changes nothing"
+  at router nft insert rule inet filter input iifname lan udp dport 5351 drop
+  looks_again
+  is_so '.open.over == "ipv4" and .problem == null'
+  comes_in outside $name 4 >/dev/null || fail "nobody gets in"
+
+  echo "   silent until what the router last said is over"
+  is_killed
+  jq '.held |= map(if .counts_until then .counts_until = 1000 else . end)' "$folder/config/outside-access.json" >"$folder/edited"
+  cat "$folder/edited" >"$folder/config/outside-access.json"
+  starts on
+  signs_in
+  until_true shows '.open == null'
+}
+
+by_hand() {
+  echo "== the owner opens the port, with a server that must not ask the router"
+  program_home_starts $ipv4 yes
+  rm "$folder/config/secrets/dns-token"
+  router_starts yes yes
+  # Counted before anything else sees them. The last one is the page of miniupnpd's UPnP.
+  at router nft -f - <<'RULES'
+table inet count {
+  chain asked {
+    type filter hook prerouting priority -300;
+    iifname "lan" udp dport { 1900, 5351 } counter
+    iifname "lan" ip daddr { 10.77.0.1, 239.255.255.250 } tcp dport != 53 counter
+  }
+}
+RULES
+  at router nft add rule inet filter prerouting ip daddr $ipv4 tcp dport 8421 dnat ip to $home_address
+  at router nft insert rule inet filter forward tcp dport 8421 accept
+  starts by_hand
+  makes_admin
+  looks_again
+  is_so '.open.over == "ipv4" and .open.asked == null and .open.ends_at == null and .sharing == "own" and .problem == null'
+  is_so ".records | map(\"\(.name) \(.kind) \(.content)\") == [\"$name A 9.0.77.2\", \"$second A $home_address\"]"
+  rustfin outside-access status >"$folder/shown"
+  grep -q "  $second A $home_address" "$folder/shown" || fail "status doesn't show the records"
+  visitor_uses 9.0.77.2
+  stops
+  [ "$(at router nft list table inet count | grep -c "packets 0 ")" = 2 ] || fail "it asked the router: $(at router nft list table inet count)"
+
+  echo "   in a container with a network of its own"
+  container=yes starts on
+  signs_in
+  until_true shows '.problem.problem == "needs_host_network"'
+  warns needs_host_network || fail "it warns: $(v1 GET warnings)"
+  stops
+  [ "$(at router nft list table inet count | grep -c "packets 0 ")" = 2 ] || fail "it asked the router: $(at router nft list table inet count)"
+  container=yes starts by_hand RUSTFIN_HTTPS__HOME_ADDRESS=192.168.77.9
+  signs_in
+  until_true shows '.open.over == "ipv4"'
+  is_so '.records[1].content == "192.168.77.9"'
+  stops
+
+  echo "   shared, with IPv6"
+  provider_shares
+  starts by_hand
+  signs_in
+  until_true shows '.open.over == "ipv6" and .sharing == "shared"'
+}
+# As if the owner had made the record.
+visitor_uses() {
+  at outside curl -fsS -m 3 --cacert "$folder/ca.pem" --resolve "$name:8421:$1" "https://$name:8421/health" >/dev/null || fail "nobody gets in"
+}
+
+router_forgets() {
+  echo "== the router restarts while the program runs"
+  program_home_starts $ipv4 yes
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  gets_in outside $name 4
+  router_restarts
+  stays_out outside $name 4
+  looks_again
+  is_so '.open.over == "ipv4"'
+  gets_in outside $name 4
+
+  echo "   and gives the port to another device"
+  router_restarts
+  step phone "open ipv4" '.opened.way == "upnp"'
+  looks_again
+  # The router refused at once, so all other ways were tried at once too.
+  is_so '.open.over == "ipv6" and .problem == null'
+  is_so '[.answers[] | select(.over == "ipv4" and .said != null) | .asked] == ["upnp", "pcp", "nat_pmp"]'
+  until_true leads_to AAAA $name 2001:db8:77:1::2
+  until_true has_ended "keep the server's name right"
+  looks_again
+  at router nft list ruleset | grep -q "dnat.*10.77.0.3:8421" || fail "it closed the port of the other device"
+}
+
+everything_refused() {
+  echo "== a router that refuses everything"
+  program_home_starts $ipv4 yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open == null and .problem.problem == "router_refused" and .may_be_open == false and (.answers | length) == 5'
+  warns router_refused || fail "it warns: $(v1 GET warnings)"
+  until_true leads_to A $name $home_address
+  rustfin outside-access status >"$folder/shown"
+  for text in "Nobody gets in from outside" "Your router didn't open the port" "UPnP over IPv4: " "PCP over IPv6: "; do
+    grep -q "$text" "$folder/shown" || fail "status doesn't say: $text"
+  done
+}
+
+# HTTPS doesn't work any more while the port is open.
+https_ends() {
+  echo "== the certificate can't be used any more while the port is open"
+  program_home_starts $ipv4 no
+  router_starts yes yes
+  starts on
+  makes_admin
+  looks_again
+  is_so '.open.over == "ipv4"'
+  until_true leads_to A $name 9.0.77.2
+  is_killed
+  rm "$folder/own.pem"
+  starts on
+  signs_in
+  until_true shows '.problem.problem == "https_not_working"'
+  until_true is_closed
+  until_true leads_to A $name $home_address
+}
+
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+trap 'kill $(jobs -rp) 2>/dev/null; wait; exit 1' HUP INT PIPE TERM
+certificate() { # <file> <names>, signed by the test's own authority.
+  openssl req -newkey rsa:2048 -nodes -keyout "$1.key" -subj "/CN=made up" -out "$1.csr" 2>/dev/null
+  openssl x509 -req -in "$1.csr" -CA "$root/ca.pem" -CAkey "$root/ca.key" -days 90 -out "$1.pem" \
+    -extfile <(echo "subjectAltName=$2") 2>/dev/null
+}
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$root/ca.key" -subj "/CN=Test authority" -days 90 -out "$root/ca.pem" 2>/dev/null
+certificate "$root/stand-ins" "DNS:api.cloudflare.com,IP:1.1.1.1"
+certificate "$root/own" "DNS:*.example.com"
+
+count=0 failed=0 wanted=" $* "
+# runs <case> [what it takes]: beside the others, and shows its output when it is done.
+runs() {
+  if [ "$wanted" != "  " ] && [[ "$wanted" != *" $1 "* ]]; then return; fi
+  while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do wait -n || failed=1; done
+  count=$((count + 1))
+  {
+    (
+      # The number of this run is in it, so that two runs don't meet.
+      number=$$-$count folder=$root/$count SECONDS=0
+      set -E
+      trap home_ends EXIT
+      trap 'exit 1' HUP INT PIPE TERM
+      trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
+      mkdir "$folder"
+      cp "$root"/{ca,own,stand-ins}.pem "$root"/{own,stand-ins}.key "$folder"
+      "$@"
+      echo "   as it should be, after $SECONDS seconds"
+    ) >"$root/$count.log" 2>&1 &
+    wait $! && status=0 || status=1
+    cat "$root/$count.log"
+    exit $status
+  } &
+}
+
+# The slowest first.
+runs answers_lost
+runs cut_off
+runs with_everything_off
+runs by_hand
+runs own_address yes
+runs own_address no
+runs provider_changes
+runs killed "yes no" ipv4
+runs killed "no yes" ipv4
+runs killed "yes yes" ipv6
+runs killed "yes no" ipv6
+runs shared_with_ipv6
+runs shared_without_ipv6
+runs waits_for_everything
+runs router_forgets
+runs everything_refused
+runs https_ends
+runs with_own_address yes
+runs with_own_address no
+runs with_shared_address "a provider that shares its address" 100.64.77.2
+runs with_shared_address "a second router in front" 192.168.77.2
+runs with_a_wrong_name
+runs with_a_vpn
+runs with_a_new_address
+runs without_upnp
+runs without_pcp
+runs with_ports_that_answer
+runs with_lost_answers
+# What the router has on, how to open, how that works, and the address to visit.
+runs with_a_restart yes no ipv4 '. == "upnp"' $ipv4
+runs with_a_restart no yes ipv4 .pcp $ipv4
+runs with_a_restart yes yes nat_pmp '. == "nat_pmp"' $ipv4
+runs with_a_restart no yes ipv6 .pcp "$ipv6"
+runs with_a_restart yes no ipv6 .upnp_pinhole "$ipv6"
+runs with_the_port_taken
+while [ -n "$(jobs -p)" ]; do wait -n || failed=1; done
+[ $count != 0 ] || { echo "there is no such case" >&2; exit 1; }
+[ $failed = 0 ] || { echo "something is wrong: see above" >&2; exit 1; }
 echo "all as it should be"
