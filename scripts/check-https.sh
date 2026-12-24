@@ -347,6 +347,32 @@ job "renew the certificate"
 until_ok "a warning about a key that doesn't fit" warns certificate_files
 trust=ca.pem https /health -f >/dev/null
 
+say "without those files their problem goes with the next start, and the job doesn't wait"
+until_ok "the jobs end" is_idle
+stop
+database "UPDATE jobs SET failures = 10 WHERE name = 'renew the certificate'"
+start env
+sign_in
+is "no problem from before" "$(problems)" ""
+until_ok "the job has run" renewal '.last_run_at != null and .last_error == null'
+is "where it is from now" "$(v1 GET https | jq -r .certificate.from)" lets_encrypt
+
+say "a DNS host whose answer is not what it did"
+until_ok "the jobs end" is_idle
+stop
+empty $name A
+touch say-no-with-200
+start env
+sign_in
+until_ok "a warning" warns dns_host_refused
+rm say-no-with-200
+touch fail-after-work
+until_ok "the jobs end" is_idle
+job "keep the server's name right"
+until_ok "the warning goes" warns ""
+rm fail-after-work
+is "the name leads here" "$(records $name A)" "$home_address"
+
 say "without a name its record goes"
 v1 PATCH settings/https.name '{"value": null}' >/dev/null
 stop
