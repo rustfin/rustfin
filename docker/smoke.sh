@@ -130,7 +130,8 @@ NETWORKS
 echo "== a backup, and a restore that starts again in place"
 docker run -d --name smoke "${no_updates[@]}" -v smoke-config:/config "$image" >/dev/null
 healthy "before the backup"
-recover() { docker exec -i smoke rustfin recover-admin "$1" <<<"seven green lamps by the harbour"; }
+password="seven green lamps by the harbour"
+recover() { docker exec -i smoke rustfin recover-admin "$1" <<<"$password"; }
 accounts() { docker cp smoke:/config/access-record.json - | tar -xO | jq '.accounts | length'; }
 recover alex
 backup=$(docker exec smoke rustfin backup | grep -oE '[^/]+\.zip$')
@@ -148,6 +149,43 @@ docker cp smoke:/config "$dir/restored" >/dev/null
 [ "$(sqlite3 "$dir/restored/rustfin.db" 'SELECT group_concat(name) FROM accounts')" = alex ]
 stops_cleanly
 docker rm smoke >/dev/null
+
+echo "== HTTPS with the owner's own files, on a network of Docker's and on the machine's own"
+name=tv.example.com
+mkdir "$dir/own"
+openssl req -x509 -newkey rsa:2048 -nodes -days 90 -subj "/CN=$name" -addext "subjectAltName=DNS:$name" \
+  -keyout "$dir/own/key.pem" -out "$dir/own/certificate.pem" 2>/dev/null
+chmod 644 "$dir/own/key.pem" # For user 1000 in the container.
+https_on=(-e RUSTFIN_HTTPS__NAME=$name -v "$dir/own:/own:ro"
+  -e RUSTFIN_HTTPS__CERTIFICATE=/own/certificate.pem -e RUSTFIN_HTTPS__KEY=/own/key.pem)
+# It trusts nothing but that certificate. The port only answers once the server has read the files.
+ask=(curl -fsS --retry 30 --retry-all-errors --retry-delay 1 --cacert "$dir/own/certificate.pem")
+place='.refused // "home"'
+while read -r expected options; do
+  echo "-- docker run $options"
+  # shellcheck disable=SC2086 # Several options.
+  docker run -d --name smoke "${no_updates[@]}" "${https_on[@]}" $options "$image" >/dev/null
+  healthy "$options"
+  here=("${ask[@]}" --resolve "$name:8421:$runner")
+  said=$("${here[@]}" "https://$name:8421/v1/setup" | jq -r "$place")
+  echo "this machine's own address: $said"
+  [ "$said" = home ]
+  said=$("${visitor[@]}" "${ask[@]}" --resolve "$name:8421:203.0.113.1" "https://$name:8421/v1/setup" | jq -r "$place")
+  echo "another machine: $said"
+  [ "$said" = outside ]
+  recover alex
+  admin=$("${here[@]}" "https://$name:8421/v1/tokens" --json "{\"name\": \"alex\", \"password\": \"$password\"}" | jq -r .token)
+  said=$("${here[@]}" "https://$name:8421/v1/https" -H "Authorization: Bearer $admin")
+  jq -c . <<<"$said"
+  [ "$(jq -r .certificate.from <<<"$said")" = own_files ]
+  # Without the setting, only a container on the machine's own network can know it.
+  [ "$(jq -r .home_address <<<"$said")" = "$expected" ]
+  docker rm -f smoke >/dev/null
+done <<CASES
+null -p 8421:8421
+$runner -p 8421:8421 -e RUSTFIN_HTTPS__HOME_ADDRESS=$runner
+$runner --network host
+CASES
 
 echo "== as a careful owner: another user, read-only program files and media, no extra rights"
 mkdir "$dir/config" "$dir/media" && sudo chown 12345:23456 "$dir/config"
