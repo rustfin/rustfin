@@ -43,8 +43,9 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Web files in the program | [rust-embed](https://crates.io/crates/rust-embed) (`mime-guess`) | 8.14.0, MIT, 2026-11-11 | run | `memory-serve`: one cache rule for all non-HTML files |
 | Live updates | Server-Sent Events | no crate beyond axum | run | WebSocket: two-way is not needed, second sign-in path, not in OpenAPI |
 | Fuzzing | [Schemathesis](https://pypi.org/project/schemathesis/) (`uvx`), [proptest](https://crates.io/crates/proptest) | 4.36.4 MIT, 2026-12-19; 1.12.0 MIT/Apache-2.0, 2026-10-10 | run | `cargo-fuzz`: needs a nightly compiler |
-| Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | compiled (a staging run used `ring`) | |
-| DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | compiled | Own Cloudflare client: kept as fallback |
+| Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | run | |
+| Reading a certificate | [x509-parser](https://crates.io/crates/x509-parser) | 0.18, MIT/Apache-2.0 | run | `rustls`: checks the key and the name, but doesn't give the dates |
+| DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | run, with a stand-in for Cloudflare | Own Cloudflare client: kept as fallback |
 | Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | compiled | `portmapper`: first UPnP mapping takes any free outside port |
 | Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | run | Nothing already used makes HTTPS requests |
 | Comparing versions | [semver](https://crates.io/crates/semver) (`serde`) | 1.0.28, MIT/Apache-2.0, 2026-04-04 | run | Our own: the order of betas is easy to get wrong |
@@ -93,6 +94,11 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - Renew certificates when the authority says (ARI, `Account::renewal_info`) or at 2/3 of the lifetime, never after a fixed number of days: Let's Encrypt's default drops from 90 to 64 days on 2027-02-10, then 45 in 2028 ([notice](https://letsencrypt.org/2026/10/07/64-day-certs.html)).
 - Store and reuse the ACME account.
 - Do not plan on DNS-PERSIST-01: [paused](https://community.letsencrypt.org/t/is-there-a-current-timeline-for-dns-persist-01-in-production/254629/2) with no date.
+- `dns-update`: `set_rrset` deletes whatever else is at that name and kind, so list first, `CNAME` and `AAAA` too. Its errors repeat addresses and whole answers. It doesn't say whether a record at Cloudflare is proxied. Of the hosts we offer, it finds the zone above a name only for Cloudflare and deSEC; the others need it exactly. Its in-memory host for tests can't list records.
+- `instant-acme` has no time limit on a request: put one around all of it. It doesn't use `HTTPS_PROXY`.
+- Pebble has its directory at `/dir`, asks DNS over TCP, and gives an account's earlier proofs half of the time (`PEBBLE_AUTHZREUSE=0`).
+- HTTP/2 has no `Host` header: the host is in the request's address. Without a fix, the check on forged requests and the one on our own address refuse everything.
+- A socket that is bound but doesn't listen refuses connections at once. So the port is taken at the start, and opened with the first certificate.
 - `crab_nat` must be told the router's address; on Linux read the routing table.
 
 ### Logs and settings
@@ -153,7 +159,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 
 ## Consequences
 
-- `zxcvbn` must pass `cargo deny` when added. The certificate, DNS, router and `zip` crates have not been run with these settings.
+- `zxcvbn` must pass `cargo deny` when added. The router crates have not been run with these settings.
 - reqwest with rustls made the release program 5.3 MB larger: 24.3 MB instead of 19.1 MB (2026-12-22, x86-64).
 - The ARM build is not measured (`aws-lc-sys` compiles C). Try it in the first piece.
 - Live updates are not tried on a real iPhone or through nginx, Caddy or Traefik.

@@ -1255,6 +1255,11 @@ pub mod tests {
         // A backup says that there was one, and a restore leaves it where it is.
         let secrets = file.parent().unwrap().to_owned();
         fs::write(secrets.join(CERTIFICATE), "MARKED-key").unwrap();
+        let record = |name: &str| [Record::new(name, "A", "192.168.77.2")];
+        let db = &server.app.db;
+        dns::take_over(db, &record("old.example.com"))
+            .await
+            .unwrap();
         let name = server.back_up().await;
         let unpacked = tempfile::tempdir().unwrap();
         let archive = fs::File::open(server.backups().join(&name)).unwrap();
@@ -1272,21 +1277,21 @@ pub mod tests {
         };
         let plan = prepare(&server).await;
         assert_eq!(plan["type_again"], json!([]));
-        dns::take_over(
-            &server.app.db,
-            &[Record::new("tv.example.com", "A", "192.168.77.2")],
-        )
-        .await
-        .unwrap();
+        let forget = sqlx::query("DELETE FROM dns_records");
+        forget.execute(&server.app.db).await.unwrap();
+        dns::take_over(&server.app.db, &record("tv.example.com"))
+            .await
+            .unwrap();
         let start = json!({"id": plan["id"]});
         let started = server.ask(&admin, "POST /v1/restore/start", start).await;
         assert_eq!(started.status, 200, "{}", started.body);
         server.start_again().await;
         assert_eq!(fs::read_to_string(&file).unwrap(), "MARKED-token");
         assert!(secrets.join(CERTIFICATE).exists());
-        // The DNS host still has it, so it is still ours.
+        // What the DNS host has from this machine now, and not what the backup says about one.
         let ours = dns::all(&mut server.app.db.acquire().await.unwrap()).await;
-        assert_eq!(ours.unwrap().len(), 1);
+        let ours: Vec<_> = ours.unwrap().into_iter().map(|row| row.0).collect();
+        assert_eq!(ours, ["tv.example.com"]);
 
         let admin = server.admin().await;
         let remove = "DELETE /v1/https/dns-token";

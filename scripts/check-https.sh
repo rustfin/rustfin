@@ -4,6 +4,8 @@
 # The program is the same as everywhere: only names, addresses and the list of trusted certificates differ.
 # Needs Linux, sudo for the namespace, and curl, jq, openssl and python3.
 set -euo pipefail
+# A usual one, or the check on the rights of files would pass by itself.
+umask 022
 
 token=good-token-MARKED name=tv.example.com password="seven green lamps by the harbour"
 home_address=192.168.77.2

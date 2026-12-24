@@ -21,6 +21,7 @@ cargo clippy --all-targets -- -D warnings
 cargo deny check        # licenses, bans, sources, advisories (cargo install --locked cargo-deny)
 cargo audit             # RustSec advisories against Cargo.lock (cargo install --locked cargo-audit)
 cargo run -- openapi > api/openapi.json   # write the description again after a change to /v1 (a test compares them)
+scripts/check-https.sh  # HTTPS at home with a test certificate authority, in a network namespace of its own (needs sudo)
 scripts/check-api.sh    # look for answers the description doesn't mention, on a server of its own (needs uv)
 ```
 
@@ -43,7 +44,7 @@ bun run dev             # shows changes while you type; start the server too (`c
 bunx --bun playwright install --with-deps   # once, the browsers for e2e
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `web` (everything for the web app above), `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`, `scripts/check-https.sh`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `web` (everything for the web app above), `audit` and `deny`.
 
 `.github/workflows/build.yml` builds the web app, then the Linux program with it inside and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
 
@@ -65,6 +66,8 @@ docker build -t rustfin docker
   | `src/edit_settings.rs` | Settings through `/v1`: showing them, changing the file, restarting. Also the ones that go in a backup |
   | `src/db.rs` | Opens the database, runs migrations, daily upkeep |
   | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
+  | `src/https.rs` | HTTPS at home: its certificate, the two jobs that look after it and the name, its routes, `rustfin https` |
+  | `src/dns.rs` | The DNS records of the server's name: which are ours, and changing only those |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
   | `src/accounts.rs` | Accounts of people and households, libraries, and every change to who may do what |
   | `src/households.rs` | Adding a household, the picker, opening and leaving a profile, PINs |
@@ -121,7 +124,8 @@ docker build -t rustfin docker
   | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
   | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server. `server.ts` starts one: `server` is shared and set up, a test that changes something takes `testAlone`, which starts its own. `Server.proxy()` shows it at an address at home, on plain `http://` |
 
-- `scripts/`: checks that both CI and people run.
+- `scripts/`: checks that both CI and people run. `stand-ins.py` takes the place of Cloudflare, public DNS and Let's Encrypt in `check-https.sh`.
+- `docs/guides/`: how owners set something up. Only steps that were tried, or it says so.
 - `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
 - `docs/decisions/` — one numbered record per decision, listed in its README.
@@ -199,7 +203,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 - **A new table** goes in `TABLES` in `backup.rs`, with whether a backup holds it. Sign-ins, passes, links and keys never do: `false` also empties the table at a restore. A test fails until it is there, and a table that isn't listed stays out.
 - **New files** go in `FILES` in `backup.rs`. A restore takes these names only, in this order.
 - **A new column of the access record** goes in `Line` in `record.rs`, and `narrow` in `restore.rs` applies it: a person gets only what both sides allow. The test `every_column_of_the_record_counts` fails until both are done.
-- **A new key or certificate** never goes in a backup. The first one also adds to the plan of a restore what to type in again on a new machine.
+- **A new key or certificate** never goes in a backup. It goes in the folder `secrets`, with `save` in `https.rs`, which a restore leaves alone. If a person has to type it in again on a new machine, the backup's manifest says that there was one, and `TypeAgain` in `restore.rs` puts it in the plan.
 - There is one way to restore: `prepare`, `decide` (writes `ready.json`), and `finish` at the next start. The command, the page for a new server (`Restore.svelte`) and `/v1` all take it. The table at the top of `restore.rs` says what each start does with what it finds. A check can take longer than a request may, so `prepare_for` answers without a plan after 20 seconds and whoever asks again joins the same check. `Stage` says how far it is, and `Progress` also which attempts want it: cancelling one of several leaves it to the others. A stop ends the unpacking, but waits for a backup that is being made. `Undecided` holds the work folder and its lock: dropping it removes the folder, so never remove it yourself. Put `step("...")` after anything new that writes to disk: a test kills the program at every step.
 - A command opens the database with `db::open_existing`, and as long as it has it open no restore swaps the data. So close it before you ask a question, and open it again after. Only `rustfin restore` keeps it: nobody else can restore then anyway.
 - Others may write in the backups folder. Make files there with `backup::new_file`, which follows no link, and read them with `backup::open_plain`, which waits for no pipe.
@@ -215,7 +219,14 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 
 ## Requests to the internet
 
-The server makes one by itself: the look for updates. Its address is fixed in `updates.rs` and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
+The server makes one by itself: the look for updates. With a name and a token for HTTPS it also asks the DNS host, Let's Encrypt and `1.1.1.1`. All addresses are fixed in the code and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
+
+## HTTPS and DNS
+
+- **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes those, puts them right, and removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. Never call the library's `set_rrset` elsewhere: it deletes what others made.
+- What goes wrong is a `Problem` in `https.rs`, with a sentence that says what to do. What the DNS host or Let's Encrypt said goes in `Trouble`, which takes it down to one line without tokens. It is for the log and the list of jobs, never for an answer or a warning.
+- A request that came through the HTTPS port has `OverHttps`. Ask `Visitor::https`, which also knows about proxies.
+- `check-https.sh` runs the program as it is. Never add a setting or a variable only for a test: change what is around the program, as its names, addresses and trusted certificates.
 
 ## Adding a screen
 
