@@ -223,7 +223,7 @@ The server makes one by itself: the look for updates. With a name and a token fo
 
 ## HTTPS and DNS
 
-- **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes those, puts them right, and removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. Never call the library's `set_rrset` elsewhere: it deletes what others made.
+- **Records at the DNS host** go through `Dns` in `dns.rs`. `keep` gets the whole list of what should be there: it makes those, puts them right, and removes ours that aren't on it. It looks first, and refuses with `NameTaken` when something there isn't ours. What the owner handed over (`take_over`) stays until its name is on the list. Never call the library's `set_rrset` elsewhere: it deletes what others made.
 - What goes wrong is a `Problem` in `https.rs`, with a sentence that says what to do. What the DNS host or Let's Encrypt said goes in `Trouble`, which takes it down to one line without tokens. It is for the log and the list of jobs, never for an answer or a warning.
 - A request that came through the HTTPS port has `OverHttps`. Ask `Visitor::https`, which also knows about proxies.
 - `check-https.sh` runs the program as it is. Never add a setting or a variable only for a test: change what is around the program, as its names, addresses and trusted certificates.
