@@ -8,6 +8,7 @@ use std::{collections::BTreeSet, time::Duration};
 use anyhow::Result;
 use dns_update::{DnsRecord, DnsRecordType, DnsUpdater, Error};
 use secrecy::ExposeSecret;
+use serde::de::IgnoredAny;
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 use crate::{
@@ -20,6 +21,9 @@ use crate::{
 /// Short, because the address at home can change.
 const LIVES_FOR: u32 = 300;
 const ONE_REQUEST: Duration = Duration::from_secs(10);
+/// A DNS host can take a moment to list what it just made.
+const LOOKS_AFTER_A_YES: u32 = 3;
+const BETWEEN_LOOKS: Duration = Duration::from_secs(1);
 /// What a device at home could be led by. Another record of these kinds at the name means it is taken.
 const LEADING: [&str; 3] = ["A", "AAAA", "CNAME"];
 
@@ -243,12 +247,35 @@ impl Dns {
             #[cfg(test)]
             Client::StandIn(host) => host.add(name, content),
         };
-        // Or it would count as ours when the owner makes it by hand. A text stays on the list: nobody else
-        // makes one with our value.
-        if record.kind != "TXT" && done.as_ref().is_err_and(is_refusal) {
-            self.forget(record).await?;
+        // A text stays on the list: nobody else makes one with our value.
+        if record.kind == "TXT" || done.as_ref().is_err_and(|error| !is_refusal(error)) {
+            return done.map_err(trouble);
         }
-        done.map_err(trouble)
+        // Only a look tells. The library asks again after an HTTP 503, and is refused if the first time had
+        // worked after all. And it takes every status 200 for a yes, also with `"success": false`.
+        let mut looks = if done.is_ok() { LOOKS_AFTER_A_YES } else { 1 };
+        let found = loop {
+            let found = self.list(&record.name, &record.kind).await;
+            looks -= 1;
+            if looks == 0 || found.as_ref().is_ok_and(|found| found.contains(record)) {
+                break found;
+            }
+            tokio::time::sleep(BETWEEN_LOOKS).await;
+        };
+        let refused = done.err().map(trouble);
+        // Without an answer it stays unsure, and the next look tells.
+        let found = match found {
+            Ok(found) => found,
+            Err(silent) => return Err(refused.unwrap_or(silent)),
+        };
+        if found.contains(record) {
+            return Ok(());
+        }
+        // Or it would count as ours when the owner makes it by hand.
+        self.forget(record).await?;
+        Err(refused.unwrap_or_else(|| {
+            Trouble::new(Problem::DnsHostRefused, "yes, but the record is not there")
+        }))
     }
 
     async fn forget(&self, record: &Record) -> sqlx::Result<()> {
@@ -453,16 +480,25 @@ fn trouble(error: Error) -> Trouble {
 /// The status and the code of an answer. Never its words: they can repeat the token, whole, cut off or
 /// written in another way.
 fn numbers(said: &str) -> String {
-    let status = if said.starts_with("BadRequest") {
-        Some("400")
+    let (status, answer) = if let Some(answer) = said.strip_prefix("BadRequest") {
+        (Some("400"), answer)
+    } else if let Some(rest) = said.strip_prefix("HTTP ") {
+        (rest.get(..3), rest.get(4..).unwrap_or_default())
     } else {
-        said.strip_prefix("HTTP ").and_then(|rest| rest.get(..3))
+        (None, said)
     };
-    // As JSON has it, or as the library prints it. A token has no spaces, and in JSON a backslash before each
-    // quote, so neither can be a part of one.
-    let after = said
-        .split_once("\"code\":")
-        .or_else(|| said.split_once("{ code: "));
+    // The library cuts off long answers.
+    let is_json = match serde_json::from_str::<IgnoredAny>(answer) {
+        Ok(_) => true,
+        Err(error) => error.is_eof(),
+    };
+    // As JSON has it, or as the library prints it. In JSON a token has a backslash before each quote, and it
+    // never has spaces, so neither can be a part of one. In any other text the first could.
+    let after = if is_json {
+        answer.split_once("\"code\":")
+    } else {
+        answer.split_once("{ code: ")
+    };
     let code = after.and_then(|(_, rest)| {
         // Without a sign after it, the number can be cut off.
         let (code, _) = rest
@@ -496,6 +532,8 @@ mod tests {
         records: Arc<Mutex<Vec<(String, DnsRecord)>>>,
         /// The answer to everything but a look.
         refuses: Arc<Mutex<Option<Refusal>>>,
+        /// Does what it refuses, and doesn't do what it says it did.
+        lies: Arc<Mutex<bool>>,
         /// What someone else adds right before our next change.
         meanwhile: Arc<Mutex<Vec<Record>>>,
     }
@@ -505,15 +543,17 @@ mod tests {
             &self,
             change: impl FnOnce(&mut Vec<(String, DnsRecord)>),
         ) -> dns_update::Result<()> {
-            if let Some(error) = *self.refuses.lock().unwrap() {
-                return Err(error());
+            let refusal = *self.refuses.lock().unwrap();
+            let answer = refusal.map_or(Ok(()), |error| Err(error()));
+            if answer.is_err() != *self.lies.lock().unwrap() {
+                return answer;
             }
             let mut records = self.records.lock().unwrap();
             for record in self.meanwhile.lock().unwrap().drain(..) {
                 records.push((record.name.clone(), record.for_host().unwrap().1));
             }
             change(&mut records);
-            Ok(())
+            answer
         }
 
         pub fn list(&self, name: &str, kind: DnsRecordType) -> dns_update::Result<Vec<DnsRecord>> {
@@ -921,6 +961,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_the_dns_host_has_counts_and_not_what_it_said() {
+        let (_folder, host, dns) = dns().await;
+        let wanted = [a("192.168.1.10")];
+        *host.lies.lock().unwrap() = true;
+        // Made at first with an HTTP 503, and then the same one again was refused.
+        *host.refuses.lock().unwrap() = Some(|| Error::Api("BadRequest identical".into()));
+        dns.keep(&wanted, 1).await.unwrap();
+        assert!(is_settled(&dns.db, HOST, &wanted).await.unwrap());
+        assert_eq!(host.has(), at_name("192.168.1.10"));
+
+        // It said yes and did nothing, so what the owner then makes by hand is theirs.
+        host.put(&[]);
+        *host.refuses.lock().unwrap() = None;
+        let done = kind(dns.keep(&wanted, 2).await);
+        assert_eq!(done, Some(Problem::DnsHostRefused));
+        *host.lies.lock().unwrap() = false;
+        host.put(&[(NAME, "A", "192.168.1.10")]);
+        dns.keep(&wanted, 3).await.unwrap();
+        dns.keep(&[], 4).await.unwrap();
+        assert_eq!(host.has(), at_name("192.168.1.10"));
+    }
+
+    #[tokio::test]
     async fn a_text_stays_on_the_list_until_it_is_removed() {
         let (_folder, host, dns) = dns().await;
         *host.refuses.lock().unwrap() = Some(|| Error::Api("HTTP 400: no".into()));
@@ -980,6 +1043,22 @@ mod tests {
             // A token that looks like a code.
             (
                 "HTTP 409: {\"message\":\"\\\"code\\\":12345,\"}",
+                Problem::DnsHostRefused,
+                "HTTP 409",
+            ),
+            // The same in an answer that isn't JSON.
+            (
+                "BadRequest token \"code\":12345,MARKED is bad",
+                Problem::DnsHostRefused,
+                "HTTP 400",
+            ),
+            (
+                "HTTP 409: {\"code\":12345} is bad",
+                Problem::DnsHostRefused,
+                "HTTP 409",
+            ),
+            (
+                "HTTP 409: <p>{\"code\":12345}</p>",
                 Problem::DnsHostRefused,
                 "HTTP 409",
             ),
