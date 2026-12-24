@@ -34,7 +34,7 @@ use crate::{
     clock::{self, MINUTE},
     db,
     logging::Secret,
-    restore::{self, Plan, RestoreAnswer, RestoreStarted},
+    restore::{self, PreparedRestore, RestoreAnswer, RestoreStarted},
     self_check::Warning,
     settings::{Http, LogFormat, Settings},
     sign_in::{self, Me},
@@ -296,7 +296,7 @@ impl Refused {
                 "Setup only works from your home network. Connect to that network, then open this page again. If you are at home, add your network to http.home_networks."
             }
             Self::NotSure => {
-                "The server can't tell if you are at home. Run `rustfin setup-code` on the server's machine (with Docker: `docker exec <container> rustfin setup-code`), then try again within 15 minutes. If you use a reverse proxy, you can also add it to http.trusted_proxies."
+                "The server can't tell if you are at home. On the server's machine, run `rustfin setup-code`, or with Docker: `docker exec <container> rustfin setup-code`. Then try again within 15 minutes. If you use a reverse proxy, adding it to http.trusted_proxies helps too."
             }
             Self::Address => {
                 "Open this page by the server's IP address, such as http://192.168.1.2:8420, or by the address in http.public_address."
@@ -412,6 +412,8 @@ async fn set_up(
     sign_in::sign_in_new(&app, &visitor, &headers, (id, name), password).await
 }
 
+pub const ALREADY_SET_UP: &str = "This server is already set up. Sign in.";
+
 /// Whether this visitor may set the server up: it isn't yet, they are at home, and have the code.
 async fn may_set_up(
     app: &App,
@@ -422,9 +424,7 @@ async fn may_set_up(
 ) -> Result<(), Failure> {
     let status = Status::read(db).await?;
     if status.setup_done {
-        return Err(
-            Failure::from(ErrorCode::Conflict).message("This server is already set up. Sign in.")
-        );
+        return Err(Failure::from(ErrorCode::Conflict).message(ALREADY_SET_UP));
     }
     if let Some(refused) = status.refuses(app, visitor, headers) {
         return Err(Failure::from(ErrorCode::Forbidden).message(refused.message()));
@@ -478,14 +478,24 @@ struct SetupRestore {
     /// The setup code from the server's console.
     #[schema(value_type = String, max_length = 64)]
     code: Secret,
+    /// A random ID that the app makes up for each try, and sends again each time it asks again.
+    #[schema(pattern = "^[A-Za-z0-9_-]{16,64}$")]
+    attempt: String,
     /// The `name` of a backup in the list.
     #[schema(max_length = 255)]
     backup: String,
 }
 
 /// Prepare a restore instead of setting up: checks the backup, and says what restoring it would do.
-/// Needs the setup code. Nobody can set the server up until it is started or cancelled, or 15 minutes
-/// went by.
+/// Needs the setup code. Once the check begins, nobody can set the server up until the restore is started or
+/// cancelled, or the plan waited 15 minutes for an answer.
+///
+/// A large backup takes minutes. When the check isn't done after 20 seconds, `plan` is `null`: ask again
+/// with the same `attempt` and `backup`, which goes on with the same check. If that failed in between, you
+/// hear it then. Once there is a plan, asking again gives the same one. Another attempt for the same backup
+/// joins too. An attempt that `cancelSetupRestore` ended is refused from then on: the server remembers the
+/// last 100, until it stops. A new one waits until the cancelled check has ended, and until then `plan` is
+/// `null` too. At most 100 can want one restore at a time.
 #[utoipa::path(
     post,
     path = "/setup/restore",
@@ -493,10 +503,10 @@ struct SetupRestore {
     security(()),
     request_body = SetupRestore,
     responses(
-        (status = 200, description = "What it would do", body = Plan),
+        (status = 200, description = "What it would do, or that it is still being checked", body = PreparedRestore),
         (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
         (status = 404, description = "No such backup", body = ApiError),
-        (status = 409, description = "Already set up, the backup can't be used, or another restore is running", body = ApiError),
+        (status = 409, description = "Already set up, the backup can't be used, another restore is running, this one was cancelled, or too many attempts want it", body = ApiError),
         (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,
@@ -507,11 +517,11 @@ async fn prepare_restore(
     State(app): State<App>,
     headers: HeaderMap,
     Input(sent): Input<SetupRestore>,
-) -> Result<Json<Plan>, Failure> {
+) -> Result<Json<PreparedRestore>, Failure> {
     let mut db = app.db.acquire().await?;
     may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
     drop(db);
-    restore::prepare_for(&app, sent.backup).await
+    restore::prepare_for(&app, sent.attempt, sent.backup, true).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -562,17 +572,32 @@ async fn start_restore(
     restore::start_for(&app, answer, None, visitor.address).await
 }
 
-/// Cancel the prepared restore, so that the server can be set up again. Needs the setup code.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetupRestoreCancel {
+    /// The setup code from the server's console.
+    #[schema(value_type = String, max_length = 64)]
+    code: Secret,
+    /// The `attempt` of `prepareSetupRestore`. None: the restore ends for everyone who wants it.
+    #[schema(pattern = "^[A-Za-z0-9_-]{16,64}$")]
+    attempt: Option<String>,
+}
+
+/// Cancel a restore, also while the backup is still being checked, so that the server can be set up again.
+/// Needs the setup code.
+///
+/// With an `attempt` only that one ends, now or when it only arrives later. A restore that another attempt
+/// wants too goes on.
 #[utoipa::path(
     post,
     path = "/setup/restore/cancel",
     operation_id = "cancelSetupRestore",
     security(()),
-    request_body = SetupCode,
+    request_body = SetupRestoreCancel,
     responses(
-        (status = 204, description = "Cancelled: nothing has changed"),
+        (status = 204, description = "Cancelled. With an `attempt` also when there was nothing to cancel"),
         (status = 403, description = "The code is wrong, or not from where you are: `getSetup` says why", body = ApiError),
-        (status = 409, description = "Already set up, or no restore waits for an answer", body = ApiError),
+        (status = 409, description = "Already set up, or the restore has started already. Without an `attempt` also: there is none to cancel here", body = ApiError),
         (status = 429, description = "Too many wrong codes. Retry-After says how many seconds to wait", body = ApiError),
         InputErrors,
         CommonErrors,
@@ -582,12 +607,12 @@ async fn cancel_restore(
     visitor: Visitor,
     State(app): State<App>,
     headers: HeaderMap,
-    Input(sent): Input<SetupCode>,
+    Input(sent): Input<SetupRestoreCancel>,
 ) -> Result<StatusCode, Failure> {
     let mut db = app.db.acquire().await?;
     may_set_up(&app, &mut db, &visitor, &headers, &sent.code).await?;
     drop(db);
-    restore::cancel_for(&app).await
+    restore::cancel_for(&app, sent.attempt).await
 }
 
 fn check_code(app: &App, visitor: &Visitor, typed: &Secret) -> Result<(), Failure> {

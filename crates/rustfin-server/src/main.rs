@@ -46,6 +46,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
+use futures_util::FutureExt;
 use tokio::signal::unix::{SignalKind, signal};
 
 use settings::Settings;
@@ -155,6 +156,15 @@ async fn serve(settings: Settings) -> Result<bool> {
     // Listened for from the start: in a container nothing else would act on a stop during startup.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    // Asked again at the end: a stop also counts when a restart is under way already.
+    let told_to_stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    }
+    .shared();
+    let is_told = || told_to_stop.clone().now_or_never().is_some();
 
     settings.folders.create()?;
     logging::init(&settings.log, &settings.folders.logs())?;
@@ -171,13 +181,14 @@ async fn serve(settings: Settings) -> Result<bool> {
     // While nobody is answered. The settings can change with it, so the start begins again.
     let is_restored = tokio::select! {
         done = restore::finish(&settings) => done?,
-        _ = terminate.recv() => return Ok(false),
-        _ = interrupt.recv() => return Ok(false),
+        () = told_to_stop.clone() => return Ok(false),
     };
     if is_restored {
-        return Ok(true);
+        return Ok(!is_told());
     }
     let db = db::open(&settings.folders.config).await?;
+
+    backup::clean_up(&settings.folders, &backup::server_id(&db).await?);
 
     let app = api::App::new(&settings, db.clone());
     app.record.save(&db).await?;
@@ -224,15 +235,17 @@ async fn serve(settings: Settings) -> Result<bool> {
         let app = app.clone();
         async move { app.self_check.watch(&app, self_check::LOOK_EVERY).await }
     });
+    let (stopping, backups) = (app.restores.clone(), app.backups.clone());
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
+    let told = told_to_stop.clone();
     let stop = async move {
         tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
+            () = told => {}
             _ = restart.wait_for(|wanted| *wanted) => {}
         }
         tracing::info!("stopping");
         live.stop();
+        stopping.stop().await;
     };
     http::serve(listener, router, stop, REQUESTS_GRACE).await?;
     // They hold connections to the database.
@@ -240,13 +253,19 @@ async fn serve(settings: Settings) -> Result<bool> {
         task.abort();
     }
     jobs.stop(JOBS_GRACE).await;
+    // Without a limit, because it was promised. Docker ends it after 10 seconds all the same, and then the
+    // next start cleans up.
+    if backups.try_write().is_err() {
+        tracing::info!("waiting until a backup is made");
+        let _ = backups.write().await;
+    }
     if tokio::time::timeout(DATABASE_GRACE, db.close())
         .await
         .is_err()
     {
         tracing::warn!("the database was still in use at exit");
     }
-    Ok(*wants_restart.borrow())
+    Ok(*wants_restart.borrow() && !is_told())
 }
 
 /// Left alone, glibc keeps the 19 MiB of every password check, once per thread. Above this size it

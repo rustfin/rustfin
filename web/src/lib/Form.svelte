@@ -3,7 +3,7 @@
   import type { Snippet } from "svelte";
   import { m } from "#messages";
   import { setForm } from "./form.ts";
-  import { type Code, Problem } from "./problem.ts";
+  import { type Code, refusalOf } from "./problem.ts";
   import Words from "./Words.svelte";
 
   type Props = {
@@ -15,8 +15,8 @@
     /** The name of the field each problem is about. */
     faults?: Partial<Record<Code, string>>;
     send: () => Promise<void>;
-    /** Shows a second button. */
-    oncancel?: () => void;
+    /** Shows a second button. It can be refused too. */
+    oncancel?: () => unknown;
     children: Snippet;
   };
   let { button, busy, missing, faults = {}, send, oncancel, children }: Props = $props();
@@ -40,7 +40,22 @@
   function refuse(message: string, field?: string) {
     error = message;
     wrong = field;
-    if (field) (form.elements.namedItem(field) as HTMLInputElement).select();
+    if (!field) return;
+    // The first answer, when it is a question.
+    const at = form.querySelector<HTMLInputElement>(`[name="${field}"]`)!;
+    at.focus();
+    at.select();
+  }
+
+  async function say(work: () => unknown) {
+    // Emptied, so the same message is read out again when it comes back.
+    error = "";
+    wrong = undefined;
+    until = 0;
+    const problem = await refusalOf(async () => work());
+    if (!problem) return;
+    if (problem.wait) until = Date.now() + problem.wait * 1000;
+    refuse(problem.message, faults[problem.code]);
   }
 
   async function submit(event: SubmitEvent) {
@@ -49,16 +64,8 @@
     const empty = form.querySelector<HTMLInputElement>("input:invalid");
     if (empty) return refuse(missing, empty.name);
     isBusy = true;
-    // Emptied, so the same message is read out again when it comes back.
-    error = "";
-    wrong = undefined;
-    until = 0;
     try {
-      await send();
-    } catch (problem) {
-      if (!(problem instanceof Problem)) throw problem;
-      if (problem.wait) until = Date.now() + problem.wait * 1000;
-      refuse(problem.message, faults[problem.code]);
+      await say(send);
     } finally {
       isBusy = false;
     }
@@ -92,7 +99,7 @@
   <div class="buttons">
     <button type="submit">{isBusy ? busy : button}</button>
     {#if oncancel}
-      <button class="quiet" type="button" onclick={oncancel}>{m.cancel()}</button>
+      <button class="quiet" type="button" onclick={() => say(oncancel)}>{m.cancel()}</button>
     {/if}
   </div>
 </form>

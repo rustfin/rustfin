@@ -80,8 +80,8 @@ new MutationObserver(() => {
 window.addEventListener(
   "keydown",
   (event) => {
-    // A remote has no space bar, and Enter on a box would send its form.
-    if (event.key === "Enter" && (event.target as Element).matches("[type='checkbox']")) {
+    // A remote has no space bar, and Enter on a box or an answer would send its form.
+    if (event.key === "Enter" && (event.target as Element).matches("[type='checkbox'], [type='radio']")) {
       event.preventDefault();
       (event.target as HTMLElement).click();
     }

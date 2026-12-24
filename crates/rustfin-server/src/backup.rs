@@ -24,7 +24,7 @@ use crate::{
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id},
     clock, db, edit_settings, logs, passwords,
     record::{is_possible, lock_file},
-    restore::REPLACED,
+    restore::{REPLACED, hold, step},
     sessions::ConfirmedAdmin,
     settings::{Folders, Settings},
 };
@@ -155,6 +155,26 @@ pub fn failed(error: anyhow::Error, otherwise: &'static str) -> Failure {
     Failure::from(ErrorCode::Conflict).message(otherwise)
 }
 
+fn new_name(server: &str) -> String {
+    // The server's ID, because another server can use the same folder.
+    format!(".rustfin-{server}.new")
+}
+
+/// At a start: removes what a backup left that was cut off, unless a command makes one right now.
+pub fn clean_up(folders: &Folders, server: &str) {
+    let clean = || {
+        let lock = lock_file(&folders.config, LOCK)?;
+        if lock.try_lock().is_ok() {
+            remove_folder(&folders.config.join(WORK))?;
+            remove_file(&folders.backups().join(new_name(server)))?;
+        }
+        io::Result::Ok(())
+    };
+    if let Err(error) = clean() {
+        tracing::warn!(%error, "can't remove what is left of a backup that was cut off");
+    }
+}
+
 /// Makes an empty folder for the server's user only.
 pub fn new_folder(path: &Path) -> io::Result<()> {
     remove_folder(path)?;
@@ -277,6 +297,7 @@ pub async fn make(db: &SqlitePool, settings: &Settings, now: i64) -> Result<Back
 async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Result<Backup> {
     let database = work.join(DATABASE);
     copy_database(db, &database).await?;
+    hold(&settings.folders.config, "hold-backup").await;
     let copy = db::open_copy(&database).await?;
     let manifest = Manifest::of(&mut *copy.acquire().await?, now).await?;
     copy.close().await;
@@ -286,8 +307,7 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
     ];
     let folder = settings.folders.backups();
     let write = move || {
-        // The server's ID, because another server can use the same folder.
-        let new = folder.join(format!(".rustfin-{}.new", manifest.server));
+        let new = folder.join(new_name(&manifest.server));
         let write = || {
             let mut zip = ZipWriter::new(new_file(&new)?);
             let options = SimpleFileOptions::default()
@@ -302,6 +322,7 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
             zip.start_file(DATABASE, options.large_file(is_large))?;
             io::copy(&mut from, &mut zip)?;
             zip.finish()?.sync_all()?;
+            step("packed");
             let path = free_name(&folder, now);
             fs::rename(&new, &path)?;
             File::open(&folder)?.sync_all()?;
@@ -342,8 +363,8 @@ fn unpack_file(from: &mut impl Read, name: &str, most: u64, to: &mut impl Write)
 
 /// Reads the archive from front to back, so nothing it says about itself is believed: not its list of
 /// files at the end, not their sizes, and no path in it is ever used as one.
-pub fn unpack(archive: &Path, to: &Path) -> Result<Manifest> {
-    let mut from = BufReader::new(open_plain(archive)?);
+pub fn unpack(archive: impl Read, to: &Path) -> Result<Manifest> {
+    let mut from = BufReader::new(archive);
     for (name, most) in FILES {
         let mut options = OpenOptions::new();
         let options = options.write(true).create_new(true).mode(0o600);
@@ -613,7 +634,8 @@ async fn list_backups(
 /// machine. Never sign-ins, links, or keys and certificates. For admins, after their own password.
 ///
 /// It answers when the backup is done. With a very large database that can take longer than a request
-/// may (`service_unavailable`): the backup is made all the same, and then it is in the list.
+/// may (`service_unavailable`): the backup is made all the same, and then it is in the list. A server that
+/// is told to stop also finishes it first, unless it is killed meanwhile: Docker does that after 10 seconds.
 #[utoipa::path(
     post,
     path = "/backups",
@@ -629,8 +651,10 @@ async fn add(
     by: ConfirmedAdmin,
     State(app): State<App>,
 ) -> Result<(StatusCode, Json<Backup>), Failure> {
+    let making = app.backups.clone().read_owned().await;
     // Its own task, so that it is finished also when nobody waits for it any more.
     let made = tokio::spawn(async move {
+        let _making = making;
         let made = make(&app.db, &app.restores.settings, app.clock.now()).await;
         let made = made.map_err(|error| {
             failed(error, "The backup can't be made. Check that the config folder and the backups folder have room. The server's log says more.")
@@ -693,7 +717,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::testing::TestServer;
+    use crate::testing::{TestServer, choice};
 
     /// Whoever adds a table has to decide, and forgetting it here leaves it out of backups.
     #[tokio::test]
@@ -713,7 +737,8 @@ mod tests {
     /// Unpacks a backup into a folder of its own.
     fn unpacked(server: &TestServer, name: &str) -> (tempfile::TempDir, Result<Manifest>) {
         let folder = tempfile::tempdir().unwrap();
-        let manifest = unpack(&server.backups().join(name), folder.path());
+        let archive = open_plain(&server.backups().join(name)).unwrap();
+        let manifest = unpack(archive, folder.path());
         (folder, manifest)
     }
 
@@ -787,9 +812,7 @@ mod tests {
     /// Asks for a restore as an admin, and returns the status and the message. It has to leave nothing.
     async fn try_restore(server: &TestServer, name: &str) -> (u16, String) {
         let admin = server.admin().await;
-        let answer = server
-            .ask(&admin, "POST /v1/restore", json!({"backup": name}))
-            .await;
+        let answer = server.ask(&admin, "POST /v1/restore", choice(name)).await;
         if answer.status == 200 {
             let cancelled = server
                 .ask(&admin, "DELETE /v1/restore", serde_json::Value::Null)
@@ -1070,10 +1093,10 @@ mod tests {
             ],
         );
         let plan = server
-            .ask(&admin, "POST /v1/restore", json!({"backup": "old.zip"}))
+            .ask(&admin, "POST /v1/restore", choice("old.zip"))
             .await;
         assert_eq!(plan.status, 200, "{}", plan.body);
-        let answer = json!({"id": plan.body["id"]});
+        let answer = json!({"id": plan.body["plan"]["id"]});
         assert_eq!(
             server
                 .ask(&admin, "POST /v1/restore/start", answer)

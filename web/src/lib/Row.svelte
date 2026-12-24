@@ -8,22 +8,31 @@
 
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import Moving from "./Moving.svelte";
 
   type Props = {
     name: string;
     about: string;
+    /** For a row that can be busy: what stands in place of `about` then. */
+    busy?: string;
+    isBusy?: boolean;
     problem?: string | undefined;
     /** Only there to be looked up. */
     isOver?: boolean;
     children?: Snippet;
   };
-  let { name, about, problem, isOver = false, children }: Props = $props();
+  let { name, about, busy, isBusy = false, problem, isOver = false, children }: Props = $props();
 </script>
 
 <li>
+  {#if isBusy}<div class="moving"><Moving /></div>{/if}
   <div class="words">
     <strong class={{ isOver }}>{name}</strong>
-    <p class="hint">{about}</p>
+    <!-- Both are always there and in one place, so that no row moves when they take turns. -->
+    <p class="hint">
+      <span class={{ isAway: isBusy }}>{about}</span>
+      {#if busy}<span class={{ isAway: !isBusy }}>{busy}</span>{/if}
+    </p>
   </div>
   {#if children}<div class="buttons">{@render children()}</div>{/if}
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
@@ -31,6 +40,7 @@
 
 <style>
   li {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -40,8 +50,33 @@
   }
 
   .words {
-    flex: 1 1 14rem;
+    flex: 1 1 12rem;
     min-width: 0;
+  }
+
+  strong {
+    display: block;
+    text-wrap: balance;
+  }
+
+  .hint {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  span {
+    grid-area: 1 / 1;
+    white-space: pre-line;
+  }
+
+  .isAway {
+    visibility: hidden;
+  }
+
+  /* On the line above the row. */
+  .moving {
+    position: absolute;
+    inset: -1px 0 auto;
   }
 
   .isOver {

@@ -20,7 +20,7 @@ use axum::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::SqlitePool;
-use tokio::sync::watch;
+use tokio::sync::{RwLock, watch};
 use utoipa::{
     IntoResponses, Modify, OpenApi, ToSchema,
     openapi::{
@@ -59,6 +59,8 @@ use crate::{
 #[derive(Clone)]
 pub struct App {
     pub db: SqlitePool,
+    /// Locked for reading while a backup is made, so that a stop can wait for it.
+    pub backups: Arc<RwLock<()>>,
     pub clock: Clock,
     pub jobs: JobList,
     pub live: Live,
@@ -84,6 +86,7 @@ impl App {
         let record = Arc::new(Keeper::new(&settings.folders));
         Self {
             db,
+            backups: Arc::default(),
             clock: Clock::default(),
             jobs: JobList::default(),
             live: Live::new(),
@@ -296,7 +299,7 @@ impl ApiError {
 }
 
 /// What a handler returns when it can't do what was asked. It becomes an `ApiError`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Failure {
     pub error: ErrorCode,
     pub message: Option<&'static str>,

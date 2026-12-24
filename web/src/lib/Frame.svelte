@@ -1,11 +1,28 @@
 <!-- The frame of a page outside the library: the name at the top, one column below it. -->
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { type Snippet, untrack } from "svelte";
   import { m } from "#messages";
   import { session } from "./session.svelte.ts";
 
-  type Props = { title: string; isWide?: boolean; children: Snippet };
-  let { title, isWide = false, children }: Props = $props();
+  type Props = {
+    title: string;
+    /** What the page shows now, when the title alone doesn't tell. */
+    step?: string;
+    isWide?: boolean;
+    /** For a page that grows with what is chosen on it: in the middle, the choices would move away. */
+    isTop?: boolean;
+    children: Snippet;
+  };
+  let { title, step = title, isWide = false, isTop = false, children }: Props = $props();
+
+  let heading: HTMLElement;
+  let before = untrack(() => step);
+
+  // The next step of a page: what had the focus is gone, and nobody who can't see it would know.
+  $effect(() => {
+    if (step !== before) heading.focus();
+    before = step;
+  });
 </script>
 
 <svelte:head><title>{title} - {m.app_name()}</title></svelte:head>
@@ -13,8 +30,8 @@
 <div class={{ frame: true, isLost: session.isLost }}>
   <header>{m.app_name()}</header>
   <p class="lost" role="status">{session.isLost ? m.server_lost() : ""}</p>
-  <main class={{ isWide }}>
-    <h1>{title}</h1>
+  <main class={{ isWide, isTop }}>
+    <h1 bind:this={heading} tabindex="-1">{title}</h1>
     {@render children()}
   </main>
 </div>
@@ -71,7 +88,7 @@
 
   /* With room to spare the column sits in the middle. On a phone it stays up, clear of the keyboard. */
   @media (min-width: 40rem) {
-    main:not(.isWide) {
+    main:not(.isWide, .isTop) {
       margin-block: auto;
     }
   }

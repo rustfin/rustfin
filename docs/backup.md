@@ -2,7 +2,7 @@
 
 A backup is one file with your server's accounts, libraries, activity and other data, and the settings that aren't about the machine. This guide is about making one, keeping it safe, and putting it back.
 
-With Docker, put `docker exec <container>` in front of each command below, and `docker exec -i <container>` in front of `rustfin restore`. Without Docker, run them on the server's machine, as the server's user and with the same settings.
+With Docker, put `docker exec <container>` in front of each command below, `docker exec -i <container>` in front of `rustfin restore`, and `docker exec -it <container>` in front of `rustfin recover-admin`, which asks for a password. Without Docker, run them on the server's machine, as the server's user and with the same settings.
 
 ## Who can read the backups folder
 
@@ -35,6 +35,8 @@ rustfin backup remove <name>
 
 An admin can do the same through `/v1/backups`. The server doesn't make backups by itself yet.
 
+A server that is told to stop finishes a backup that it is making, and then stops. If it is killed first, as Docker does after 10 seconds, there is no backup, and the next start removes what is left of it.
+
 **In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries, people's own settings, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
 
 A PIN that is off after too many wrong tries works again after a restore: the count is as it was in the backup.
@@ -55,11 +57,23 @@ A backup is old the moment it is made. If you remove someone and then restore an
 rustfin restore <name>
 ```
 
-It first checks the backup and says what it would do: the date, who will be gone, and whether an admin will be able to sign in. Nothing changes until you answer, and after 15 minutes without an answer it stops. The backup has to be in the backups folder.
+It first checks the backup and says what it would do: the date, who will be gone, and whether an admin will be able to sign in. Nothing changes until you answer, and after 15 minutes without an answer it stops. A large backup can take several minutes to check, and the 15 minutes start after that. The backup has to be in the backups folder.
 
-After your yes, a running server stops answering, starts again with the restored data and is back within seconds. If another `rustfin` command is using the data, such as a backup, it waits for that first. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
+After your yes, a running server stops answering, starts again with the restored data and is back within seconds. If it is making a backup, or another `rustfin` command is using the data, it waits for that first. One that is off restores at its next start. You can pull the plug at any moment: the server comes back either as it was or fully restored.
 
-Admins can also restore through `/v1/restore`, and a new server can through `/v1/setup/restore`, with the setup code. The page for that comes later.
+Admins can also restore through `/v1/restore`.
+
+### On a new server
+
+Put the backup and the `access-record-<server ID>.json` from beside it in the new server's backups folder. Open the server's address, and instead of setting it up, choose "Restore a backup instead". The page asks for the setup code, shows the backups, and says the same as the command before you decide.
+
+A large backup can take several minutes to check. Leave the page open: it goes on by itself, also when the connection is gone for a moment.
+
+From the moment the server begins to check your backup, nobody can set the server up. That is right after you choose it, unless the server still has to finish a check that was cancelled: until then set-up stays open. Cancelling, leaving the page or 15 minutes without an answer to the question end that. If you leave while the connection is gone, the browser tells the server once it is back, for about a minute and only while Rustfin stays open in that tab.
+
+If two browsers chose the same backup, leaving in one of them doesn't end it for the other. "Cancel the restore" on the set-up page of any other browser ends it for everyone, and needs the setup code. It works during the check too: set-up is free right away. The server still finishes that check and throws away what it finds, and until then no other backup can be checked. If the browser can't tell the server that you left, for example because it crashed, open the page again and cancel with the setup code, or wait. A restore that `rustfin restore` started can only be cancelled there.
+
+The page waits while the server starts again. Then sign in with an account from the backup. If the connection was gone when you pressed "Restore", the page may find the server set up without knowing whether by your backup, and it says so.
 
 ### What everyone may do afterwards
 
@@ -83,7 +97,7 @@ Which list counts depends on what the server finds:
 
 ### When no admin can sign in
 
-The command says so before and after the restore. Once the server is back, run the command below. If you are too early, it refuses or waits, and changes nothing that is about to be replaced.
+The command and the page say so before and after the restore. Once the server is back, run the command below. If you are too early, it refuses or waits, and changes nothing that is about to be replaced. Run it too if a newer access record arrived in the backups folder after your yes and before the server was back: then every account is off, and nothing told you so.
 
 ```bash
 rustfin recover-admin <name>

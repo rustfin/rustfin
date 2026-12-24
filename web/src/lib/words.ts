@@ -16,6 +16,15 @@ export const time = (at: number) => written(at, { timeStyle: "medium" });
 
 export const moment = (at: number) => written(at, { dateStyle: "medium", timeStyle: "short" });
 
+/** Of a file, such as `1.4 MB`. */
+export function size(bytes: number) {
+  const units = ["byte", "kilobyte", "megabyte", "gigabyte"];
+  const step = Math.min(Math.floor(Math.log10(Math.max(bytes, 1)) / 3), units.length - 1);
+  const style = { style: "unit", unit: units[step]!, maximumFractionDigits: 1 } as const;
+  const text = new Intl.NumberFormat(language(), style).format(bytes / 1000 ** step);
+  return text.replaceAll(" ", "\u00a0");
+}
+
 const REASONS: Record<Reason, () => string> = {
   switched_off: m.people_switched_off,
   needs_password: m.people_needs_password,

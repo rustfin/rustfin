@@ -45,7 +45,8 @@ button {
 
 h1 {
   font-family: var(--rf-font-title);
-  font-size: var(--rf-size-title);
+  /* On the narrowest phones two words that belong together still fit on one line. */
+  font-size: min(var(--rf-size-title), 16.5vw);
   font-weight: 900;
   line-height: 0.95;
   letter-spacing: 0.01em;
@@ -95,6 +96,17 @@ code {
   white-space: nowrap;
 }
 
+/* As long as a line on a phone, or longer. In a box of its own the words around it stay whole, it is easy
+   to copy, and one that takes two lines still reads as one command. */
+.long {
+  display: block;
+  padding: var(--rf-space-s) var(--rf-space-m);
+  margin-block: var(--rf-space-s);
+  white-space: normal;
+  background: var(--rf-raised);
+  border-radius: var(--rf-radius);
+}
+
 a {
   color: inherit;
 }
@@ -116,7 +128,8 @@ input {
   border-radius: var(--rf-radius);
 }
 
-input[type="checkbox"] {
+input[type="checkbox"],
+input[type="radio"] {
   flex: none;
   width: 1.5rem;
   min-height: 1.5rem;

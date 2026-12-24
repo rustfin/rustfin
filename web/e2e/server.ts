@@ -4,7 +4,7 @@ import { type Browser, expect, type Locator, type Page, test as base } from "@pl
 import { type Client, createClient } from "@rustfin/toolkit";
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, request as send, type Server as Proxy } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -83,6 +83,54 @@ export class Server {
     const gone = new Promise((resolve) => stopping.once("exit", resolve));
     stopping.kill();
     await gone;
+  }
+
+  /** Stops and starts, so that the port stays the same when the server later starts again by itself. */
+  async startAgain() {
+    await this.stop();
+    await this.start();
+  }
+
+  /** Where the server keeps its data. */
+  get config() {
+    return join(this.#folder, "config");
+  }
+
+  get backups() {
+    return join(this.config, "backups");
+  }
+
+  /** Waits until the process has ended by itself. */
+  async died() {
+    const { exitCode, signalCode } = this.#process!;
+    if (exitCode === null && signalCode === null)
+      await new Promise((resolve) => this.#process!.once("exit", resolve));
+    this.#process = undefined;
+  }
+
+  /** As if the database was lost, and nothing else. The server then waits for its first admin again. */
+  async loseDatabase() {
+    await this.stop();
+    for (const ending of ["", "-wal", "-shm"])
+      rmSync(join(this.config, `rustfin.db${ending}`), { force: true });
+    this.code = "";
+    await this.start();
+  }
+
+  /** Copies everything beside the backups to another machine, once the list of who may do what is there. */
+  async takeBackupsTo(other: Server) {
+    const own = () => readFileSync(join(this.config, "access-record.json"), "utf8");
+    const copies = () => readdirSync(this.backups).filter((name) => name.startsWith("access-"));
+    const read = (name: string) => readFileSync(join(this.backups, name), "utf8");
+    await expect.poll(() => copies().map(read)).toEqual([own()]);
+    cpSync(this.backups, other.backups, { recursive: true });
+  }
+
+  /** Starts a command beside the server that waits for an answer. */
+  ask(...command: string[]) {
+    const asking = spawn(program, command, { env: this.#env });
+    process.once("exit", () => asking.kill());
+    return asking;
   }
 
   /** Starts a proxy that leads to this server from any address, and returns where it listens. */

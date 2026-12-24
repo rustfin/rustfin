@@ -8,6 +8,11 @@
 
 export interface RestoreChoice {
   /**
+     * A random ID that the app makes up for each try, and sends again each time it asks again.
+     * @pattern ^[A-Za-z0-9_-]{16,64}$
+     */
+  attempt: string;
+  /**
      * The `name` of a backup in the list.
      * @maxLength 255
      */

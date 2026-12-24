@@ -391,7 +391,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::testing::{ADMIN_PASSWORD, PASSWORD, TestServer};
+    use crate::testing::{ADMIN_PASSWORD, PASSWORD, TestServer, choice};
 
     async fn change(server: &TestServer) -> i64 {
         let change = sqlx::query_scalar("SELECT access_change FROM server");
@@ -653,11 +653,14 @@ mod tests {
             fs::write(&path, copy.text()).unwrap();
         };
         let from = async || {
-            let chosen = json!({"backup": backup});
+            let chosen = choice(&backup);
             let plan = server.ask(&admin, "POST /v1/restore", chosen).await;
             assert_eq!(plan.status, 200, "{}", plan.body);
             server.ask(&admin, "DELETE /v1/restore", Value::Null).await;
-            plan.body["record_from"].as_str().unwrap().to_owned()
+            plan.body["plan"]["record_from"]
+                .as_str()
+                .unwrap()
+                .to_owned()
         };
         let admins = |copy: &Record| {
             let mut lines = copy.accounts.iter();
