@@ -46,6 +46,7 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
 | Outside access looked after | Every 5 minutes | A new address, a router that restarted, or a certificate that ended is noticed soon enough | judgement |
 | An opening on the router | 1 hour, renewed at each look | Ends by itself soon after a crash, and outlasts a router that is silent for some looks. Routers that only know openings without an end keep it until the next start | judgement |
+| A router's "it isn't open" doesn't count yet | 1 minute after a request to open over UPnP without a clear answer | A slow router can still carry that out. The next look closes it again | judgement |
 | Trying IPv4 again while IPv6 is in use | Once an hour | More networks can use it, and a router that refused rarely changes its mind | judgement |
 | Closing the port at a stop | 8 seconds at most, beside everything else | Docker ends a container after 10 | judgement |
 | Waiting for public DNS to show the proof | 2 minutes, then on without | Let's Encrypt asks the domain's own servers, and public DNS can remember that there was nothing | judgement |
@@ -64,7 +65,7 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Sessions, API keys and links stored only as hashes | A leaked database gives no usable token |
 | Secrets in links go after `#` | Browsers never send that part |
 | Opening an invite or a reset link uses nothing up | Previews and mail scanners open links ([Slack](https://api.slack.com/robots), [report](https://community.ibm.com/community/user/blogs/akshat-rastogi/2025/06/20/safe-links-and-one-time-tokens-in-v10010)) |
-| The outside check passes only for an address that can't be at home | It must not say that outside access works when nobody tried it. So the home's public IPv4 address and its whole IPv6 /48 count as home, and `100.64.0.0/10` as not sure |
+| The outside check passes only for an address that can't be at home | It must not say that outside access works when nobody tried it. So the home's public IPv4 address and its IPv6 /64 count as home. The rest of its /48, which can be a guest network or a neighbour, `100.64.0.0/10`, an IPv4 address that the home shares, and every IPv4 address while the server doesn't know the home's own count as not sure |
 | Links are built from the configured address, never the request's | A forged `Host` would redirect the secret ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)) |
 | Wrong tries counted per account and network, never per address alone | Behind a proxy or Docker everyone can share one address |
 | Not sure means not home: default gateway, unlisted forwarded header | See the Docker trap below. Read forwarded addresses only from trusted proxies ([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For)) |
@@ -83,6 +84,7 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Outside access is off until the owner switches it on, and opens only the HTTPS port | The sign-in page is then open to anyone |
 | Nothing is opened before setup is finished, the certificate counts and the DNS host has our records | A server without an admin, or one that sends passwords in the clear, must not be on the internet |
 | What the server asks the router for is on disk before it asks | A crash must not leave a port open that nobody knows |
+| With a token, a port is only opened when the DNS host has our records. If it is silent after a start and the name led outside before, what it had then counts | The token worked for exactly these records, and the name still leads outside. With the port closed nobody could use it, at home either |
 | A port is called closed only when the router says so or its time is over, and one that another device has by now is left alone | People act on what they read, and many routers let anyone close anything |
 | Whether the home shares its address is never decided from the router's word alone | A router can name an address that isn't the home's, and the port would lead nowhere |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |

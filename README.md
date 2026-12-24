@@ -54,7 +54,7 @@ Everyone else joins with an invite. An admin makes one on the signed-in page, un
 
 A link's secret comes after the `#`, which browsers don't send to a server. The page takes it out of the address as soon as it starts, and keeps it only until it is left or loaded again: then open the link again. The browser may still have the first address in its own list of visited pages. An app can do all of this through `/v1` too.
 
-`rustfin outside-access check` shows whether people get in from outside. It prints a link, in a terminal also as a QR code. Open that on a phone with Wi-Fi off. The page and the command then say whether the phone came from outside, and whether it used IPv4 or IPv6. Only a visit from outside uses the link up. It works for 30 minutes, and a newer check ends it. It needs outside access or `http.public_address`, so it also checks a reverse proxy. A device with an address from `100.64.0.0/10` or a private one of Tailscale's never passes: the server can't tell where it is. Neither does one that comes over IPv6 to a server in Docker without host networking.
+`rustfin outside-access check` shows whether people get in from outside. It prints a link, in a terminal also as a QR code. Open that on a phone with Wi-Fi off. The page and the command then say whether the phone came from outside, and whether it used IPv4 or IPv6. Only a visit from outside uses the link up. It works for 30 minutes, and a newer check ends it. It needs outside access or `http.public_address`, so it also checks a reverse proxy. A device with an address from `100.64.0.0/10` or a private one of Tailscale's never passes: the server can't tell where it is. Neither does one that comes over IPv6 to a server in Docker without host networking. Over IPv4 the server has to know your home's own internet address, because some routers show devices at home with it, so it asks `1.1.1.1` if it doesn't. More in the [guide](docs/guides/outside-access.md#check-it-on-a-phone).
 
 Several people can share a TV through a household. An admin adds one through `/v1/households`, with a name and a password of its own, and puts people in it by changing their accounts. A device that signs in with the household's name shows who is in it, and someone picks who is watching. The household itself never watches. It works through `/v1` for now: the web app only says that it can't show the profiles yet.
 
@@ -72,7 +72,7 @@ An app or script can use an API key instead of a password. Its owner makes one t
 
 Playing works through `/v1` too, but there are no titles to play yet. An app starts one with `startPlayback` and gets an address with a video pass in it, which a player, TV or Chromecast can open without signing in. Whoever has that address can watch that one title until the pass ends: when the person stops, signs out, leaves their profile or may not watch it any more, after 2 hours without use, and after 24 hours at the latest. A film sent to a Chromecast goes on when someone else is picked on the phone it came from. Admins see who is watching what through `/v1/playback`, and can stop it. If you use a reverse proxy, keep addresses that start with `/s/` out of its log, because they hold the passes: the [guide](docs/guides/reverse-proxy.md) shows how.
 
-To reach the server from outside your home, put it [behind a reverse proxy](docs/guides/reverse-proxy.md) or use [Tailscale](docs/guides/tailscale.md). At home it can have [HTTPS of its own](docs/guides/https.md).
+To reach the server from outside your home, let it [open a port on your router](docs/guides/outside-access.md), put it [behind a reverse proxy](docs/guides/reverse-proxy.md) or use [Tailscale](docs/guides/tailscale.md). The first needs [HTTPS of its own](docs/guides/https.md), which also works at home alone.
 
 Settings are optional. They go in `rustfin.toml` in the config folder, or in the file named with `--config` or `RUSTFIN_CONFIG`. A variable overrides the file: `RUSTFIN_` and the setting's name, with two underscores for the dot, such as `RUSTFIN_HTTP__PORT=9000`. A list in a variable has commas between its items.
 
@@ -125,7 +125,7 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 | `https_not_working` | HTTPS is set up and doesn't work, or the DNS record of its name isn't right. `problem` says why, and the message what to do. Trouble with getting the next certificate is only in `GET /v1/https` while the one in use is good, unless you have to act: then it is about your own files or the folder `secrets`. See the [HTTPS guide](docs/guides/https.md#when-it-doesnt-work) |
 | `certificate_ends_soon` | Less than a fifth of the certificate's life is left, or less than 14 days, whichever is less. The server renews its own long before that, so `GET /v1/jobs` says what goes wrong. Put new files of your own in the same place |
 | `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name` to the server's address. Allow the name in the router's "DNS rebinding protection". The server only looks once a record it made is an hour old |
-| `outside_access_not_working` | Outside access is on, and nobody gets in from outside. `problem` says why, and the message what to do. `rustfin outside-access status` also shows what the router answered. The log says it when it is found. While setup isn't finished or HTTPS doesn't work there is no such warning. See the [outside access guide](docs/guides/outside-access.md#when-it-doesnt-work) |
+| `outside_access_not_working` | Outside access is on, and nobody gets in from outside. `problem` says why, and the message what to do. `rustfin outside-access status` also shows what the router answered. The log says it when it is found. While setup isn't finished or HTTPS or its DNS records aren't right there is no such warning: `https_not_working` says what is wrong there. See the [outside access guide](docs/guides/outside-access.md#when-it-doesnt-work) |
 | `security_update` | Update the server |
 | `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |
 
@@ -139,14 +139,14 @@ To switch it off, set `updates.check` to `false` and restart. Then no request is
 
 ### Who else the server talks to
 
-Nobody, unless you set `https.name`. Then, the first three only with a token:
+Nobody, unless you set `https.name` or use `rustfin outside-access check`. Then, the first three only with a token:
 
 | Who | When | What they see |
 |---|---|---|
 | Your DNS host | At every start, every hour, when the address at home changes, for each new certificate, when you save a token, and again soon after something went wrong | The token, the server's name and its address at home. Anyone who knows the name can look that address up |
 | Let's Encrypt | When a certificate is due, and every 6 hours to ask whether it is | Your internet address and `*.` with your domain, not the server's name. Every certificate is on a public list, with your domain |
 | Cloudflare's public DNS (`1.1.1.1`) | For up to 2 minutes for each new certificate | A look for `_acme-challenge.` with your domain |
-| Cloudflare (`https://1.1.1.1/cdn-cgi/trace`) | Every 5 minutes while `https.outside_access` is `on` or `by_hand` | Your internet address, which is what the server asks for |
+| Cloudflare (`https://1.1.1.1/cdn-cgi/trace`) | Every 5 minutes while `https.outside_access` is `on` or `by_hand`. Also when a device opens the link of an outside check over IPv4 and the server didn't learn it in the last hour, even without `https.name` | Your internet address, which is what the server asks for |
 
 With outside access the DNS host gets your public address too, and anyone who knows the server's name can look it up. While it is `on`, the server also asks your own router.
 

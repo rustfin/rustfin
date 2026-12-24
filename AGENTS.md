@@ -128,7 +128,7 @@ docker build -t rustfin docker
   | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
   | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server. `server.ts` starts one: `server` is shared and set up, a test that changes something takes `testAlone`, which starts its own. `Server.proxy()` shows it at an address at home, on plain `http://` |
 
-- `scripts/`: checks that both CI and people run. `stand-ins.py` takes the place of Cloudflare, public DNS and Let's Encrypt in `check-https.sh` and `made-up-home.sh`.
+- `scripts/`: checks that both CI and people run. `stand-ins.py` takes the place of Cloudflare, public DNS and Let's Encrypt in `check-https.sh` and `made-up-home.sh`. `odd-router.py` makes the router in `made-up-home.sh` slow or unclear.
 - `docs/guides/`: how owners set something up. Only steps that were tried. One that still has to be tried says so until it is.
 - `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
@@ -223,7 +223,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 
 ## Requests to the internet
 
-The server makes one by itself: the look for updates. With a name and a token for HTTPS it also asks the DNS host, Let's Encrypt and `1.1.1.1`, and with outside access `1.1.1.1` and the router at home. No test may start the program with outside access `on` or `by_hand` outside the made-up homes: it would ask the real router. All addresses are fixed in the code and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
+The server makes one by itself: the look for updates. With a name and a token for HTTPS it also asks the DNS host, Let's Encrypt and `1.1.1.1`, and with outside access `1.1.1.1` and the router at home. When a device opens an outside check over IPv4 it asks `1.1.1.1` too, unless it learned the address in the last hour: a test makes that known first (`has_seen_ipv4`, or `seen_ipv4` in `outside-access.json`). No test may start the program with outside access `on` or `by_hand` outside the made-up homes: it would ask the real router. All addresses are fixed in the code and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
 
 ## HTTPS and DNS
 
@@ -238,6 +238,10 @@ The server makes one by itself: the look for updates. With a name and a token fo
 
 - Only `outside.rs` asks the router for something, through `router.rs`. Everything that is open, or may be because an answer got lost, is in `outside-access.json` **before** the router hears of it: `Opening::renew` calls `write_down` right before each request. A crash or a stop may never leave an opening that nobody knows.
 - Never say "closed" or drop an opening from the file unless the router said so or its time is over. Without an end (`ends_at` is none) only the router's word counts.
+- Only a clear no means that the router did nothing (`Refusal::is_no`). After silence, a connection that breaks off or an answer that makes no sense, the port may be open. A slow router can even open it after it answered that nothing is open, so for a minute after an unclear answer over UPnP its "closed" doesn't count.
+- A stop waits until the router has answered what it was asked already (`asking` in `Outside`), and only then closes.
+- An opening's time is measured by a clock that nobody sets (`ends`), as long as the program runs.
+- `public_ipv4` is only the home's own address. `seen_ipv4` is what the internet sees, which others can share.
 - Two openings for the same port on the same line are one on the router, so `State::unused` leaves out what is beside the one in use.
 - What has to be true before anything is opened is in `Outside::missing` and `Outside::dns_is_right`. The first also counts while a port is open.
 - By hand the router gets no UPnP, PCP or NAT-PMP request. `made-up-home.sh` counts them.
