@@ -13,7 +13,7 @@ use std::{
 use anyhow::Result;
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Serialize;
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteExecutor, SqlitePool};
 use tokio::{
     sync::{Notify, watch},
     task::JoinSet,
@@ -56,28 +56,45 @@ impl JobList {
         self.0.lock().expect("no panic while locked").clone()
     }
 
-    /// Starts a job now. None: there is no such job. False: it is running already.
-    pub fn start(&self, name: &str) -> Option<bool> {
-        let job = self.all().into_iter().find(|job| job.name == name)?;
-        let is_free = !job.is_running.swap(true, SeqCst);
-        if is_free {
+    /// After `want`: runs the job now, or once more when the run that goes on is over.
+    pub fn start_wanted(&self, name: &str) {
+        if let Some(job) = self.all().into_iter().find(|job| job.name == name) {
+            job.is_running.store(true, SeqCst);
             job.start_now.notify_one();
         }
-        Some(is_free)
     }
 }
 
-/// Lets a job run at once when the server starts, whenever it last ran and however that went.
-pub async fn make_due(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
-    let forget = sqlx::query("DELETE FROM jobs WHERE name = ?").bind(name);
-    forget.execute(db).await.map(drop)
+/// Asks for a run, whatever failed before. A server that runs already only begins it after `start_wanted`,
+/// others at their start: one that needs a restart first would use it up with its old settings.
+pub async fn want(db: impl SqliteExecutor<'_>, name: &str) -> sqlx::Result<()> {
+    let want = sqlx::query(
+        "INSERT INTO jobs (name, is_wanted) VALUES (?, 1) ON CONFLICT DO UPDATE SET is_wanted = 1",
+    );
+    want.bind(name).execute(db).await.map(drop)
 }
 
-/// The same, unless its last run failed: then it goes on waiting, longer each time. Otherwise restarts in a
-/// row would each try again.
-pub async fn make_due_unless_it_failed(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
-    let forget = sqlx::query("DELETE FROM jobs WHERE name = ? AND failures = 0").bind(name);
-    forget.execute(db).await.map(drop)
+/// A run that was asked for begins. As if there had been none before: when it is cut off, the job is due at
+/// the next start, and when it fails, the waits start over.
+async fn begin_wanted(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
+    let begin = sqlx::query(
+        "UPDATE jobs SET is_wanted = 0, finished_at = NULL, failures = 0
+         WHERE name = ? AND is_wanted = 1",
+    );
+    begin.bind(name).execute(db).await.map(drop)
+}
+
+/// Lets a job run at once when the server starts, whenever it last ran.
+pub async fn make_due(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
+    let forget = sqlx::query("UPDATE jobs SET finished_at = NULL, failed_at = NULL WHERE name = ?");
+    forget.bind(name).execute(db).await.map(drop)
+}
+
+/// What went wrong, if the last run failed. None also when a run was asked for since, because someone did
+/// something about it.
+pub async fn last_error(db: &SqlitePool, name: &str) -> sqlx::Result<Option<String>> {
+    let last = LastRun::read(db, name).await?;
+    Ok(last.error.filter(|_| last.failures > 0 && !last.is_wanted))
 }
 
 pub struct Jobs {
@@ -119,10 +136,16 @@ impl Jobs {
                 job.is_running.store(true, SeqCst);
                 run()
             };
-            let mut is_asked = false;
+            // While the server was off, or right before. Without an answer the run says what is wrong.
+            let last = LastRun::read(&db, name).await;
+            let mut is_asked = last.map_or(true, |last| last.is_wanted);
             loop {
                 let done = if is_asked {
-                    run_now(&db, name, now, &run).await.map(|()| Duration::ZERO)
+                    let run = async {
+                        begin_wanted(&db, name).await?;
+                        run_now(&db, name, now, &run).await
+                    };
+                    run.await.map(|()| Duration::ZERO)
                 } else {
                     run_if_due(&db, name, every, now, &run).await
                 };
@@ -163,12 +186,13 @@ struct LastRun {
     failed_at: Option<i64>,
     failures: u32,
     error: Option<String>,
+    is_wanted: bool,
 }
 
 impl LastRun {
     async fn read(db: &SqlitePool, name: &str) -> sqlx::Result<Self> {
         let last = sqlx::query_as(
-            "SELECT finished_at, failed_at, failures, error FROM jobs WHERE name = ?",
+            "SELECT finished_at, failed_at, failures, error, is_wanted FROM jobs WHERE name = ?",
         );
         let last = last.bind(name).fetch_optional(db).await?;
         Ok(last.unwrap_or_default())
@@ -261,7 +285,8 @@ where
 struct JobState {
     name: &'static str,
     is_running: bool,
-    /// When its last run ended, in milliseconds since 1970. None: it never ran.
+    /// When its last run ended, in milliseconds since 1970. None: it never ran, or it starts over: since a
+    /// restart, or because of something new such as a token.
     last_run_at: Option<i64>,
     /// When it runs again by itself, in milliseconds since 1970.
     next_run_at: i64,
@@ -313,13 +338,14 @@ async fn start_now(
     State(app): State<App>,
     Id(name): Id,
 ) -> Result<StatusCode, Failure> {
-    match app.jobs.start(&name) {
-        Some(true) => Ok(StatusCode::NO_CONTENT),
-        Some(false) => {
-            Err(Failure::from(ErrorCode::Conflict).message("This job is running already."))
-        }
-        None => Err(Failure::from(ErrorCode::NotFound).message("There is no such job.")),
+    let job = app.jobs.all().into_iter().find(|job| job.name == name);
+    let job =
+        job.ok_or_else(|| Failure::from(ErrorCode::NotFound).message("There is no such job."))?;
+    if job.is_running.swap(true, SeqCst) {
+        return Err(Failure::from(ErrorCode::Conflict).message("This job is running already."));
     }
+    job.start_now.notify_one();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -388,36 +414,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_job_that_failed_waits_unless_it_has_a_new_chance() {
+    async fn a_job_made_due_runs_and_what_went_wrong_stays_known_until_then() {
         let (_dir, db) = database().await;
-        let (runs, fail) = (AtomicU32::new(0), AtomicBool::new(false));
+        let runs = AtomicU32::new(0);
         let job = || {
             runs.fetch_add(1, SeqCst);
-            let fail = fail.load(SeqCst);
-            async move { if fail { bail!("no luck") } else { Ok(()) } }
+            async { bail!("no luck") }
         };
         let look = async || {
-            let looked = run_if_due(&db, "test", HOUR, || 0, &job).await;
-            looked.unwrap();
+            run_if_due(&db, "test", HOUR, || 0, &job).await.unwrap();
             runs.load(SeqCst)
         };
+        let error = async || last_error(&db, "test").await.unwrap();
+        assert_eq!(error().await, None);
         assert_eq!((look().await, look().await), (1, 1));
-        make_due_unless_it_failed(&db, "test").await.unwrap();
-        fail.store(true, SeqCst);
-        assert_eq!(look().await, 2);
-        make_due_unless_it_failed(&db, "test").await.unwrap();
-        assert_eq!(look().await, 2);
         make_due(&db, "test").await.unwrap();
-        assert_eq!(look().await, 3);
+        assert_eq!(error().await.as_deref(), Some("no luck"));
+        assert_eq!((look().await, look().await), (2, 2));
+        want(&db, "test").await.unwrap();
+        assert_eq!(error().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_wish_for_a_run_outlives_the_run_that_goes_on_and_a_restart() {
+        let (_dir, db) = database().await;
+        let gate = Arc::new(Semaphore::new(0));
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        // Every run fails once it is let through.
+        let server = || {
+            let list = JobList::default();
+            let mut jobs = Jobs::new(db.clone(), list.clone());
+            let (gate, started) = (gate.clone(), started.clone());
+            jobs.start("test", HOUR, move || {
+                started.send(()).unwrap();
+                let gate = gate.clone();
+                async move {
+                    gate.acquire().await?.forget();
+                    bail!("no luck")
+                }
+            });
+            (jobs, list)
+        };
+        let failures = async |expected: i64| {
+            let read = "SELECT failures FROM jobs WHERE is_wanted = 0";
+            // A test that hangs here has failed.
+            while sqlx::query_scalar(read).fetch_optional(&db).await.unwrap() != Some(expected) {
+                time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let failed_often = "UPDATE jobs SET failures = 9";
+
+        // In the server itself: the run that goes on has failed often, and the next one begins right after.
+        let (jobs, list) = server();
+        starts.recv().await.unwrap();
+        want(&db, "test").await.unwrap();
+        list.start_wanted("test");
+        sqlx::query(failed_often).execute(&db).await.unwrap();
+        gate.add_permits(1);
+        starts.recv().await.unwrap();
+        gate.add_permits(1);
+        failures(1).await;
+
+        // By a command, while a run goes on: it is for the next start.
+        want(&db, "test").await.unwrap();
+        list.start_wanted("test");
+        starts.recv().await.unwrap();
+        want(&db, "test").await.unwrap();
+        gate.add_permits(1);
+        jobs.stop(HOUR).await;
+        sqlx::query(failed_often).execute(&db).await.unwrap();
+        assert!(starts.is_empty());
+
+        // Cut off in the middle of it, so it begins again at the start after.
+        for _ in 0..2 {
+            let (jobs, _) = server();
+            starts.recv().await.unwrap();
+            jobs.stop(Duration::ZERO).await;
+        }
+        let (jobs, _) = server();
+        starts.recv().await.unwrap();
+        gate.add_permits(1);
+        failures(1).await;
+        jobs.stop(HOUR).await;
+        // And only once.
+        let (jobs, _) = server();
+        jobs.stop(HOUR).await;
+        assert!(starts.is_empty());
     }
 
     #[test]
     fn a_long_row_of_failures_waits_no_longer_than_the_job_interval() {
         let last = LastRun {
-            finished_at: None,
             failed_at: Some(0),
             failures: u32::MAX,
-            error: None,
+            ..Default::default()
         };
         assert_eq!(last.wait(HOUR, 0), HOUR);
     }
