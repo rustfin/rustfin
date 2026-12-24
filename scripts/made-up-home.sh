@@ -737,9 +737,13 @@ table ip nat {
 }
 RULES
   sees home phone $home_address "$secret" -H "X-Forwarded-For: 9.0.77.9"
+  # A connection from before the change.
+  sees not_sure phone $home_address "$secret" -H "X-Forwarded-For: 9.0.77.2"
   trace_ends
   sees not_sure phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
   at outside ip addr add 1.1.1.1/32 dev lo
+  # This machine has no IPv6, but a phone at home can have it.
+  sees not_sure phone $home_address "$secret" -H "X-Forwarded-For: 2001:db8:77:1::3"
   sees outside phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
   echo "   and with a link that doesn't work it asks nobody"
   : >"$folder/stand-ins.log"
@@ -802,6 +806,7 @@ shared_with_ipv6() {
   leads_to A $name $home_address || fail "over IPv4 the name leads elsewhere"
   gets_in outside $name 6
   gets_in phone $name 4
+  sees outside outside "$ipv6" "$(new_check)"
   rustfin outside-access status >"$folder/shown"
   grep -q "Some networks have no IPv6 yet" "$folder/shown" || fail "status"
   stops

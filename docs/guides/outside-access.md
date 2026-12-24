@@ -47,6 +47,8 @@ If it says that the server can't tell where the device is, with Wi-Fi off too, t
 - The phone's IPv6 address is close to your home's (the same /48), as in a guest network or at a neighbour with the same provider.
 - `1.1.1.1` didn't tell the server your home's address within 3 seconds, so it can't tell a visitor over IPv4 from a device at home. The log says so.
 - Docker without host networking, for a phone that comes over IPv6.
+- The server's machine has no public IPv6 address, for a phone that comes over IPv6, as through a reverse proxy. The server then can't know which addresses are at home.
+- The phone's address is the one your home had before its last change. A connection from before the change still shows that one. With Wi-Fi off the phone makes a new one.
 
 ## What the server does
 

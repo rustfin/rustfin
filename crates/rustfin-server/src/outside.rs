@@ -230,6 +230,8 @@ struct State {
     public_ipv4: Option<Ipv4Addr>,
     /// The one the internet saw last. Others can have it too.
     seen_ipv4: Option<Ipv4Addr>,
+    /// The one before that.
+    seen_before: Option<Ipv4Addr>,
     sharing: Option<Sharing>,
     problem: Option<Problem>,
     /// From the last time the router was asked, for each kind of address.
@@ -328,6 +330,11 @@ impl State {
         }
     }
 
+    fn saw_ipv4(&mut self, address: Ipv4Addr) {
+        let had = self.seen_ipv4.replace(address);
+        self.seen_before = had.filter(|had| *had != address).or(self.seen_before);
+    }
+
     fn answered(&mut self, over: Over, answers: Vec<Answer>) {
         self.answers.retain(|answer| answer.over != over);
         self.answers.extend(answers);
@@ -340,6 +347,16 @@ fn openings_in(text: &[u8]) -> Vec<Held> {
     let all = all["held"].as_array().into_iter().flatten();
     all.filter_map(|held| Held::deserialize(held).ok())
         .collect()
+}
+
+/// The IPv4 address that the internet sees for this home.
+#[derive(Clone, Copy)]
+pub struct SeenIpv4 {
+    pub address: Ipv4Addr,
+    /// Others outside this home come from it too, as far as the server knows.
+    pub is_shared: bool,
+    /// The one before it. A connection that is older than the change still shows it.
+    pub before: Option<Ipv4Addr>,
 }
 
 pub struct Outside {
@@ -439,24 +456,27 @@ impl Outside {
 
     /// The IPv4 address that the internet sees when someone at home asks, also when outside access is off. Asked
     /// for each time, because the provider can change it at any moment. None: nobody can tell now.
-    pub async fn seen_ipv4(&self) -> Option<Ipv4Addr> {
-        if cfg!(test) {
+    pub async fn seen_ipv4(&self) -> Option<SeenIpv4> {
+        let address = if cfg!(test) {
             // What `has_seen_ipv4` says, in place of the internet.
-            return self.state().seen_ipv4;
-        }
-        let line = read_home().ipv4?;
-        timeout(SEEN_WAIT, router::seen(&line)).await.ok()?.ok()
-    }
-
-    /// Others outside this home come from its IPv4 address too, as far as the server knows.
-    pub fn shares_ipv4(&self) -> bool {
-        self.state().sharing == Some(Sharing::Shared)
+            self.state().seen_ipv4?
+        } else {
+            let line = read_home().ipv4?;
+            timeout(SEEN_WAIT, router::seen(&line)).await.ok()?.ok()?
+        };
+        let mut state = self.state();
+        state.saw_ipv4(address);
+        Some(SeenIpv4 {
+            address,
+            is_shared: state.sharing == Some(Sharing::Shared),
+            before: state.seen_before,
+        })
     }
 
     #[cfg(test)]
     pub fn has_seen_ipv4(&self, address: Ipv4Addr, sharing: Sharing) {
         let mut state = self.state();
-        state.seen_ipv4 = Some(address);
+        state.saw_ipv4(address);
         state.sharing = Some(sharing);
     }
 
@@ -655,7 +675,9 @@ impl Outside {
         self.note(|state| {
             state.sharing = seen.as_ref().map(|seen| seen.sharing);
             let address = seen.as_ref().and_then(|seen| seen.address);
-            state.seen_ipv4 = address.or(state.seen_ipv4);
+            if let Some(address) = address {
+                state.saw_ipv4(address);
+            }
             match seen {
                 None => {}
                 Some(seen) if seen.sharing == Sharing::Shared => {
@@ -683,7 +705,8 @@ impl Outside {
 
     fn nothing_to_try(&self, home: &Home) -> Problem {
         // By hand that doesn't stop anyone.
-        let is_shared = self.mode() == OutsideAccess::On && self.shares_ipv4();
+        let is_shared =
+            self.mode() == OutsideAccess::On && self.state().sharing == Some(Sharing::Shared);
         let mut lines = home.ipv4.iter().filter(|_| !is_shared).chain(&home.ipv6);
         if lines.any(|line| !self.listens_on(line.address)) {
             Problem::NotListening

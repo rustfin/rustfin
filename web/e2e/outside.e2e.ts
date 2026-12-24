@@ -15,12 +15,8 @@ import {
 
 const SERVER = "https://films.example.com";
 const ANSWER = "**/v1/outside-access/check/answer";
-/**
- * Where a visitor comes from, as a proxy tells it. Nobody comes from outside over IPv4: the server would ask the
- * internet for this home's address. `scripts/made-up-home.sh` does that.
- */
+/** Where a visitor comes from, as a proxy tells it. */
 const AT_HOME = "192.168.1.7";
-const OUTSIDE = "2001:db8:7::7";
 const TAILSCALE = "100.100.1.7";
 
 const test = testAlone.extend<{ app: Client }>({
@@ -42,6 +38,13 @@ const test = testAlone.extend<{ app: Client }>({
 const comeFrom = (page: Page, address: string) =>
   page.setExtraHTTPHeaders({ "X-Forwarded-For": address, "X-Forwarded-Proto": "https" });
 
+/**
+ * The server's answer to a device outside. To give it, the real one asks the internet over IPv4, and needs a public
+ * address of its own over IPv6. `scripts/made-up-home.sh` has both.
+ */
+const comeFromOutside = (page: Page) =>
+  page.route(ANSWER, (route) => route.fulfill({ json: { from: "outside", over: "ipv6" } }));
+
 /** Starts a check, and returns the part of its link after the server's address. */
 async function newLink(app: Client) {
   const made = await app.startOutsideCheck();
@@ -56,7 +59,7 @@ async function open(page: Page, link: string) {
   await page.goto(link);
 }
 
-test("a try from home leaves the link open, and the first one from outside uses it up", async ({
+test("a try from home leaves the link open, and one from outside passes", async ({
   page,
   app,
 }) => {
@@ -68,15 +71,17 @@ test("a try from home leaves the link open, and the first one from outside uses 
   await expect(page).toHaveURL("/outside-check");
   await button(page, "Try again").click();
   await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
-  await comeFrom(page, OUTSIDE);
+  const check = await app.getOutsideCheck();
+  expect(check.data).toMatchObject({ tried_from: "home", passed_at: null });
+  await comeFromOutside(page);
   await button(page, "Try again").click();
   await expect(title(page)).toHaveText("It works");
   await expect(title(page)).toBeFocused();
   await expect(problem(page)).toContainText("Some networks don't have that yet");
-  const check = await app.getOutsideCheck();
-  expect(check.data).toMatchObject({ tried_from: "home", passed_over: "ipv6" });
   await page.getByRole("link", { name: "Open Rustfin" }).click();
   await expect(page).toHaveURL("/sign-in");
+  await page.unroute(ANSWER);
+  await newLink(app);
   await open(page, link);
   await expect(title(page)).toHaveText("This link doesn't work any more");
 });
@@ -109,7 +114,7 @@ test("no answer after a try from home says that the server can't be reached", as
   await button(page, "Try again").click();
   await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
   await page.unroute(ANSWER);
-  await comeFrom(page, OUTSIDE);
+  await comeFromOutside(page);
   await button(page, "Try again").click();
   await expect(title(page)).toHaveText("It works");
 });
@@ -118,7 +123,7 @@ test("one lost connection is no news", async ({ page, app }) => {
   await comeFrom(page, AT_HOME);
   await open(page, await newLink(app));
   await expect(title(page)).toHaveText("This device is at home");
-  await comeFrom(page, OUTSIDE);
+  await comeFromOutside(page);
   await page.route(ANSWER, (route) => route.abort(), { times: 1 });
   await button(page, "Try again").click();
   await expect(title(page)).toHaveText("It works");
@@ -131,7 +136,7 @@ test("loading the page again asks for the link, which still works", async ({ pag
   await expect(title(page)).toHaveText("This device is at home");
   await page.reload();
   await expect(title(page)).toHaveText("Open your link again");
-  await comeFrom(page, OUTSIDE);
+  await comeFromOutside(page);
   await open(page, link);
   await expect(title(page)).toHaveText("It works");
 });
@@ -172,10 +177,11 @@ async function* everyState(page: Page, app: Client) {
   await expect(title(page)).toHaveText("Your server didn't answer");
   yield "no answer";
   await page.unroute(ANSWER);
-  await comeFrom(page, OUTSIDE);
+  await comeFromOutside(page);
   await open(page, link);
   await expect(title(page)).toHaveText("It works");
   yield "it works";
+  await page.unroute(ANSWER);
   await newLink(app);
   await open(page, link);
   await expect(title(page)).toHaveText("This link doesn't work any more");

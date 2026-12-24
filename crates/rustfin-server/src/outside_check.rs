@@ -27,7 +27,7 @@ use crate::{
     clock::{self, MINUTE},
     db, https,
     links::{self, LinkSecret},
-    outside::Over,
+    outside::{Over, SeenIpv4},
     sessions::{self, Admin, OrKey, TokenHash},
     settings::Settings,
     sign_in,
@@ -201,7 +201,6 @@ async fn answer(
     } else {
         None
     };
-    let seen = seen.map(|address| (address, app.outside.shares_ipv4()));
     let from = place(&visitor, seen, own);
     // One write that also asks whether the link still works, so two devices at once can't both use it.
     let query = if from == Place::Outside {
@@ -228,9 +227,8 @@ async fn answer(
 
 /// Where a visitor is, for this check only. `Visitor` keeps strangers out, so it takes someone at home for
 /// an outsider when it can't tell. Here that would say that outside access works when nobody tried it.
-/// `seen` is the IPv4 address that the internet sees for this home, and whether other homes have it too. `own` are
-/// this machine's public IPv6 addresses. None: nobody knows.
-fn place(visitor: &Visitor, seen: Option<(Ipv4Addr, bool)>, own: Option<&[OwnAddress]>) -> Place {
+/// `own` are this machine's public IPv6 addresses. None: nobody knows.
+fn place(visitor: &Visitor, seen: Option<SeenIpv4>, own: Option<&[OwnAddress]>) -> Place {
     if visitor.place != Place::Outside {
         return visitor.place;
     }
@@ -238,13 +236,13 @@ fn place(visitor: &Visitor, seen: Option<(Ipv4Addr, bool)>, own: Option<&[OwnAdd
         (IpAddr::V4(ip), _) if NOT_ON_THE_INTERNET.contains(&ip) => Place::NotSure,
         (IpAddr::V4(ip), _) => match seen {
             // Some routers show a device at home that way when it asks for the public address.
-            Some((home, false)) if home == ip => Place::Home,
-            Some((home, _)) if home != ip => Place::Outside,
+            Some(home) if home.address == ip && !home.is_shared => Place::Home,
+            Some(home) if home.address != ip && home.before != Some(ip) => Place::Outside,
             _ => Place::NotSure,
         },
         (IpAddr::V6(ip), _) if !is_public_ipv6(ip) => Place::NotSure,
-        // In a container with a network of its own.
-        (IpAddr::V6(_), None) => Place::NotSure,
+        // In a container with a network of its own. Or this machine has no such address, but others at home can.
+        (IpAddr::V6(_), None | Some([])) => Place::NotSure,
         (IpAddr::V6(ip), Some(own)) => {
             let is_near = |bits| {
                 let part = |ip: Ipv6Addr| Ipv6Net::new_assert(ip, bits).trunc();
@@ -514,7 +512,14 @@ mod tests {
             interface_number: 2,
             flags: 0,
         }];
-        let home = Some((HOME_FROM_OUTSIDE, false));
+        let seen_as = |is_shared, before| {
+            Some(SeenIpv4 {
+                address: HOME_FROM_OUTSIDE,
+                is_shared,
+                before,
+            })
+        };
+        let home = seen_as(false, None);
         let with = |home, address: &str, seen, own| {
             let address = address.parse().unwrap();
             let visitor = Visitor {
@@ -544,24 +549,23 @@ mod tests {
             }
         }
         // Others have the address too, or nobody knows it.
+        let before = Ipv4Addr::from(OUTSIDE);
         for (home, address, expected) in [
-            (
-                Some((HOME_FROM_OUTSIDE, true)),
-                "203.0.113.9",
-                Place::NotSure,
-            ),
-            (
-                Some((HOME_FROM_OUTSIDE, true)),
-                "198.51.100.7",
-                Place::Outside,
-            ),
+            (seen_as(true, None), "203.0.113.9", Place::NotSure),
+            (seen_as(true, None), "198.51.100.7", Place::Outside),
             (None, "198.51.100.7", Place::NotSure),
+            // The home had it before.
+            (seen_as(false, Some(before)), "198.51.100.7", Place::NotSure),
+            (seen_as(false, Some(before)), "198.51.100.8", Place::Outside),
         ] {
             let seen = with(home, address, Place::Outside, Some(&own));
             assert_eq!(seen, expected, "{address}");
         }
-        let unknown = of("2001:db8:1:ff::5", Place::Outside, None);
-        assert_eq!(unknown, Place::NotSure);
+        // Nobody can read this machine's IPv6 addresses, or it has none.
+        for own in [None, Some(&[][..])] {
+            let unknown = of("2001:db8:2:2::5", Place::Outside, own);
+            assert_eq!(unknown, Place::NotSure);
+        }
         assert_eq!(of("198.51.100.7", Place::Outside, None), Place::Outside);
     }
 }
