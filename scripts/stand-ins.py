@@ -84,12 +84,12 @@ class Https(BaseHTTPRequestHandler):
             return ok([{"id": "zone", "name": ZONE}] if asked["name"] == ZONE else [])
         if self.command == "GET":
             return ok(at(asked["name"], asked["type"]))
+        if os.path.exists(f"{FOLDER}/say-no-with-200"):
+            return refuse(200, 1, "no")
         if self.command == "POST":
             new = json.loads(body)
             if new.get("proxied") is not False:
                 return refuse(400, 1, "only a record that isn't proxied belongs here")
-            if os.path.exists(f"{FOLDER}/say-no-with-200"):
-                return refuse(200, 1, "no")
             with lock:
                 if any(all(r[key] == new[key] for key in ("name", "type", "content")) for r in records.values()):
                     return refuse(400, 81058, "An identical record already exists.")
