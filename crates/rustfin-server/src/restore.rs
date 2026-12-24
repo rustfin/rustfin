@@ -48,8 +48,9 @@ use crate::{
     },
     backup::{self, DATABASE, MANIFEST, Manifest, SETTINGS, read_json, refused},
     clock::{self, Clock, MINUTE},
-    db,
+    db, dns,
     edit_settings::{self, replace},
+    https,
     record::{self, Keeper, Line, Record, lock_file},
     sessions::ConfirmedAdmin,
     settings::Settings,
@@ -423,6 +424,15 @@ struct Swap {
     record: Option<Record>,
 }
 
+/// Something no backup holds, so that someone has to type it in again.
+#[derive(Clone, Copy, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeAgain {
+    /// The token for the domain's DNS, for HTTPS. On the server's machine, `rustfin https` asks for it and
+    /// for the server's name.
+    DnsToken,
+}
+
 /// What a restore would do. Show it, and let an admin decide. Times are milliseconds since 1970.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 #[schema(as = RestorePlan)]
@@ -447,6 +457,8 @@ pub struct Plan {
     /// Run this on the server's machine afterwards, because no admin will be able to sign in. None: one
     /// will. When `asks` is true this is about a yes, and after a no it is always needed.
     recovery_command: Option<String>,
+    /// What the server of the backup had and this machine doesn't.
+    type_again: Vec<TypeAgain>,
 }
 
 /// The work folder, as long as nothing is decided. The lock keeps others from starting a restore, and from
@@ -750,6 +762,10 @@ impl Restores {
             gone,
             gone_names,
             recovery_command: (!has_admin).then(|| RECOVERY.to_owned()),
+            type_again: (backup.had_dns_token && !https::has_token(&folders.config))
+                .then_some(TypeAgain::DnsToken)
+                .into_iter()
+                .collect(),
         };
         step("prepared");
         Ok(Pending {
@@ -964,6 +980,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
         record: keeper.own(),
     };
     let mut live = None;
+    let mut dns_records = Vec::new();
     if config.join(DATABASE).exists() {
         match db::open(config).await {
             Ok(db) => {
@@ -972,6 +989,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
                 swap.record.clone_from(&live);
                 swap.old = Some(Manifest::of(&mut old, ready.at).await?);
                 swap.keep_old = is_set_up(&mut old).await?;
+                dns_records = dns::all(&mut old).await?;
                 old.rollback().await?;
                 db.close().await;
             }
@@ -989,6 +1007,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     let choice = Choice::make(&keeper, live, &ready.backup, &mut change).await?;
     let case = choice.case(ready.confirmed);
     apply(&mut change, &choice.record, case, ready.backup.change).await?;
+    dns::put_back(&mut change, &dns_records).await?;
     // Once, also when this is done again after a crash.
     sqlx::query(
         "INSERT INTO activity (at, what, by_id, by_name, address) SELECT ?1, ?2, ?3, ?4, ?5
@@ -1159,6 +1178,11 @@ fn describe(plan: &Plan) -> String {
         lines.push(format!(
             "No admin will be able to sign in. Afterwards, run: {RECOVERY}"
         ));
+    }
+    for again in &plan.type_again {
+        lines.push(match again {
+            TypeAgain::DnsToken => "The server of this backup had HTTPS with a token for its domain's DNS, which is never in a backup. To have HTTPS here, run afterwards: rustfin https".to_owned(),
+        });
     }
     match (plan.asks, plan.record_at) {
         (true, Some(at)) => {

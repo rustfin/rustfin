@@ -36,6 +36,7 @@ use crate::{
     db,
     edit_settings::{self, Running},
     households,
+    https::{self, Https},
     jobs::{self, JobList},
     links,
     live::{self, Live},
@@ -62,6 +63,7 @@ pub struct App {
     /// Locked for reading while a backup is made, so that a stop can wait for it.
     pub backups: Arc<RwLock<()>>,
     pub clock: Clock,
+    pub https: Arc<Https>,
     pub jobs: JobList,
     pub live: Live,
     pub looks_for_updates: bool,
@@ -88,6 +90,7 @@ impl App {
             db,
             backups: Arc::default(),
             clock: Clock::default(),
+            https: Arc::new(Https::new(settings)),
             jobs: JobList::default(),
             live: Live::new(),
             looks_for_updates: settings.updates.check,
@@ -101,7 +104,7 @@ impl App {
             settings: Arc::new(Running::new(settings)),
             setup: Arc::new(Setup::new(&settings.folders.config)),
             tries: Arc::default(),
-            visitors: Arc::new(Visitors::new(http)),
+            visitors: Arc::new(Visitors::new(http, settings.https.name.as_deref())),
             wrong_links: Arc::default(),
         }
     }
@@ -158,6 +161,7 @@ fn routes() -> OpenApiRouter<App> {
         .merge(jobs::routes())
         .merge(logs::routes())
         .merge(edit_settings::routes())
+        .merge(https::routes())
         .merge(self_check::routes())
         .merge(updates::routes())
         .merge(backup::routes())

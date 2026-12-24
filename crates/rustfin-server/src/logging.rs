@@ -259,6 +259,8 @@ mod tests {
             ),
             ("POST /v1/me/api-keys", json!({"name": PASSWORD})),
             ("PATCH /v1/settings/log.level", json!({"value": PASSWORD})),
+            ("PUT /v1/https/dns-token", json!({"token": PASSWORD})),
+            ("PUT /v1/https/dns-token", json!({"token": [PASSWORD]})),
             (
                 "PATCH /v1/me/settings",
                 json!({"name": PASSWORD, "x": TOKEN}),
@@ -415,6 +417,7 @@ mod tests {
                 "unmatched",
                 "/v1/server",
                 "/v1/me/password",
+                "/v1/https/dns-token",
                 "/v1/setup",
                 "/v1/join",
                 "/v1/reset-password",

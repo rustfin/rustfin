@@ -42,7 +42,7 @@ enum Locked {
 }
 
 #[derive(Serialize, ToSchema)]
-struct Setting {
+pub struct Setting {
     /// As the settings file has it, such as `log.level`.
     name: &'static str,
     /// `null`: none.
@@ -94,7 +94,13 @@ impl Running {
         Ok(KEYS.into_iter().map(setting).collect())
     }
 
-    fn change(&self, name: &str, value: &Value) -> Result<Setting, Failure> {
+    /// Whether a variable sets it, so that a change of the file would count for nothing.
+    pub fn is_from_variable(&self, name: &str) -> anyhow::Result<bool> {
+        let (_, origins) = self.source.read(None)?;
+        Ok(origins.get(name) == Some(&Origin::Variable))
+    }
+
+    pub fn change(&self, name: &str, value: &Value) -> Result<Setting, Failure> {
         let refuse = |error: ErrorCode, message| Failure::from(error).message(message);
         let setting = self.find(name)?;
         match setting.locked {
