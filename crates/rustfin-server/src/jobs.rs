@@ -55,6 +55,22 @@ impl JobList {
     fn all(&self) -> Vec<Arc<Job>> {
         self.0.lock().expect("no panic while locked").clone()
     }
+
+    /// Starts a job now. None: there is no such job. False: it is running already.
+    pub fn start(&self, name: &str) -> Option<bool> {
+        let job = self.all().into_iter().find(|job| job.name == name)?;
+        let is_free = !job.is_running.swap(true, SeqCst);
+        if is_free {
+            job.start_now.notify_one();
+        }
+        Some(is_free)
+    }
+}
+
+/// Lets a job run right at its start, whenever it last ran.
+pub async fn make_due(db: &SqlitePool, name: &str) -> sqlx::Result<()> {
+    let forget = sqlx::query("DELETE FROM jobs WHERE name = ?").bind(name);
+    forget.execute(db).await.map(drop)
 }
 
 pub struct Jobs {
@@ -290,14 +306,13 @@ async fn start_now(
     State(app): State<App>,
     Id(name): Id,
 ) -> Result<StatusCode, Failure> {
-    let job = app.jobs.all().into_iter().find(|job| job.name == name);
-    let job =
-        job.ok_or_else(|| Failure::from(ErrorCode::NotFound).message("There is no such job."))?;
-    if job.is_running.swap(true, SeqCst) {
-        return Err(Failure::from(ErrorCode::Conflict).message("This job is running already."));
+    match app.jobs.start(&name) {
+        Some(true) => Ok(StatusCode::NO_CONTENT),
+        Some(false) => {
+            Err(Failure::from(ErrorCode::Conflict).message("This job is running already."))
+        }
+        None => Err(Failure::from(ErrorCode::NotFound).message("There is no such job.")),
     }
-    job.start_now.notify_one();
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

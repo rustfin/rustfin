@@ -22,7 +22,7 @@ use crate::{
     accounts::Change,
     activity::{Entry, What},
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id},
-    clock, db, edit_settings, logs, passwords,
+    clock, db, edit_settings, https, logs, passwords,
     record::{is_possible, lock_file},
     restore::{REPLACED, hold, step},
     sessions::ConfirmedAdmin,
@@ -31,7 +31,7 @@ use crate::{
 
 /// Every table, and whether a backup holds it. One that isn't listed never gets in, and a test fails
 /// until it is: sign-ins, passes, links and keys to other services never belong in a backup.
-pub const TABLES: [(&str, bool); 17] = [
+pub const TABLES: [(&str, bool); 18] = [
     ("_sqlx_migrations", true),
     ("access_record", true),
     ("account_libraries", true),
@@ -40,6 +40,8 @@ pub const TABLES: [(&str, bool); 17] = [
     ("accounts", true),
     ("activity", true),
     ("api_keys", true),
+    // They are about this machine: a restore leaves it those it has.
+    ("dns_records", false),
     // Each runs once after a restore, whatever a made-up backup says about them.
     ("jobs", false),
     ("libraries", true),
@@ -84,6 +86,9 @@ pub struct Manifest {
     pub change: i64,
     pub changed_at: i64,
     pub made_at: i64,
+    /// The server had a token for its domain's DNS. The token itself stays there.
+    #[serde(default)]
+    pub had_dns_token: bool,
 }
 
 impl Manifest {
@@ -102,6 +107,7 @@ impl Manifest {
             change,
             changed_at,
             made_at,
+            had_dns_token: false,
         })
     }
 
@@ -299,8 +305,9 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
     copy_database(db, &database).await?;
     hold(&settings.folders.config, "hold-backup").await;
     let copy = db::open_copy(&database).await?;
-    let manifest = Manifest::of(&mut *copy.acquire().await?, now).await?;
+    let mut manifest = Manifest::of(&mut *copy.acquire().await?, now).await?;
     copy.close().await;
+    manifest.had_dns_token = https::has_token(&settings.folders.config);
     let texts = [
         serde_json::to_string(&manifest)?,
         serde_json::to_string(&edit_settings::moving(&settings.source)?)?,
@@ -543,7 +550,7 @@ pub async fn server_id(db: &SqlitePool) -> sqlx::Result<String> {
 }
 
 /// For a command, which nobody signed in for.
-async fn note(db: &SqlitePool, what: What, name: &str) -> sqlx::Result<()> {
+pub async fn note(db: &SqlitePool, what: What, name: &str) -> sqlx::Result<()> {
     let entry = Entry {
         at: clock::now(),
         what,
@@ -1081,6 +1088,7 @@ mod tests {
             change: 1,
             changed_at: 0,
             made_at: 0,
+            had_dns_token: false,
         };
         let manifest = serde_json::to_vec(&manifest).unwrap();
         let database = fs::read(&path).unwrap();

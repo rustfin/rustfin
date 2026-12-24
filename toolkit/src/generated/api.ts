@@ -21,6 +21,7 @@ import type {
   Device,
   DeviceAbilities,
   FirstAdmin,
+  Https,
   JobState,
   Join,
   Leaving,
@@ -36,6 +37,7 @@ import type {
   MyPlayback,
   NewAccount,
   NewApiKey,
+  NewDnsToken,
   NewHousehold,
   NewInvite,
   NewLibrary,
@@ -317,6 +319,42 @@ export const getAddHouseholdUrl = () => {
 
 
   return `/v1/households`
+}
+
+
+
+export type getHttpsResponse = ResponseOf<{ 200: Https; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetHttpsUrl = () => {
+
+
+
+
+  return `/v1/https`
+}
+
+
+
+export type setDnsTokenResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSetDnsTokenUrl = () => {
+
+
+
+
+  return `/v1/https/dns-token`
+}
+
+
+
+export type removeDnsTokenResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemoveDnsTokenUrl = () => {
+
+
+
+
+  return `/v1/https/dns-token`
 }
 
 
@@ -1220,6 +1258,47 @@ const addHousehold = (newHousehold: NewHousehold, options?: CallOptions) =>
   });
 
 /**
+ * The settings `https.*` say what should be, see `listSettings`. The jobs `renew the certificate` and
+ * `keep the server's name right` do the work, and `listJobs` has what others said when one failed.
+ * @summary HTTPS at home: the server's name, its certificate, and what is wrong. For admins, and their API keys.
+ */
+const getHttps = ( options?: CallOptions) =>
+  execute<getHttpsResponse>({
+    url: getGetHttpsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * If the server runs with a name, it first tries the token there: it adds a text record and removes it.
+ * Then it gets a certificate, if it needs one, and looks after the name's address. The token counts only for
+ * the DNS host the server runs with, and is in no answer, no log and no backup.
+ * @summary Save the token for the domain's DNS. For admins, after their own password.
+ */
+const setDnsToken = (newDnsToken: NewDnsToken, options?: CallOptions) =>
+  execute<setDnsTokenResponse>({
+    url: getSetDnsTokenUrl(),
+    method: 'PUT',
+    body: newDnsToken,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * The DNS records stay as they are, and the certificate works until it ends. Take the token back at the DNS
+ * host too.
+ * @summary Remove the token for the domain's DNS from this server. For admins, after their own password.
+ */
+const removeDnsToken = ( options?: CallOptions) =>
+  execute<removeDnsTokenResponse>({
+    url: getRemoveDnsTokenUrl(),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Make an invite: a link that lets one person make their own account, always a regular one. It
 works for 7 days. For admins, after their own password.
  */
@@ -1922,5 +2001,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };

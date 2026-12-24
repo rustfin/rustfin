@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1
  */
 import type { RecordFrom } from './recordFrom';
+import type { TypeAgain } from './typeAgain';
 
 /**
  * What a restore would do. Show it, and let an admin decide. Times are milliseconds since 1970.
@@ -42,4 +43,6 @@ export interface RestorePlan {
      * @nullable
      */
   recovery_command?: string | null;
+  /** What the server of the backup had and this machine doesn't. */
+  type_again: TypeAgain[];
 }

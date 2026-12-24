@@ -34,6 +34,8 @@ jobs:
       - run: cargo test --locked
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends miniupnpd-nftables nftables
       - run: scripts/made-up-home.sh
+      # The real program with HTTPS, in a network namespace that has no way out.
+      - run: scripts/check-https.sh
 
   toolkit:
     runs-on: ubuntu-latest

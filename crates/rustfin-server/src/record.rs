@@ -129,9 +129,9 @@ pub fn lock_file(folder: &Path, name: &str) -> io::Result<File> {
     options.open(folder.join(name))
 }
 
-/// Puts the copy in its place, whatever is there: others may write in the backups folder, so nothing in it
-/// is opened to write to, and no link is followed.
-fn replace_copy(path: &Path, text: &str) -> io::Result<()> {
+/// Puts a file in its place, whatever is there, for the server's user only. Others may write in the backups
+/// folder, so nothing is opened to write to, and no link is followed.
+pub fn replace_file(path: &Path, text: &str) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new("/"));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let new = folder.join(format!(".{name}.new"));
@@ -285,7 +285,7 @@ impl Keeper {
                 }
                 let text = record.text();
                 if old.as_ref() != Some(&text) {
-                    replace_copy(&path, &text)?;
+                    replace_file(&path, &text)?;
                 }
                 io::Result::Ok(None)
             };

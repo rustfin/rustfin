@@ -16,6 +16,6 @@ LABEL org.opencontainers.image.source="https://github.com/rustfin/rustfin" org.o
 COPY --from=prep /out/ /
 ENV RUSTFIN_FOLDERS__CONFIG=/config RUSTFIN_FOLDERS__CACHE=/cache RUSTFIN_FOLDERS__TRANSCODE=/transcode
 USER 1000:1000
-EXPOSE 8420
+EXPOSE 8420 8421
 HEALTHCHECK --interval=30s --timeout=6s --start-period=60s --start-interval=1s CMD ["rustfin", "health"]
 ENTRYPOINT ["rustfin"]

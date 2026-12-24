@@ -14,7 +14,7 @@ use tower::ServiceExt;
 use crate::{
     accounts::{self, Role},
     api::App,
-    settings::{Http, Settings},
+    settings::{Http, Https, Settings},
 };
 
 pub const ADMIN_PASSWORD: &str = "seven green lamps by the harbour";
@@ -93,9 +93,21 @@ impl TestServer {
         server
     }
 
+    /// With `alex`, and HTTPS as it is when nobody started the listener and the jobs.
+    pub async fn with_https(https: &Https) -> Self {
+        let server = Self::made_with(&Http::default(), https).await;
+        server.recover("alex").await;
+        server
+    }
+
     pub async fn not_set_up(settings: &Http) -> Self {
+        Self::made_with(settings, &Https::default()).await
+    }
+
+    async fn made_with(http: &Http, https: &Https) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let settings = self::settings(folder.path(), settings);
+        let mut settings = self::settings(folder.path(), http);
+        settings.https = https.clone();
         settings.folders.create().unwrap();
         let db = crate::db::open(folder.path()).await.unwrap();
         let app = App::new(&settings, db.clone());

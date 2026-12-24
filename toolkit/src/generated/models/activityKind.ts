@@ -31,6 +31,8 @@ export const ActivityKind = {
   api_key_removed: 'api_key_removed',
   setting_changed: 'setting_changed',
   server_restarted: 'server_restarted',
+  dns_token_set: 'dns_token_set',
+  dns_token_removed: 'dns_token_removed',
   invite_added: 'invite_added',
   invite_cancelled: 'invite_cancelled',
   invite_used: 'invite_used',
