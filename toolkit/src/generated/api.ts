@@ -1311,7 +1311,7 @@ const addHousehold = (newHousehold: NewHousehold, options?: CallOptions) =>
 
 /**
  * The settings `https.*` say what should be, see `listSettings`. The jobs `renew the certificate` and
- * `keep the server's name right` do the work, and `listJobs` has what others said when one failed.
+ * `keep the server's name right` do the work, and `listJobs` has more about what went wrong when one failed.
  * @summary HTTPS at home: the server's name, its certificate, and what is wrong. For admins, and their API keys.
  */
 const getHttps = ( options?: CallOptions) =>

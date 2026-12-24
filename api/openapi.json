@@ -1890,7 +1890,7 @@
     "/v1/https": {
       "get": {
         "summary": "HTTPS at home: the server's name, its certificate, and what is wrong. For admins, and their API keys.",
-        "description": "The settings `https.*` say what should be, see `listSettings`. The jobs `renew the certificate` and\n`keep the server's name right` do the work, and `listJobs` has what others said when one failed.",
+        "description": "The settings `https.*` say what should be, see `listSettings`. The jobs `renew the certificate` and\n`keep the server's name right` do the work, and `listJobs` has more about what went wrong when one failed.",
         "operationId": "getHttps",
         "responses": {
           "200": {
@@ -8449,7 +8449,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When its last run ended, in milliseconds since 1970. None: it never ran."
+            "description": "When its last run ended, in milliseconds since 1970. None: it never ran, or it starts over: since a\nrestart, or because of something new such as a token."
           },
           "name": {
             "type": "string"

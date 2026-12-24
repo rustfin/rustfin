@@ -28,7 +28,7 @@ Without the command, the same works by hand: set `https.name` in the settings fi
 ### What the server does with it
 
 - It makes one DNS record: the name leads to this machine's IPv4 address at home. When the address changes, it makes a new record within 5 minutes, and then removes the old one. When someone removes the record, it makes it again within about an hour.
-- **It changes only records it made itself**, or that you let it take over, and only while they are exactly as they were then. One that someone edited is no longer its own.
+- **It changes only records it made itself**, or that you let it take over, and only while they are exactly as they were then. One that someone edited is no longer its own. Nor is one that was gone when the server looked: if you put the same one there yourself, it is yours.
 - When any other record leads the name somewhere (A, AAAA or CNAME), the name is taken: the server warns you with `name_taken`, changes nothing there, and gets no first certificate. One that is in use goes on being renewed. A record of yours with exactly the address the server wants is fine, and stays yours.
 - It gets a certificate for `*.example.com`, every name beside the server's. The public list of certificates then doesn't show the server's name. For the proof it adds a text record at `_acme-challenge.example.com`, and removes it again.
 - It renews the certificate when Let's Encrypt asks for it, or after two thirds of its life. The server goes on meanwhile, and so do films.
@@ -49,7 +49,7 @@ Set `https.certificate` to the file with the certificate and those above it, and
 
 Replace the files when you have new ones: they count within the hour, or at once when you start the job `renew the certificate`. If the new ones can't be used, the server goes on with the last good ones and warns you. That is so when the key doesn't fit, when the certificate has ended or hasn't started yet, and when it is not for the name in `https.name`, if you set one.
 
-The DNS is yours to set then, unless you also give the server a name and a token. With a name and no token, the server still warns you when this machine's DNS doesn't lead the name to its address at home.
+The DNS is yours to set then, unless you also give the server a name and a token. `rustfin https` does that too, and says that the server goes on using your files, which have to be for the new name. For a certificate from Let's Encrypt, take both settings out and restart. With a name and no token, the server still warns you when this machine's DNS doesn't lead the name to its address at home.
 
 ## In Docker
 
@@ -68,9 +68,9 @@ The DNS is yours to set then, unless you also give the server a name and a token
 
 ## When it doesn't work
 
-`GET /v1/https` names each problem and says what to do. `GET /v1/jobs` has what others answered when one of the two jobs failed: `renew the certificate` and `keep the server's name right`. A failed job tries again after 1 minute, then waits longer each time: up to an hour for the certificate, and up to 5 minutes for the name.
+`GET /v1/https` names each problem and says what to do. After a restart it still has the problems from before, until the server has tried again, unless you changed the token or a setting of HTTPS. `GET /v1/jobs` has more when one of the two jobs failed: `renew the certificate` and `keep the server's name right`. From Let's Encrypt that is what it said. From the DNS host it is only the status and the code of its answer, because the words can repeat your token. A failed job tries again after 1 minute, then waits longer each time: up to an hour for the certificate, and up to 5 minutes for the name.
 
-A restart doesn't shorten the wait for the certificate, because Let's Encrypt limits how often a domain may ask. `rustfin https` with a restart does, and so does a token saved through `/v1`. After any other change, such as removing the record that was in the way, it can take up to an hour. Or start the job yourself: `POST /v1/jobs/renew%20the%20certificate/start`.
+A restart doesn't shorten the wait for the certificate, because Let's Encrypt limits how often a domain may ask. These do: `rustfin https` with a restart, another setting `https.*` or a new file `dns-token` with a restart, and a token saved through `/v1`, also when a try with the old token still goes on. After any other change, such as removing the record that was in the way, it can take up to an hour. Or start the job yourself: `POST /v1/jobs/renew%20the%20certificate/start`.
 
 | What you see | What it is |
 |---|---|

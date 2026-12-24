@@ -88,9 +88,16 @@ class Https(BaseHTTPRequestHandler):
             new = json.loads(body)
             if new.get("proxied") is not False:
                 return refuse(400, 1, "only a record that isn't proxied belongs here")
+            if os.path.exists(f"{FOLDER}/say-no-with-200"):
+                return refuse(200, 1, "no")
             with lock:
+                if any(all(r[key] == new[key] for key in ("name", "type", "content")) for r in records.values()):
+                    return refuse(400, 81058, "An identical record already exists.")
                 new["id"] = str(next(ids))
                 records[new["id"]] = new
+            # Whoever sends it again gets the answer above.
+            if os.path.exists(f"{FOLDER}/fail-after-work"):
+                return refuse(503, 1, "busy")
             return ok(new)
         with lock:
             gone = records.pop(parts[-1], None)

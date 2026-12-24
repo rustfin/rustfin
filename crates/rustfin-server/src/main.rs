@@ -235,7 +235,7 @@ async fn serve(settings: Settings) -> Result<bool> {
 
     let app = api::App::new(&settings, db.clone());
     app.record.save(&db).await?;
-    app.https.take_what_is_there(app.clock.now()).await;
+    app.https.take_what_is_there(&db, app.clock.now()).await?;
     let secure = app.https.bind(settings.http.address);
     // Everything there is to say about the last run, before the jobs find out more.
     app.self_check.look(&app).await;
@@ -256,9 +256,10 @@ async fn serve(settings: Settings) -> Result<bool> {
         });
     }
     if app.https.is_on() {
-        // The name can be another one since the job last ran.
-        if !app.https.has_certificate() {
-            jobs::make_due_unless_it_failed(&db, https::RENEW).await?;
+        // The name can be another one since the job last ran. After a failure it goes on waiting, longer each
+        // time: otherwise restarts in a row would each try again.
+        if !app.https.has_certificate() && jobs::last_error(&db, https::RENEW).await?.is_none() {
+            jobs::make_due(&db, https::RENEW).await?;
         }
         let app = app.clone();
         jobs.start(https::RENEW, HOUR, move || https::renew(app.clone()));

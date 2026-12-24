@@ -134,6 +134,11 @@ impl TestServer {
         self.router = crate::http::router(db, self.app.clone(), Vec::new());
     }
 
+    /// The settings of HTTPS. They count from `start_again` on.
+    pub fn https(&mut self) -> &mut Https {
+        &mut self.settings.https
+    }
+
     /// Makes a backup and returns its name.
     pub async fn back_up(&self) -> String {
         let made = crate::backup::make(&self.app.db, &self.settings, self.app.clock.now());

@@ -33,6 +33,7 @@ use crate::{
     edit_settings::Running,
     http,
     https::{self, Https, KEEP_NAME},
+    jobs,
     record::replace_file,
     router::{self, Asked, Home, Line, Opening, Refusal, Sharing},
     self_check::Warning,
@@ -505,10 +506,9 @@ impl Outside {
         }
         self.close_unused(app).await;
         if leads != had {
-            // When it runs already, it has the old address.
-            while app.jobs.start(KEEP_NAME) == Some(false) {
-                sleep(Duration::from_secs(1)).await;
-            }
+            // Once more when it runs already: that run has the old address.
+            jobs::want(&app.db, KEEP_NAME).await?;
+            app.jobs.start_wanted(KEEP_NAME);
         }
         written
     }
