@@ -285,6 +285,10 @@ impl Source {
         let (settings, origins) = self.parse(text)?;
         let https = &settings.https;
         ensure!(
+            https.port != 0,
+            "https.port can't be 0: that is another free port at each start, and nobody could know the server's address"
+        );
+        ensure!(
             https.certificate.is_some() == https.key.is_some(),
             "https.certificate and https.key belong together: set both or neither"
         );
@@ -707,6 +711,9 @@ mod tests {
         ] {
             load(&[("RUSTFIN_HTTPS__DNS_HOST", host)]).unwrap();
         }
+
+        let e = error(None, &[("HOME", "/h"), ("RUSTFIN_HTTPS__PORT", "0")]);
+        assert!(e.contains("https.port can't be 0"), "{e}");
 
         let (certificate, key) = ("RUSTFIN_HTTPS__CERTIFICATE", "RUSTFIN_HTTPS__KEY");
         assert!(load(&[(certificate, "/c.pem"), (key, "/k.pem")]).is_ok());

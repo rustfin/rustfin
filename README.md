@@ -79,7 +79,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `http.home_networks` | none | More networks that count as home: a list of addresses or ranges, such as `100.64.0.0/10` for Tailscale |
 | `http.allowed_websites` | none | Other websites that may call `/v1` from a browser: a list of exact addresses, such as `https://app.example.com` |
 | `https.name` | none | The server's own name, below a domain of yours, such as `tv.example.com`. It switches HTTPS on: see the [HTTPS guide](docs/guides/https.md). With a token for the domain's DNS the server gets its certificate from Let's Encrypt, whose terms you accept by setting this |
-| `https.port` | `8421` | Port for HTTPS, at the address in `http.address`. If it isn't free, the server goes on without HTTPS |
+| `https.port` | `8421` | Port for HTTPS, at the address in `http.address`. If it isn't free, the server goes on without HTTPS. `0` is refused |
 | `https.dns_host` | `cloudflare` | Where the domain's DNS is: `cloudflare`, or one that nobody has tried yet: `bunny`, `desec`, `digitalocean`, `gandi` or `hetzner` |
 | `https.certificate`, `https.key` | none | Files of your own instead of a certificate from Let's Encrypt, in PEM form. Set both. New ones in the same place count within the hour |
 | `https.home_address` | found by itself | This machine's IPv4 address at home, where `https.name` should lead. Set it in Docker, unless you use host networking |
