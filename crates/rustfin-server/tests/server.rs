@@ -931,6 +931,49 @@ fn outside_access_is_switched_by_command_while_the_server_runs() {
     server.stop("-TERM");
 }
 
+#[test]
+fn the_outside_check_waits_beside_the_server_until_a_phone_passes_it() {
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    let port = free_port();
+    let command = || {
+        let mut command = rustfin(dir, port);
+        command.env("RUSTFIN_HTTP__TRUSTED_PROXIES", "127.0.0.1");
+        command
+    };
+    let server = Server::run(&mut command(), dir, port);
+    let said = refused(command().args(["outside-access", "check"]));
+    assert!(said.contains("rustfin outside-access on"), "{said}");
+
+    let mut check = command();
+    check
+        .args(["outside-access", "check"])
+        .env("RUSTFIN_HTTP__PUBLIC_ADDRESS", "https://films.example.com")
+        .stdout(Stdio::piped());
+    let mut check = check.spawn().unwrap();
+    let mut said = BufReader::new(check.stdout.take().unwrap()).lines();
+    let mut wait_for = |text: &str| {
+        let mut lines = said.by_ref().map(Result::unwrap);
+        let line = lines.find(|line| line.contains(text));
+        line.unwrap_or_else(|| panic!("it ended without saying {text:?}"))
+    };
+    let link = wait_for("https://");
+    let secret = link.strip_prefix("https://films.example.com/outside-check#");
+    let body = format!(r#"{{"secret":"{}"}}"#, secret.unwrap());
+    let open = |from: &str| {
+        let head = format!(
+            "POST /v1/outside-access/check/answer HTTP/1.1\r\nX-Forwarded-For: {from}\r\nContent-Type: application/json\r\n"
+        );
+        server.send(&head, &body)
+    };
+    assert!(open("192.168.77.5").contains(r#""from":"home""#));
+    wait_for("A device at home opened it");
+    assert!(open("198.51.100.7").contains(r#""from":"outside""#));
+    wait_for("over IPv4");
+    assert!(check.wait().unwrap().success());
+    server.stop("-TERM");
+}
+
 /// A server with alex, an admin, and sam. After its backup sam is removed and robin joins.
 struct Changed {
     dir: TempDir,

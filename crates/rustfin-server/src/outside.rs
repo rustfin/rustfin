@@ -1,7 +1,7 @@
 //! Outside access: how the server is reached from the internet, and `rustfin outside-access`.
-#![expect(
-    dead_code,
-    reason = "the parts that open the port and check it from outside come next"
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the part that opens the port comes next")
 )]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

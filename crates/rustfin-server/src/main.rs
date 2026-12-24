@@ -20,6 +20,7 @@ mod live;
 mod logging;
 mod logs;
 mod outside;
+mod outside_check;
 mod passwords;
 mod playback;
 mod record;
@@ -128,6 +129,8 @@ enum OutsideAccessCommand {
     Off,
     /// You open the port on the router yourself, and the server asks the router for nothing
     ByHand,
+    /// Make a link that shows whether a phone on mobile data reaches the server, and wait for it
+    Check,
 }
 
 fn main() -> ExitCode {
@@ -159,6 +162,7 @@ fn main() -> ExitCode {
                 OutsideAccessCommand::On => OutsideAccess::On,
                 OutsideAccessCommand::Off => OutsideAccess::Off,
                 OutsideAccessCommand::ByHand => OutsideAccess::ByHand,
+                OutsideAccessCommand::Check => return outside_check::check(settings),
             };
             outside::change_mode(settings, mode)
         }),

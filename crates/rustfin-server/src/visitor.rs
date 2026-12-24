@@ -51,8 +51,9 @@ pub struct Visitor {
 
 /// Where a visit comes from. Whatever only home may do is refused for `not_sure` too,
 /// except setup for a while after `rustfin setup-code`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, sqlx::Type, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 pub enum Place {
     Home,
     Outside,

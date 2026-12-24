@@ -42,10 +42,12 @@ import type {
   NewInvite,
   NewLibrary,
   NewLink,
+  NewOutsideCheck,
   NewPlayback,
   NewToken,
   NowPlaying,
   Opening,
+  OutsideCheck,
   PasswordAgain,
   PasswordChange,
   PasswordReset,
@@ -57,6 +59,7 @@ import type {
   RestoreChoice,
   RestoreStarted,
   RestoredAccount,
+  SeenDevice,
   Server,
   Setting,
   SettingChange,
@@ -703,6 +706,42 @@ export const getGetDescriptionUrl = () => {
 
 
   return `/v1/openapi.json`
+}
+
+
+
+export type getOutsideCheckResponse = ResponseOf<{ 200: OutsideCheck; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetOutsideCheckUrl = () => {
+
+
+
+
+  return `/v1/outside-access/check`
+}
+
+
+
+export type startOutsideCheckResponse = ResponseOf<{ 201: NewOutsideCheck; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getStartOutsideCheckUrl = () => {
+
+
+
+
+  return `/v1/outside-access/check`
+}
+
+
+
+export type answerOutsideCheckResponse = ResponseOf<{ 200: SeenDevice; 400: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 429: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getAnswerOutsideCheckUrl = () => {
+
+
+
+
+  return `/v1/outside-access/check/answer`
 }
 
 
@@ -1660,6 +1699,41 @@ const getDescription = ( options?: CallOptions) =>
   });
 
 /**
+ * @summary The newest outside check, and whether it passed. For admins.
+ */
+const getOutsideCheck = ( options?: CallOptions) =>
+  execute<getOutsideCheckResponse>({
+    url: getGetOutsideCheckUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * It starts with the server's `http.public_address`, or else with `https.name` while
+ * `https.outside_access` isn't `off`.
+ * @summary Start an outside check: a link that shows whether the server is reached from outside. Open it on a phone
+that uses mobile data. It works once, for 30 minutes, and takes the place of the one before. For admins.
+ */
+const startOutsideCheck = ( options?: CallOptions) =>
+  execute<startOutsideCheckResponse>({
+    url: getStartOutsideCheckUrl(),
+    method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Answer an outside check from the device that opened its link. Only a visit from outside uses it up.
+ */
+const answerOutsideCheck = (linkSecret: LinkSecret, options?: CallOptions) =>
+  execute<answerOutsideCheckResponse>({
+    url: getAnswerOutsideCheckUrl(),
+    method: 'POST',
+    body: linkSecret,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Who is watching what, and on which device: every playback session with a pass that works. A player that
 was closed without `stopPlayback` stays in it for 2 hours. For admins.
  */
@@ -2001,5 +2075,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };
