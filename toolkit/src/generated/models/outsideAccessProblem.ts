@@ -15,6 +15,7 @@ export type OutsideAccessProblem = typeof OutsideAccessProblem[keyof typeof Outs
 export const OutsideAccessProblem = {
   setup_not_finished: 'setup_not_finished',
   https_not_working: 'https_not_working',
+  dns_not_right: 'dns_not_right',
   needs_host_network: 'needs_host_network',
   not_listening: 'not_listening',
   no_router: 'no_router',

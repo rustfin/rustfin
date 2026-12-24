@@ -27,6 +27,7 @@ use crate::{
     clock::{self, MINUTE},
     db, https,
     links::{self, LinkSecret},
+    outside::Over,
     sessions::{self, Admin, OrKey, TokenHash},
     settings::Settings,
     sign_in,
@@ -48,16 +49,6 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(show, add))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, sqlx::Type, ToSchema)]
-enum IpVersion {
-    #[serde(rename = "ipv4")]
-    #[sqlx(rename = "ipv4")]
-    V4,
-    #[serde(rename = "ipv6")]
-    #[sqlx(rename = "ipv6")]
-    V6,
-}
-
 /// The newest outside check, without the secret of its link.
 #[derive(FromRow, Serialize, ToSchema)]
 struct OutsideCheck {
@@ -70,7 +61,7 @@ struct OutsideCheck {
     /// When a device from outside opened the link, which used it up. Milliseconds since 1970. None: not yet.
     passed_at: Option<i64>,
     /// How that device came. Over `ipv6`: some networks don't have that yet.
-    passed_over: Option<IpVersion>,
+    passed_over: Option<Over>,
 }
 
 /// A link that was made just now.
@@ -153,7 +144,7 @@ async fn show(_by: OrKey<Admin>, State(app): State<App>) -> Result<Json<OutsideC
 struct SeenDevice {
     /// Only `outside` passes the check and uses the link up.
     from: Place,
-    over: IpVersion,
+    over: Over,
 }
 
 /// Answer an outside check from the device that opened its link. Only a visit from outside uses it up.
@@ -190,11 +181,20 @@ async fn answer(
     // It can only fail when the place wasn't sure already.
     let own = Machine::read().unwrap_or_default().addresses;
     let own = https::knows_own_addresses().then_some(&own[..]);
-    let from = place(&visitor, app.outside.public_ipv4(), own);
-    let over = match visitor.address {
-        IpAddr::V4(_) => IpVersion::V4,
-        IpAddr::V6(_) => IpVersion::V6,
+    let over = Over::from(visitor.address);
+    let seen = if visitor.place == Place::Outside && over == Over::Ipv4 {
+        let seen = app.outside.seen_ipv4(&app.clock).await;
+        if seen.is_none() {
+            tracing::warn!(
+                "outside check: 1.1.1.1 didn't tell the address of this home, so the server can't be sure that a visitor is outside"
+            );
+        }
+        seen
+    } else {
+        None
     };
+    let seen = seen.map(|address| (address, app.outside.shares_ipv4()));
+    let from = place(&visitor, seen, own);
     // One write that also asks whether the link still works, so two devices at once can't both use it.
     let query = if from == Place::Outside {
         sqlx::query(
@@ -222,24 +222,33 @@ async fn answer(
 
 /// Where a visitor is, for this check only. `Visitor` keeps strangers out, so it takes someone at home for
 /// an outsider when it can't tell. Here that would say that outside access works when nobody tried it.
-/// `own` are this machine's public IPv6 addresses, if it can know them.
-fn place(visitor: &Visitor, public_ipv4: Option<Ipv4Addr>, own: Option<&[OwnAddress]>) -> Place {
+/// `seen` is the IPv4 address that the internet sees for this home, and whether other homes have it too. `own` are
+/// this machine's public IPv6 addresses. None: nobody knows.
+fn place(visitor: &Visitor, seen: Option<(Ipv4Addr, bool)>, own: Option<&[OwnAddress]>) -> Place {
     if visitor.place != Place::Outside {
         return visitor.place;
     }
     match (visitor.address, own) {
-        // Some routers show a device at home that way when it asks for the public address.
-        (IpAddr::V4(ip), _) if public_ipv4 == Some(ip) => Place::Home,
         (IpAddr::V4(ip), _) if NOT_ON_THE_INTERNET.contains(&ip) => Place::NotSure,
-        (IpAddr::V4(_), _) => Place::Outside,
+        (IpAddr::V4(ip), _) => match seen {
+            // Some routers show a device at home that way when it asks for the public address.
+            Some((home, false)) if home == ip => Place::Home,
+            Some((home, _)) if home != ip => Place::Outside,
+            _ => Place::NotSure,
+        },
         (IpAddr::V6(ip), _) if !is_public_ipv6(ip) => Place::NotSure,
         // In a container with a network of its own.
         (IpAddr::V6(_), None) => Place::NotSure,
-        // A guest network at home has another /64 of the same /48.
         (IpAddr::V6(ip), Some(own)) => {
-            let site = |ip: Ipv6Addr| Ipv6Net::new_assert(ip, 48).trunc();
-            if own.iter().any(|own| site(own.address) == site(ip)) {
+            let is_near = |bits| {
+                let part = |ip: Ipv6Addr| Ipv6Net::new_assert(ip, bits).trunc();
+                own.iter().any(|own| part(own.address) == part(ip))
+            };
+            if is_near(64) {
                 Place::Home
+            } else if is_near(48) {
+                // A guest network at home, or a neighbour whose provider gives out smaller parts.
+                Place::NotSure
             } else {
                 Place::Outside
             }
@@ -259,9 +268,14 @@ pub async fn check(settings: Settings) -> Result<()> {
     drop(db);
     println!("Open this on a phone with Wi-Fi off:");
     if io::stdout().is_terminal()
-        && let Some(code) = qr_code(&made.address)
+        && let Some((columns, code)) = qr_code(&made.address)
     {
-        println!("\n{code}");
+        // Its lines would wrap, and nothing can read that.
+        if terminal_columns().is_some_and(|has| has < columns) {
+            println!("\nA window at least {columns} characters wide also shows a QR code.");
+        } else {
+            println!("\n{code}");
+        }
     }
     println!(
         "\n{}\n\nIt works once, for 30 minutes. Waiting for the phone. Ctrl-C ends only the waiting.",
@@ -285,9 +299,9 @@ pub async fn check(settings: Settings) -> Result<()> {
             println!(
                 "It works. A device reached your server from outside your home, {}",
                 match over {
-                    IpVersion::V4 => "over IPv4.",
-                    IpVersion::V6 =>
-                        "over IPv6. Some networks have no IPv6 yet. From those nobody gets in this way.",
+                    Over::Ipv4 => "over IPv4.",
+                    Over::Ipv6 =>
+                        "over IPv6. Some networks don't have that yet, and people there may not get in.",
                 }
             );
             return Ok(());
@@ -299,7 +313,7 @@ pub async fn check(settings: Settings) -> Result<()> {
                 if check.tried_from == Some(Place::Home) {
                     "A device at home opened it. Switch its Wi-Fi off, then press Try again. The link still works."
                 } else {
-                    "A device opened it, but the server can't tell where that is. Switch its Wi-Fi off, then press Try again. The link still works."
+                    "A device opened it, but the server can't tell where that is. Switch its Wi-Fi off, then press Try again. If this comes with Wi-Fi off too, the server can't see where visitors come from, and this check can't pass."
                 }
             );
         }
@@ -312,15 +326,29 @@ pub async fn check(settings: Settings) -> Result<()> {
 }
 
 /// For a terminal, dark on light whatever its own colors are: many scanners can't read the opposite. None:
-/// the address is too long for one.
-fn qr_code(text: &str) -> Option<String> {
+/// the address is too long for one. With how many characters a line has.
+fn qr_code(text: &str) -> Option<(usize, String)> {
     // Nothing gets torn or dirty on a screen, and less repair data makes a smaller code.
     let code = QrCode::with_error_correction_level(text, EcLevel::L).ok()?;
     let code = code.render::<Dense1x2>().build();
+    let columns = code.lines().next()?.chars().count();
     let lines = code
         .lines()
         .map(|line| format!("\x1b[38;5;16;48;5;231m{line}\x1b[0m\n"));
-    Some(lines.collect())
+    Some((columns, lines.collect()))
+}
+
+/// None: the terminal doesn't say.
+fn terminal_columns() -> Option<usize> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: it only fills `size`.
+    let done = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+    (done == 0 && size.ws_col > 0).then_some(size.ws_col.into())
 }
 
 #[cfg(test)]
@@ -329,6 +357,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        router::Sharing,
         settings::Http,
         testing::{Answer, TestServer},
         tries::WRONG_HERE,
@@ -336,6 +365,7 @@ mod tests {
 
     const AT_HOME: [u8; 4] = [192, 168, 77, 5];
     const OUTSIDE: [u8; 4] = [198, 51, 100, 7];
+    const HOME_FROM_OUTSIDE: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
     const SERVER: &str = "https://films.example.com";
 
     async fn server() -> (TestServer, String) {
@@ -344,6 +374,9 @@ mod tests {
             ..Http::default()
         };
         let server = TestServer::with(&settings).await;
+        // Otherwise it would ask the internet.
+        let outside = &server.app.outside;
+        outside.has_seen_ipv4(HOME_FROM_OUTSIDE, Sharing::Own);
         let admin = server.admin().await;
         (server, admin)
     }
@@ -388,7 +421,12 @@ mod tests {
             (is_at("tried_at"), is_at("passed_at"), check)
         };
         // A router that hides where its visitors come from looks like this one: an address nobody has.
-        for (from, seen) in [(AT_HOME, "home"), ([100, 100, 1, 2], "not_sure")] {
+        // Some routers show a device at home with the home's own public address.
+        for (from, seen) in [
+            (AT_HOME, "home"),
+            (HOME_FROM_OUTSIDE.octets(), "home"),
+            ([100, 100, 1, 2], "not_sure"),
+        ] {
             for _ in 0..2 {
                 let answer = open(&server, from, &secret).await;
                 assert_eq!(answer.body, json!({"from": seen, "over": "ipv4"}));
@@ -470,8 +508,8 @@ mod tests {
             interface_number: 2,
             flags: 0,
         }];
-        let home = Some(Ipv4Addr::new(203, 0, 113, 9));
-        let of = |address: &str, seen, own| {
+        let home = Some((HOME_FROM_OUTSIDE, false));
+        let with = |home, address: &str, seen, own| {
             let address = address.parse().unwrap();
             let visitor = Visitor {
                 address,
@@ -480,6 +518,7 @@ mod tests {
             };
             place(&visitor, home, own)
         };
+        let of = |address: &str, seen, own| with(home, address, seen, own);
         for (address, expected) in [
             ("198.51.100.7", Place::Outside),
             // The home's own public address.
@@ -488,14 +527,32 @@ mod tests {
             ("100.100.1.2", Place::NotSure),
             ("fd7a:115c:a1e0::5", Place::NotSure),
             ("2001:db8:2:2::5", Place::Outside),
-            // A guest network at home.
-            ("2001:db8:1:ff::5", Place::Home),
+            ("2001:db8:1:2::5", Place::Home),
+            // A guest network at home, or a neighbour.
+            ("2001:db8:1:ff::5", Place::NotSure),
         ] {
             let outside = of(address, Place::Outside, Some(&own));
             assert_eq!(outside, expected, "{address}");
             for seen in [Place::Home, Place::NotSure] {
                 assert_eq!(of(address, seen, Some(&own)), seen, "{address}");
             }
+        }
+        // Others have the address too, or nobody knows it.
+        for (home, address, expected) in [
+            (
+                Some((HOME_FROM_OUTSIDE, true)),
+                "203.0.113.9",
+                Place::NotSure,
+            ),
+            (
+                Some((HOME_FROM_OUTSIDE, true)),
+                "198.51.100.7",
+                Place::Outside,
+            ),
+            (None, "198.51.100.7", Place::NotSure),
+        ] {
+            let seen = with(home, address, Place::Outside, Some(&own));
+            assert_eq!(seen, expected, "{address}");
         }
         let unknown = of("2001:db8:1:ff::5", Place::Outside, None);
         assert_eq!(unknown, Place::NotSure);

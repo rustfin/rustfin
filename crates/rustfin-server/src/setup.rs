@@ -3,7 +3,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::{self, ErrorKind, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -32,11 +32,12 @@ use crate::{
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, Input, InputErrors},
     backup::{self, Backup},
     clock::{self, MINUTE},
-    db,
+    db, https,
     logging::Secret,
     restore::{self, PreparedRestore, RestoreAnswer, RestoreStarted},
+    router,
     self_check::Warning,
-    settings::{Http, LogFormat, Settings},
+    settings::{LogFormat, Settings},
     sign_in::{self, Me},
     tries::{self, WrongSecrets},
     visitor::{Place, Visitor},
@@ -189,7 +190,7 @@ pub async fn announce(app: &App, port: u16, settings: &Settings) -> Result<()> {
     let code = || Code::saved(folder)?.map_or_else(|| Code::make(folder), Ok);
     let code = code().with_context(|| cant_use_code(folder))?;
     let format = &settings.log.format;
-    say(format, &how_to(&settings.http, port, &code));
+    say(format, &how_to(settings, port, &code));
     Ok(())
 }
 
@@ -197,10 +198,10 @@ fn cant_use_code(folder: &Path) -> String {
     format!("can't use the setup code {}", folder.join(FILE).display())
 }
 
-fn how_to(http: &Http, port: u16, code: &Code) -> String {
+fn how_to(settings: &Settings, port: u16, code: &Code) -> String {
     format!(
         "Rustfin isn't set up yet. At home, open {} and type this setup code: {}",
-        address(http, port),
+        address(settings, port),
         code.show()
     )
 }
@@ -213,17 +214,16 @@ pub fn in_container() -> bool {
 
 /// The IPv4 address this machine sends from.
 pub fn own_address() -> Option<Ipv4Addr> {
-    // Connecting a UDP socket sends nothing. It only picks the address this machine would use.
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    match socket.local_addr().ok()?.ip() {
+    // Any on the internet.
+    match router::sends_from(Ipv4Addr::new(192, 0, 2, 1).into()).ok()? {
         IpAddr::V4(address) => Some(address),
         IpAddr::V6(_) => None,
     }
 }
 
 /// Where a browser at home finds this server, as far as it can know that itself.
-fn address(http: &Http, port: u16) -> String {
+fn address(settings: &Settings, port: u16) -> String {
+    let http = &settings.http;
     let ip = if !http.address.is_unspecified() {
         Some(http.address)
     } else if in_container() {
@@ -232,10 +232,18 @@ fn address(http: &Http, port: u16) -> String {
     } else {
         own_address().map(IpAddr::from)
     };
-    ip.map_or_else(
+    let own = ip.map_or_else(
         || format!("http://<this machine's IP address>:{port}"),
         |ip| format!("http://{}", SocketAddr::new(ip, port)),
-    )
+    );
+    // Only this machine itself gets in there. Others come through something in front of the server.
+    let name = settings.https.name.as_deref();
+    let name = || name.map(|name| https::address(name, settings.https.port));
+    let front = http.public_address.clone().or_else(name);
+    match front.filter(|_| http.address.is_loopback()) {
+        Some(front) => format!("{front} (or {own} on the server's machine)"),
+        None => own,
+    }
 }
 
 /// Straight to the console, because a log is kept and passed on, and the code must not be. With JSON
@@ -273,7 +281,7 @@ pub async fn show_code(settings: Settings) -> Result<()> {
         code.context("there is no setup code yet. Start the server once, then try again.")?;
     open_page(&db, clock::now()).await?;
     db.close().await;
-    println!("{}", how_to(&settings.http, settings.http.port, &code));
+    println!("{}", how_to(&settings, settings.http.port, &code));
     println!(
         "For the next 15 minutes this also works for visitors the server can't place, such as those who come through Docker or a proxy that isn't in http.trusted_proxies."
     );
@@ -658,7 +666,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        testing::{ADMIN_PASSWORD, Answer, TestServer},
+        settings::Http,
+        testing::{self, ADMIN_PASSWORD, Answer, TestServer},
         tries::WRONG_HERE,
     };
 
@@ -720,6 +729,23 @@ mod tests {
             let code = Code(db::random());
             assert!(Code::read(&code.show()).is_some_and(|read| read.0 == code.0));
         }
+    }
+
+    #[test]
+    fn the_console_names_the_address_that_people_can_use() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = testing::settings(folder.path(), &Http::default());
+        settings.http.address = Ipv4Addr::LOCALHOST.into();
+        assert_eq!(address(&settings, 8420), "http://127.0.0.1:8420");
+        let here = "(or http://127.0.0.1:8420 on the server's machine)";
+        settings.https.name = Some("tv.example.com".into());
+        let by_name = format!("https://tv.example.com:8421 {here}");
+        assert_eq!(address(&settings, 8420), by_name);
+        settings.http.public_address = Some("https://films.example.com".into());
+        let public = format!("https://films.example.com {here}");
+        assert_eq!(address(&settings, 8420), public);
+        settings.http.address = Ipv4Addr::new(192, 168, 77, 2).into();
+        assert_eq!(address(&settings, 8420), "http://192.168.77.2:8420");
     }
 
     #[tokio::test]

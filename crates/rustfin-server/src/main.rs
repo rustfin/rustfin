@@ -277,6 +277,8 @@ async fn serve(settings: Settings) -> Result<bool> {
         jobs.start(outside::LOOK_AFTER, 5 * MINUTE, move || {
             outside::look_after(app.clone())
         });
+    } else {
+        app.outside.note_mode();
     }
 
     let address = listener.local_addr()?;

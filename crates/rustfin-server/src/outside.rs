@@ -29,7 +29,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     api::{App, CommonErrors, GuardErrors},
     clock::{self, Clock, HOUR},
-    db,
+    db, dns,
     edit_settings::Running,
     http,
     https::{self, Https, KEEP_NAME},
@@ -50,6 +50,8 @@ const SETTING: &str = "https.outside_access";
 const FILE: &str = "outside-access.json";
 /// How long the first look after a start waits for the other job to find the DNS records right.
 const DNS_WAIT: u32 = 30;
+/// How long the page of an outside check waits for the address of this home. Shorter than its own patience.
+const SEEN_WAIT: Duration = Duration::from_secs(3);
 
 /// What keeps people from getting in from outside.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
@@ -60,6 +62,9 @@ pub enum Problem {
     SetupNotFinished,
     /// The HTTPS port, the certificate or the DNS records are not right, or not yet.
     HttpsNotWorking,
+    /// The port is open, or you opened it, but the DNS records are not right, so the server's name may not lead
+    /// there.
+    DnsNotRight,
     /// The server runs in a container with a network of its own.
     NeedsHostNetwork,
     /// The server doesn't listen on the address that the router would have to lead to.
@@ -80,7 +85,10 @@ impl Problem {
                 "Outside access waits until the server is set up. Open the server at home and make the first admin account."
             }
             Self::HttpsNotWorking => {
-                "Outside access waits until HTTPS works: its port, its certificate and, with a token, its DNS records. `GET /v1/https` says what is wrong there. If that is nothing, the server is still busy with it."
+                "Outside access waits until HTTPS works: its port, its certificate and, with a token, its DNS records. The server's log and its warnings say what is wrong there. If they say nothing, the server is still busy with it."
+            }
+            Self::DnsNotRight => {
+                "The DNS records aren't as they should be, so people may not get in by the server's name. The server's log and its warnings say what is wrong."
             }
             Self::NeedsHostNetwork => {
                 "The server runs in a container with a network of its own, so it can't ask your router. Give the container host networking, or open the port on the router yourself and set https.outside_access to by_hand."
@@ -92,17 +100,20 @@ impl Problem {
                 "The server finds no way through a router to the internet, so nobody can reach it from outside. Check this machine's internet connection. It is also like this when a VPN on this machine takes everything that goes to the internet."
             }
             Self::SharedAddress => {
-                "Nobody can reach your home from outside: your provider or a second router has your home's IPv4 address, and this machine has no IPv6 address that stays. Ask your provider for an IPv4 address of your own or for IPv6, put a second router of your own in bridge mode, or use Tailscale. If your router passes every port on to one device (DMZ, exposed host), the server can't tell that from a shared address: switch that off, and open only the port in https.port."
+                "Nobody can reach your home from outside: your provider or a second router has your home's IPv4 address, and this machine has no IPv6 address that stays. Ask your provider for an IPv4 address of your own or for IPv6, put a second router of your own in bridge mode, or use Tailscale: see docs/guides/tailscale.md. If your router passes every port on to one device (DMZ, exposed host), the server can't tell that from a shared address: switch that off, and open only the port in https.port."
             }
             Self::RouterRefused => {
-                "Your router didn't open the port. Switch on UPnP or PCP in its settings, or open the port there yourself and set https.outside_access to by_hand. If neither works, use Tailscale. `rustfin outside-access status` shows what the router answered."
+                "Your router didn't open the port. Switch on UPnP or PCP in its settings, or open the port there yourself and set https.outside_access to by_hand. If neither works, use Tailscale: see docs/guides/tailscale.md. `rustfin outside-access status` shows what the router answered."
             }
         }
     }
 
-    /// The first two are part of getting started, and HTTPS has warnings of its own.
+    /// The first is part of getting started, and HTTPS has warnings of its own for the other two.
     fn is_warning(self) -> bool {
-        !matches!(self, Self::SetupNotFinished | Self::HttpsNotWorking)
+        !matches!(
+            self,
+            Self::SetupNotFinished | Self::HttpsNotWorking | Self::DnsNotRight
+        )
     }
 }
 
@@ -129,10 +140,11 @@ impl Leads {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, ToSchema, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 #[schema(as = OutsideAccessOver)]
-enum Over {
+pub enum Over {
     Ipv4,
     /// Some networks have no IPv6 yet, and from those nobody gets in this way.
     Ipv6,
@@ -212,6 +224,8 @@ struct State {
     leads: Leads,
     /// The home's own, as last seen.
     public_ipv4: Option<Ipv4Addr>,
+    /// The one the internet saw, and when. Others can have it too.
+    seen_ipv4: Option<(Ipv4Addr, i64)>,
     sharing: Option<Sharing>,
     problem: Option<Problem>,
     /// From the last time the router was asked, for each kind of address.
@@ -221,13 +235,27 @@ struct State {
 }
 
 impl State {
-    fn read(config: &Path) -> Result<Self> {
+    /// With what is wrong with the file. Then only the openings are taken from it, as far as they can be read:
+    /// they still have to be closed after a change to an older version, which may not know every word in it.
+    fn read(config: &Path) -> (Self, Option<anyhow::Error>) {
         let path = config.join(FILE);
-        let read = || match fs::read(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
-            text => anyhow::Ok(serde_json::from_slice(&text?)?),
+        let (state, error) = match fs::read(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => (Self::default(), None),
+            Err(error) => (Self::default(), Some(error.into())),
+            Ok(text) => match serde_json::from_slice(&text) {
+                Ok(state) => (state, None),
+                Err(error) => {
+                    let held = openings_in(&text);
+                    let state = Self {
+                        held,
+                        ..Self::default()
+                    };
+                    (state, Some(anyhow::Error::from(error)))
+                }
+            },
         };
-        read().with_context(|| format!("can't read {}", path.display()))
+        let cant_read = || format!("can't read {}", path.display());
+        (state, error.map(|error| error.context(cant_read())))
     }
 
     fn in_use(&self) -> Option<&Held> {
@@ -284,6 +312,14 @@ impl State {
     }
 }
 
+/// Every opening in the file that this version knows.
+fn openings_in(text: &[u8]) -> Vec<Held> {
+    let all: serde_json::Value = serde_json::from_slice(text).unwrap_or_default();
+    let all = all["held"].as_array().into_iter().flatten();
+    all.filter_map(|held| Held::deserialize(held).ok())
+        .collect()
+}
+
 pub struct Outside {
     settings: settings::Https,
     /// None: the port in the settings is 0, which nobody can open.
@@ -293,6 +329,8 @@ pub struct Outside {
     state: Mutex<State>,
     /// True: the server stops, and must ask for nothing new.
     stopping: watch::Sender<bool>,
+    /// True: the router has a request to open the port and hasn't answered yet.
+    asking: watch::Sender<bool>,
     /// Locked while the job works.
     working: tokio::sync::Mutex<()>,
 }
@@ -301,13 +339,13 @@ impl Outside {
     pub fn new(settings: &Settings) -> Self {
         let mode = settings.https.outside_access;
         let config = settings.folders.config.clone();
-        let mut state = State::read(&config).unwrap_or_else(|error| {
+        let (mut state, error) = State::read(&config);
+        if let Some(error) = error {
             tracing::error!(
                 error = format!("{error:#}"),
-                "the server doesn't know any more what it opened on the router"
+                "the server may not know any more what it opened on the router"
             );
-            State::default()
-        });
+        }
         // Otherwise the name goes on leading where it did until the job has looked. DNS servers would remember
         // a wrong answer for minutes.
         if mode == OutsideAccess::Off {
@@ -326,6 +364,7 @@ impl Outside {
             config,
             state: Mutex::new(state),
             stopping: watch::Sender::new(false),
+            asking: watch::Sender::new(false),
             working: tokio::sync::Mutex::default(),
         }
     }
@@ -336,9 +375,13 @@ impl Outside {
 
     /// Changes what the server knows, and then its file.
     fn change(&self, change: impl FnOnce(&mut State)) -> Result<()> {
-        let mut state = self.state();
-        change(&mut state);
-        let text = serde_json::to_string(&*state)?;
+        let text = {
+            let mut state = self.state();
+            change(&mut state);
+            serde_json::to_string(&*state)?
+        };
+        // Not while it is locked: requests wait for that, and a disk can be slow. Only the job and what runs
+        // before or after it come here, so an older text never takes the place of a newer one.
         let path = self.config.join(FILE);
         replace_file(&path, &text).with_context(|| format!("can't write {}", path.display()))
     }
@@ -362,19 +405,40 @@ impl Outside {
         self.mode() != OutsideAccess::Off || !self.state().held.is_empty()
     }
 
-    /// Where to open the server from outside, such as `https://tv.example.com:8421`. None: the mode is
-    /// `off`. It says nothing about whether anyone gets in there now.
-    pub fn address(&self) -> Option<String> {
-        if self.mode() == OutsideAccess::Off {
-            return None;
+    /// At a start where the job has nothing to do: otherwise `status` would go on saying that the server runs
+    /// with the setting from before.
+    pub fn note_mode(&self) {
+        let is_old = |had: OutsideAccess| had != self.mode();
+        if self.state().mode.is_some_and(is_old) {
+            self.note(|state| state.mode = Some(self.mode()));
         }
-        let name = self.settings.name.as_deref()?;
-        Some(https::address(name, self.settings.port))
     }
 
-    /// The home's own public IPv4 address, as last seen. None: it has none of its own, or nobody knows yet.
-    pub fn public_ipv4(&self) -> Option<Ipv4Addr> {
-        self.state().public_ipv4
+    /// The IPv4 address that the internet sees when someone at home asks. Also when outside access is off, and
+    /// then the server asks for it here, once an hour at most. None: nobody can tell now.
+    pub async fn seen_ipv4(&self, clock: &Clock) -> Option<Ipv4Addr> {
+        let now = clock.now();
+        if let Some((address, at)) = self.state().seen_ipv4
+            && (0..HOUR).contains(&(now - at))
+        {
+            return Some(address);
+        }
+        let line = read_home().ipv4?;
+        let address = timeout(SEEN_WAIT, router::seen(&line)).await.ok()?.ok()?;
+        self.state().seen_ipv4 = Some((address, now));
+        Some(address)
+    }
+
+    /// Others outside this home come from its IPv4 address too, as far as the server knows.
+    pub fn shares_ipv4(&self) -> bool {
+        self.state().sharing == Some(Sharing::Shared)
+    }
+
+    #[cfg(test)]
+    pub fn has_seen_ipv4(&self, address: Ipv4Addr, sharing: Sharing) {
+        let mut state = self.state();
+        state.seen_ipv4 = Some((address, clock::now()));
+        state.sharing = Some(sharing);
     }
 
     /// Where the server's name should lead now.
@@ -398,26 +462,36 @@ impl Outside {
     async fn run(&self, app: &App) -> Result<()> {
         // First, so that a disk that is full fails the job. Nothing may be opened that isn't in the file.
         let now = app.clock.now();
-        self.change(|state| {
+        let written = self.change(|state| {
             state.mode = Some(self.mode());
             state
                 .held
                 .retain(|held| held.counts_until.is_some() || !held.opening.is_over(now));
-        })?;
+        });
         let (leads, problem) = match self.mode() {
             OutsideAccess::Off => (Leads::Home, None),
-            OutsideAccess::ByHand => self.by_hand().await,
+            // Closing needs no file.
+            OutsideAccess::On if written.is_err() => match self.missing(app).await? {
+                Some(problem) => {
+                    self.state().use_nothing();
+                    (Leads::Home, Some(problem))
+                }
+                None => return written,
+            },
+            OutsideAccess::ByHand => self.by_hand(&app.clock).await,
             OutsideAccess::On => self.by_router(app).await?,
         };
         let (had, before) = {
             let state = self.state();
             (state.leads, state.problem)
         };
-        self.change(|state| {
+        // Otherwise the other job has not made the new records yet.
+        let problem = problem.or_else(|| dns_problem(&app.https, leads).filter(|_| leads == had));
+        let written = written.and(self.change(|state| {
             state.leads = leads;
             state.problem = problem;
             state.looked_at = Some(app.clock.now());
-        })?;
+        }));
         if leads != had {
             match leads.over() {
                 Some(over) => {
@@ -436,7 +510,7 @@ impl Outside {
                 sleep(Duration::from_secs(1)).await;
             }
         }
-        Ok(())
+        written
     }
 
     /// What has to be true before anything is opened, and as long as it is open.
@@ -465,7 +539,7 @@ impl Outside {
             Some(router::look(line, port, true).await)
         };
         let ((), seen) = join!(self.keep(&home, port, &app.clock), looking);
-        self.saw(seen);
+        self.saw(seen, app.clock.now());
         let (in_use, sharing, tried_at) = {
             let state = self.state();
             (state.leads_in_use(), state.sharing, state.ipv4_tried_at)
@@ -489,7 +563,7 @@ impl Outside {
             });
         }
         // Not asked while something is open: a DNS host that is silent for a while closes nothing.
-        if !self.dns_is_right(app, in_use.is_none()).await {
+        if !self.dns_is_right(app, in_use.is_none()).await? {
             return Ok(match in_use {
                 Some(leads) => (leads, None),
                 None => (self.leads(), Some(Problem::HttpsNotWorking)),
@@ -508,7 +582,7 @@ impl Outside {
     }
 
     /// The owner opened the port. Asks the router for nothing, not even for its address.
-    async fn by_hand(&self) -> (Leads, Option<Problem>) {
+    async fn by_hand(&self, clock: &Clock) -> (Leads, Option<Problem>) {
         let mut home = read_home();
         let knows_home = https::knows_own_addresses();
         let mut seen = None;
@@ -523,20 +597,26 @@ impl Outside {
         if !knows_home {
             home.ipv6 = None;
         }
-        self.saw(seen);
+        self.saw(seen, clock.now());
         let (ipv4, ipv6) = self.usable(&home);
         let (had, public, sharing) = {
             let state = self.state();
-            (state.leads, state.public_ipv4, state.sharing)
+            // Also one that this home shares: the owner can have opened the port on a second router too.
+            let seen = state.seen_ipv4.map(|(address, _)| address);
+            (state.leads, state.public_ipv4.or(seen), state.sharing)
         };
         let ipv4 = ipv4.and(public).map(Leads::Ipv4);
         let ipv6 = ipv6.and_then(|line| match line.address {
             IpAddr::V6(address) => Some(Leads::Ipv6(address)),
             IpAddr::V4(_) => None,
         });
-        // One look that can't tell is no reason to change over.
-        let keeps_ipv6 = sharing != Some(Sharing::Own) && had.over() == Some(Over::Ipv6);
-        let leads = if keeps_ipv6 {
+        let prefers_ipv6 = match sharing {
+            Some(Sharing::Own) => false,
+            Some(Sharing::Shared) => true,
+            // One look that can't tell is no reason to change over.
+            Some(Sharing::NotKnown) | None => had.over() == Some(Over::Ipv6),
+        };
+        let leads = if prefers_ipv6 {
             ipv6.or(ipv4)
         } else {
             ipv4.or(ipv6)
@@ -550,9 +630,11 @@ impl Outside {
     }
 
     /// `seen`: None without IPv4, or while the network is down.
-    fn saw(&self, seen: Option<router::Outside>) {
+    fn saw(&self, seen: Option<router::Outside>, now: i64) {
         self.note(|state| {
             state.sharing = seen.as_ref().map(|seen| seen.sharing);
+            let address = seen.as_ref().and_then(|seen| seen.address);
+            state.seen_ipv4 = address.map(|address| (address, now)).or(state.seen_ipv4);
             match seen {
                 None => {}
                 Some(seen) if seen.sharing == Sharing::Shared => {
@@ -571,7 +653,7 @@ impl Outside {
     /// The lines that can lead people here.
     fn usable(&self, home: &Home) -> (Option<Line>, Option<Line>) {
         let is_reached = |line: &Line| self.listens_on(line.address);
-        let has_ipv4 = self.state().public_ipv4.is_some();
+        let has_ipv4 = self.state().public_ipv4.is_some() || self.mode() == OutsideAccess::ByHand;
         (
             home.ipv4.clone().filter(is_reached).filter(|_| has_ipv4),
             home.ipv6.clone().filter(is_reached),
@@ -579,7 +661,8 @@ impl Outside {
     }
 
     fn nothing_to_try(&self, home: &Home) -> Problem {
-        let is_shared = self.state().sharing == Some(Sharing::Shared);
+        // By hand that doesn't stop anyone.
+        let is_shared = self.mode() == OutsideAccess::On && self.shares_ipv4();
         let mut lines = home.ipv4.iter().filter(|_| !is_shared).chain(&home.ipv6);
         if lines.any(|line| !self.listens_on(line.address)) {
             Problem::NotListening
@@ -609,11 +692,13 @@ impl Outside {
                 opening.line = line.clone();
                 match self.ask(opening, clock).await {
                     Ok(()) => return,
+                    // It wasn't asked any more.
+                    Err(_) if self.is_stopping() => return,
                     Err(refusal) => {
-                        let is_silent = refusal.said.is_none();
+                        let is_unclear = !refusal.is_no;
                         let answer = Answer::new(line, refusal);
                         self.note(|state| state.answered(answer.over, vec![answer]));
-                        is_silent
+                        is_unclear
                     }
                 }
             } else {
@@ -628,8 +713,9 @@ impl Outside {
         }
     }
 
-    /// Whether the DNS host has our records as they should be.
-    async fn dns_is_right(&self, app: &App, waits: bool) -> bool {
+    /// Whether the DNS host has our records as they should be. When it is silent in this run and the name leads
+    /// outside since the last one, that counts: with the port closed nobody could use the name, at home either.
+    async fn dns_is_right(&self, app: &App, waits: bool) -> Result<bool> {
         let is_right = || app.https.has_records(self.leads());
         for _ in 0..DNS_WAIT {
             if !waits || is_right().is_some() {
@@ -637,7 +723,13 @@ impl Outside {
             }
             sleep(Duration::from_secs(1)).await;
         }
-        is_right() == Some(true)
+        if let Some(is_right) = is_right() {
+            return Ok(is_right);
+        }
+        let leads = self.leads();
+        let records = app.https.records(leads);
+        let is_settled = dns::is_settled(&app.db, self.settings.dns_host, &records).await?;
+        Ok(leads != Leads::Home && !records.is_empty() && is_settled)
     }
 
     /// Asks in every way until one works, and that one is in use from then on.
@@ -657,6 +749,8 @@ impl Outside {
                     is_open = true;
                     break;
                 }
+                // The others weren't asked.
+                Err(_) if self.is_stopping() => return false,
                 Err(refusal) => answers.push(Answer::new(line, refusal)),
             }
         }
@@ -671,7 +765,10 @@ impl Outside {
     /// Asks for one opening. After a yes it is the one in use. What may be open is in the file all the time.
     async fn ask(&self, mut opening: Opening, clock: &Clock) -> Result<(), Refusal> {
         let now = clock.now();
-        let write_down = |maybe: &Opening| self.note(|state| state.put(maybe, now));
+        let write_down = |maybe: &Opening| {
+            self.asking.send_replace(true);
+            !self.is_stopping() && self.note(|state| state.put(maybe, now))
+        };
         let asked = opening.renew(now, write_down).await;
         self.note(|state| {
             state.put(&opening, now);
@@ -679,6 +776,7 @@ impl Outside {
                 state.use_only(&opening, now);
             }
         });
+        self.asking.send_replace(false);
         asked
     }
 
@@ -707,14 +805,18 @@ impl Outside {
             let port = opening.port;
             match closed {
                 Ok(()) => tracing::info!(port, "the port on the router is closed"),
-                Err(_) if is_told && !*self.stopping.borrow() => {}
+                Err(_) if is_told && !self.is_stopping() => {}
                 Err(refusal) => {
                     let how_long = can_stay_open(&opening);
-                    tracing::warn!(port, %refusal, "the router didn't close the port: {how_long}");
+                    tracing::warn!(port, %refusal, "the port on the router may still be open: {how_long}");
                 }
             }
         }))
         .await;
+    }
+
+    fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
     }
 
     /// The server stops: from now on the job asks for nothing more.
@@ -727,13 +829,16 @@ impl Outside {
     pub async fn close_at_stop(&self, clock: Clock, at_most: Duration) {
         let mut stopping = self.stopping.subscribe();
         let _ = stopping.wait_for(|is_stopping| *is_stopping).await;
-        // The job lets go of it at once.
-        let _alone = self.working.lock().await;
-        let all: Vec<_> = {
-            let state = self.state();
-            state.held.iter().map(|held| held.opening.clone()).collect()
+        let closing = async {
+            // The job lets go of it once the router has answered what it was asked already.
+            let _alone = self.working.lock().await;
+            let all: Vec<_> = {
+                let state = self.state();
+                state.held.iter().map(|held| held.opening.clone()).collect()
+            };
+            self.close(all, &clock).await;
         };
-        if timeout(at_most, self.close(all, &clock)).await.is_err() {
+        if timeout(at_most, closing).await.is_err() {
             for held in &self.state().held {
                 tracing::warn!(
                     port = held.opening.port,
@@ -743,6 +848,12 @@ impl Outside {
             }
         }
     }
+}
+
+/// The records are wrong or can't be made, as far as this run of the server knows.
+fn dns_problem(https: &Https, leads: Leads) -> Option<Problem> {
+    let is_wrong = leads != Leads::Home && https.has_records(leads) == Some(false);
+    is_wrong.then_some(Problem::DnsNotRight)
 }
 
 fn can_stay_open(opening: &Opening) -> String {
@@ -766,10 +877,15 @@ fn read_home() -> Home {
 /// The job.
 pub async fn look_after(app: App) -> Result<()> {
     let outside = &app.outside;
-    let mut stopping = outside.stopping.subscribe();
+    let (mut stopping, mut asking) = (outside.stopping.subscribe(), outside.asking.subscribe());
+    let stopped = async {
+        let _ = stopping.wait_for(|is_stopping| *is_stopping).await;
+        // Closing the port while the router still has the request to open it could come too early.
+        let _ = asking.wait_for(|is_asking| !*is_asking).await;
+    };
     select! {
         biased;
-        _ = stopping.wait_for(|is_stopping| *is_stopping) => Ok(()),
+        () = stopped => Ok(()),
         done = async {
             let _alone = outside.working.lock().await;
             outside.run(&app).await
@@ -841,7 +957,7 @@ impl Shown {
     fn new(settings: &settings::Https, https: &Https, state: State, now: i64) -> Self {
         let mode = settings.outside_access;
         let is_on = mode != OutsideAccess::Off;
-        let name = settings.name.as_deref().filter(|_| is_on);
+        let name = settings.name.as_deref();
         // The job can have failed for so long that it is over.
         let in_use = state.in_use();
         let in_use = in_use.filter(|held| held.counts_until.is_some_and(|end| end > now));
@@ -862,9 +978,9 @@ impl Shown {
         let records = https.records(state.leads).into_iter();
         Self {
             mode,
-            address: name.map(|name| https::address(name, settings.port)),
+            address: address(settings),
             second_address: name
-                .filter(|_| has_second)
+                .filter(|_| is_on && has_second)
                 .map(|name| https::address(&second_name(name), settings.port)),
             open,
             sharing: state.sharing.filter(|_| is_on),
@@ -897,7 +1013,11 @@ impl Shown {
     responses((status = 200, description = "As it is now", body = Shown), GuardErrors, CommonErrors)
 )]
 async fn show(_by: OrKey<Admin>, Shared(app): Shared<App>) -> Json<Shown> {
-    let state = app.outside.state().clone();
+    let mut state = app.outside.state().clone();
+    // The other job can have found out more since.
+    if matches!(state.problem, None | Some(Problem::DnsNotRight)) {
+        state.problem = dns_problem(&app.https, state.leads);
+    }
     let now = app.clock.now();
     Json(Shown::new(&app.outside.settings, &app.https, state, now))
 }
@@ -905,12 +1025,15 @@ async fn show(_by: OrKey<Admin>, Shared(app): Shared<App>) -> Json<Shown> {
 /// `rustfin outside-access status`. From the settings and the server's file, so also while it doesn't run.
 pub fn show_status(settings: Settings) -> Result<()> {
     let config = &settings.folders.config;
-    let (state, runs) = (
-        State::read(config)?,
-        http::check_health(&settings.http).is_ok(),
-    );
+    let (state, error) = State::read(config);
+    let runs = http::check_health(&settings.http).is_ok();
     let has_token = https::has_token(config);
     print!("{}", status(&settings, state, runs, has_token));
+    if let Some(error) = error {
+        println!(
+            "{error:#}. So the router may still let people in without the server knowing: look at the list of open ports in the router's settings, often under UPnP, and remove \"Rustfin\". Then stop the server, delete this file and start it again."
+        );
+    }
     Ok(())
 }
 
@@ -935,6 +1058,11 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
             OutsideAccess::ByHand => "on, and you open the port on the router yourself",
         }
     ));
+    if let Some(address) = &settings.http.public_address {
+        say(format_args!(
+            "People outside use {address}, from http.public_address. If nobody gets in there, look at your reverse proxy and at the way to it."
+        ));
+    }
     match (runs, is_new) {
         (false, _) => say(format_args!(
             "The server isn't running, so nobody gets in. This is from when it last ran."
@@ -980,6 +1108,14 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
                     "At home, if that doesn't open there: {address}"
                 ));
             }
+            if open.asked.is_none()
+                && open.over == Over::Ipv4
+                && shown.sharing == Some(Sharing::Shared)
+            {
+                say(format_args!(
+                    "Your provider or a second router has your home's IPv4 address. This works only if the port is open on every router on the way, and never if your provider shares the address with other homes."
+                ));
+            }
             if open.over == Over::Ipv6 {
                 say(format_args!(
                     "Some networks have no IPv6 yet. From those nobody gets in this way."
@@ -1001,9 +1137,18 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
         }
     }
     held.retain(|opening| !opening.is_over(now));
+    let next = if runs && !is_new {
+        "The server goes on trying to close that."
+    } else if mode == OutsideAccess::On {
+        "At its next start the server goes on using that, or closes it."
+    } else if runs {
+        "A restart of the server closes that."
+    } else {
+        "The server closes that at its next start."
+    };
     for opening in &held {
         say(format_args!(
-            "The router may still let TCP port {} in to {}: {}. The server goes on trying to close that.",
+            "The router may still let TCP port {} in to {}: {}. {next}",
             opening.port,
             opening.line.address,
             can_stay_open(opening)
@@ -1027,6 +1172,14 @@ fn status(settings: &Settings, mut state: State, runs: bool, has_token: bool) ->
         ));
     }
     text
+}
+
+/// Where to open the server from outside, such as `https://tv.example.com:8421`. None: the mode is `off`. It says
+/// nothing about whether anyone gets in there now.
+pub fn address(settings: &settings::Https) -> Option<String> {
+    let name = settings.name.as_deref()?;
+    let is_on = settings.outside_access != OutsideAccess::Off;
+    is_on.then(|| https::address(name, settings.port))
 }
 
 /// The server's own names: `https.name`, and unless the mode is `off` the second one, also while no DNS record
@@ -1118,8 +1271,7 @@ mod tests {
             settings.https.name = name.map(Into::into);
             settings.https.port = port;
             settings.https.outside_access = mode;
-            let outside = Outside::new(&settings);
-            (names(&outside.settings), outside.address())
+            (names(&settings.https), address(&settings.https))
         };
         let name = "tv.example.com";
         assert_eq!(of(None, 8421, OutsideAccess::Off), (vec![], None));
@@ -1201,7 +1353,52 @@ mod tests {
             fs::write(&file, text).unwrap();
             let outside = Outside::new(&settings);
             assert!(!outside.has_work());
+            // `status` has to go on saying so.
+            outside.note_mode();
+            assert!(State::read(folder.path()).1.is_some());
         }
+        // From a newer version. What this one can read still has to be closed.
+        let unknown = json!({"opening": {"way": "new"}});
+        let text = json!({"mode": "on", "sharing": "new", "held": [unknown, text["held"][0]]});
+        fs::write(&file, text.to_string()).unwrap();
+        assert_eq!(Outside::new(&settings).state().held.len(), 1);
+    }
+
+    #[test]
+    fn a_start_without_work_still_leaves_the_mode() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = testing::settings(folder.path(), &Http::default());
+        settings.https = named(OutsideAccess::Off);
+        Outside::new(&settings).note_mode();
+        assert!(!folder.path().join(FILE).exists());
+        // As a stop leaves it.
+        let text = json!({"mode": "on", "leads": {"ipv4": "203.0.113.5"}, "looked_at": 5});
+        fs::write(folder.path().join(FILE), text.to_string()).unwrap();
+        let outside = Outside::new(&settings);
+        assert!(!outside.has_work());
+        outside.note_mode();
+        let (state, _) = State::read(folder.path());
+        let said = status(&settings, state, true, true);
+        assert!(!said.contains("Restart"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn closing_needs_no_file() {
+        let server = TestServer::with_https(&named(OutsideAccess::On)).await;
+        let end = clock::now() + HOUR;
+        // No machine has this address, so nothing is sent.
+        let open = held("203.0.113.5", 8421, &json!("upnp"), Some(end), true);
+        let leads = json!({"ipv4": "203.0.113.5"});
+        *server.app.outside.state() =
+            serde_json::from_value(json!({"held": [open], "leads": leads})).unwrap();
+        // In the way of the file.
+        fs::create_dir(server.config().join(FILE)).unwrap();
+        // It has no certificate.
+        assert!(look_after(server.app.clone()).await.is_err());
+        let state = server.app.outside.state();
+        assert!(state.in_use().is_none());
+        assert_eq!(state.leads, Leads::Home);
+        assert!(state.held[0].is_told, "it didn't try to close it");
     }
 
     #[test]
@@ -1315,7 +1512,11 @@ mod tests {
         let shared = json!({"kind": "outside_access_not_working", "problem": "shared_address"});
         assert_eq!(server.other_warnings(&admin).await, [shared]);
         // These are part of getting started, or HTTPS warns about them.
-        for problem in [Problem::SetupNotFinished, Problem::HttpsNotWorking] {
+        for problem in [
+            Problem::SetupNotFinished,
+            Problem::HttpsNotWorking,
+            Problem::DnsNotRight,
+        ] {
             server.app.outside.state().problem = Some(problem);
             assert_eq!(server.other_warnings(&admin).await, [""; 0]);
         }
@@ -1350,12 +1551,26 @@ mod tests {
                 "{changed}"
             );
             assert!(!changed.contains(is_open), "{changed}");
+            assert!(
+                changed.contains("A restart of the server closes that."),
+                "{changed}"
+            );
+            let stopped = said(mode, &open, false, true);
+            assert!(
+                stopped.contains("closes that at its next start"),
+                "{stopped}"
+            );
         }
         let stopped = said(OutsideAccess::On, &json!({"mode": "on"}), false, true);
         assert!(
             stopped.contains("isn't running") && stopped.contains("Nobody gets in"),
             "{stopped}"
         );
+        // The owner opened it on two routers, or the provider shares the address: the server can't tell.
+        let shared =
+            json!({"mode": "by_hand", "leads": {"ipv4": "203.0.113.5"}, "sharing": "shared"});
+        let shared = said(OutsideAccess::ByHand, &shared, true, true);
+        assert!(shared.contains("on every router on the way"), "{shared}");
         let off = said(OutsideAccess::Off, &json!({}), true, true);
         assert_eq!(off, "Outside access is off.\n");
     }
@@ -1383,6 +1598,6 @@ mod tests {
         outside.close_at_stop(Clock::default(), at_most).await;
         assert!(started.elapsed() < at_most * 2);
         // The next start goes on with it.
-        assert!(State::read(folder.path()).unwrap().in_use().is_some());
+        assert!(State::read(folder.path()).0.in_use().is_some());
     }
 }

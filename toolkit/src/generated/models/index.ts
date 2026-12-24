@@ -32,7 +32,6 @@ export * from './household';
 export * from './https';
 export * from './httpsCertificate';
 export * from './httpsProblem';
-export * from './ipVersion';
 export * from './jobState';
 export * from './join';
 export * from './leaving';

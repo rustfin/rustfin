@@ -122,7 +122,7 @@ impl App {
 /// Where people open the server from outside: `http.public_address`, or else its own name while outside
 /// access isn't off.
 pub fn public_address(settings: &Settings) -> Option<String> {
-    let own = || Outside::new(settings).address();
+    let own = || outside::address(&settings.https);
     settings.http.public_address.clone().or_else(own)
 }
 
