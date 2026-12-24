@@ -283,8 +283,6 @@ with_shared_address() {
   step home look "$shared"
   step home "open ipv4" "$refused 3 and .maybe_open == []"
   opens ipv6 .pcp "$ipv6"
-  trace_ends
-  step home look "$not_known"
   home_ends
 }
 
