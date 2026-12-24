@@ -1,0 +1,112 @@
+# Outside access
+
+Lets people reach your server from outside your home, at the same address: `https://tv.example.com:8421`. The server asks your router to let that one port in, and keeps the server's name leading to your home. No service of ours is in between.
+
+**Anyone on the internet can then reach the sign-in page**, so everyone with an account needs a good password.
+
+You need:
+
+- [HTTPS at home](https.md), working. Outside access uses its name, its port and its certificate.
+- A router that lets devices open a port (UPnP, PCP or NAT-PMP), or access to its settings to open one yourself.
+
+## Switch it on
+
+1. On the server's machine, as the server's user:
+
+   ```bash
+   rustfin outside-access on
+   ```
+
+2. Restart the server. It opens the port once setup is finished and HTTPS works. If either comes later, it notices within 5 minutes.
+3. Look at how it is:
+
+   ```bash
+   rustfin outside-access status
+   ```
+
+   It says what is open and how, what the router answered, and what to do when it doesn't work.
+
+`rustfin outside-access off` and a restart close it again.
+
+The setting `https.outside_access`, the variable `RUSTFIN_HTTPS__OUTSIDE_ACCESS` and `/v1/settings` do the same as the command. `GET /v1/outside-access` has what `status` says, for apps and scripts.
+
+## What the server does
+
+- It opens **only the HTTPS port**, never `http://` on port 8420, and only once setup is finished, its certificate counts and, with a token, the DNS host has its records.
+- It first finds out whether your home has an IPv4 address of its own:
+
+  | Your home's IPv4 address | What it asks the router for |
+  |---|---|
+  | Its own | The port over IPv4. If the router refuses, over IPv6 |
+  | Shared with others, by your provider or a second router | The port over IPv6. Over IPv4 it would lead nowhere |
+  | The server can't tell | The port over IPv6, then over IPv4 |
+
+- It looks after this every 5 minutes. An opening lasts for an hour unless it is renewed. Some routers only know openings without an end: then a crash leaves the port open until the next start.
+- **It closes the port when it stops.** What the router didn't close, or a crash left open, it closes at the next start, or goes on using. What it opened is in the file `outside-access.json` in the config folder. Leave that alone: it is how the server knows what to close.
+- When its certificate can't be used any more or your home's address becomes a shared one, it closes the port or changes over by itself.
+
+### The names
+
+| Open over | `tv.example.com` leads to | `tv-home.example.com` |
+|---|---|---|
+| IPv4 | Your home's public address | The server at home |
+| IPv6 | Over IPv6 to the server's public address, over IPv4 to the server at home | Not needed, no record |
+| Nothing | The server at home | Not needed, no record |
+
+Not every router lets devices at home use the public address. If the first name doesn't open at home, use the second one. A certificate of your own has to be for both names: `*.example.com` is.
+
+With a token for your DNS the server makes these records. Without one, `status` shows them, and you make them yourself.
+
+**Over IPv6, some networks can't get in.** They have no IPv6 yet, as in some offices and hotels.
+
+## Open the port yourself
+
+If your router doesn't open ports for devices, or you don't want it to:
+
+1. Run `rustfin outside-access by-hand`. It shows the port and this machine's addresses.
+2. On your router, let TCP port 8421 in to this machine: over IPv4 a port forwarding to its address at home, port 8421. Over IPv6 a firewall rule that allows this port to its IPv6 address.
+3. Restart the server.
+
+The server then asks the router for nothing. It still finds out your public address, so that the name leads there. It can't see whether the router lets anyone in: try it from a phone with Wi-Fi off.
+
+Give this machine a fixed address in the router's settings, or the forwarding leads nowhere once it gets another one.
+
+## When it doesn't work
+
+`rustfin outside-access status` and the warning `outside_access_not_working` name one of these:
+
+| Problem | What to do |
+|---|---|
+| `setup_not_finished` | Open the server at home and make the first admin |
+| `https_not_working` | See [HTTPS at home](https.md#when-it-doesnt-work). Right after a start or a change, wait a few minutes |
+| `needs_host_network` | In Docker: see below |
+| `not_listening` | `http.address` is set to an address that the router can't lead to. Take it out of the settings |
+| `no_router` | This machine has no internet connection through a router, or a VPN on it takes everything that goes to the internet |
+| `shared_address` | Your provider or a second router has your IPv4 address, and there is no IPv6 address that stays. Ask your provider for an IPv4 address of your own (some call it "public" or "static") or for IPv6. If the second router is yours, put it in bridge mode, so that only one of them does the routing. **If your router passes every port on to one device (DMZ, exposed host), the server sees the same thing:** switch that off, and open only port 8421 |
+| `router_refused` | Switch on UPnP or PCP in the router, or open the port yourself. `status` shows what the router answered |
+
+If none of it helps, a reverse proxy elsewhere or a private network such as Tailscale works without an open port.
+
+When `status` says that the port is open and still nobody gets in:
+
+- **The machine's own firewall** can block port 8421. Allow it there.
+- The DNS record can be the trouble: look at `GET /v1/https` too. Other DNS servers remember an old address for some minutes.
+- The machine got a new address at home. The router can keep the port for the old one for up to an hour, or for good if it only knows openings without an end. Give the machine a fixed address in the router's settings.
+
+When `status` says that the router **may still let the port in** and it stays like that, look at the list of open ports in the router's settings, often under UPnP, and remove "Rustfin". Restarting the router clears it on most. If your router no longer has it and `status` still says so, stop the server, delete `outside-access.json` and start it again.
+
+## In Docker
+
+Asking the router needs host networking: `--network host`. In a network of its own the container can't, and says `needs_host_network`. `by-hand` works there too: let port 8421 through with `-p 8421:8421`, and set `https.home_address` to the machine's address at home.
+
+These steps follow from how the server works. They have not been tried with a real container yet.
+
+## Who hears of it
+
+While it is on, or by hand, the server asks `https://1.1.1.1/cdn-cgi/trace` (Cloudflare) every 5 minutes which address it comes from. The request says nothing about you or your server. Your DNS host gets your public address, and anyone who knows the name can look it up there.
+
+## How this was checked
+
+`scripts/made-up-home.sh` runs the real server in made-up home networks on Linux, with miniupnpd, the program many real routers use: an address of its own, a shared one with and without IPv6, routers that refuse, are silent, restart or lose answers, a stop at a bad moment, and a server that is killed.
+
+**On real routers little is proven.** The IPv4 port has only run in the made-up network. An early prototype opened a port over IPv6 in one real home, see [trial 8](../trials/08-outside-access.md). If yours works or doesn't, tell us.

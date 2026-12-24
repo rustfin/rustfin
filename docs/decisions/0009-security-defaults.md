@@ -44,6 +44,10 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Browsers use only HTTPS | 30 days after the last visit, for the server's name alone, and only told over the server's own HTTPS port | It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so longer or wider would break an owner's other sites | judgement |
 | Certificate renewed | When Let's Encrypt says so ([ARI](https://www.rfc-editor.org/rfc/rfc9773.html), asked every 6 hours at most), or after 2/3 of its life | Works with any lifetime | 2/3: judgement |
 | "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
+| Outside access looked after | Every 5 minutes | A new address, a router that restarted, or a certificate that ended is noticed soon enough | judgement |
+| An opening on the router | 1 hour, renewed at each look | Ends by itself soon after a crash, and outlasts a router that is silent for some looks. Routers that only know openings without an end keep it until the next start | judgement |
+| Trying IPv4 again while IPv6 is in use | Once an hour | More networks can use it, and a router that refused rarely changes its mind | judgement |
+| Closing the port at a stop | 8 seconds at most, beside everything else | Docker ends a container after 10 | judgement |
 | Waiting for public DNS to show the proof | 2 minutes, then on without | Let's Encrypt asks the domain's own servers, and public DNS can remember that there was nothing | judgement |
 | "The name isn't found at home" | An hour after the record was made or changed | Until then another answer can still be remembered | judgement |
 | Self-check | Every hour, at every start, and after each look for updates | It only reads a few rows | judgement |
@@ -73,6 +77,11 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere. A token is saved with its DNS host, and never goes to another one |
 | The server changes only DNS records it made, and writes down which before it makes them | A domain has other things on it, and a crash must not make it forget |
 | A certificate for every name beside the server's | The public list of certificates would give the server away |
+| Outside access is off until the owner switches it on, and opens only the HTTPS port | The sign-in page is then open to anyone |
+| Nothing is opened before setup is finished, the certificate counts and the DNS host has our records | A server without an admin, or one that sends passwords in the clear, must not be on the internet |
+| What the server asks the router for is on disk before it asks | A crash must not leave a port open that nobody knows |
+| A port is called closed only when the router says so or its time is over, and one that another device has by now is left alone | People act on what they read, and many routers let anyone close anything |
+| Whether the home shares its address is never decided from the router's word alone | A router can name an address that isn't the home's, and the port would lead nowhere |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |
 
 ## Traps

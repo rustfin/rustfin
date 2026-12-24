@@ -23,7 +23,7 @@ cargo audit             # RustSec advisories against Cargo.lock (cargo install -
 cargo run -- openapi > api/openapi.json   # write the description again after a change to /v1 (a test compares them)
 scripts/check-https.sh  # HTTPS at home with a test certificate authority, in a network namespace of its own (needs sudo)
 scripts/check-api.sh    # look for answers the description doesn't mention, on a server of its own (needs uv)
-scripts/made-up-home.sh # try router.rs in a made-up home with a real router program (needs Linux, sudo and miniupnpd)
+scripts/made-up-home.sh # outside access in made-up homes with a real router program (needs Linux, sudo and miniupnpd). With names of cases, only those
 ```
 
 The toolkit and the web app need [Bun](https://bun.sh), in the version `package.json` names. Run `bun install` once, then in `toolkit/`:
@@ -69,7 +69,7 @@ docker build -t rustfin docker
   | `src/http.rs` | Listening, limits, security headers, allowed websites, request log, shutdown, `rustfin health` |
   | `src/https.rs` | HTTPS at home: its certificate, the two jobs that look after it and the name, its routes, `rustfin https` |
   | `src/dns.rs` | The DNS records of the server's name: which are ours, and changing only those |
-  | `src/outside.rs` | Outside access: the server's names and its address from outside, what its name leads to, `rustfin outside-access` |
+  | `src/outside.rs` | Outside access: the server's names, the job that keeps the port open or closes it, its file `outside-access.json`, what the name leads to, its route, `rustfin outside-access` |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
   | `src/accounts.rs` | Accounts of people and households, libraries, and every change to who may do what |
   | `src/households.rs` | Adding a household, the picker, opening and leaving a profile, PINs |
@@ -94,7 +94,7 @@ docker build -t rustfin docker
   | `src/clock.rs` | The time, which tests can move |
   | `src/testing.rs` | For tests of routes: a server with a real database, a first admin (or none yet) and a clock to move |
   | `src/visitor.rs` | Who is asking: address, HTTPS, and home, outside or not sure |
-  | `src/router.rs` | This machine's place in its network, whether the home shares its IPv4 address, and asking the router to open, renew and close a port |
+  | `src/router.rs` | This machine's place in its network, whether the home shares its IPv4 address, and each way to ask the router to open, renew and close a port |
   | `src/live.rs` | `/v1/live`, the live updates |
   | `src/web.rs` | The web app's files, with their own headers: every address outside `/v1`, `/s` and `/health` |
   | `src/jobs.rs` | Scheduled jobs, saved in the `jobs` table, and their routes |
@@ -127,7 +127,7 @@ docker build -t rustfin docker
   | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
   | `e2e/` | The app in Chromium, Firefox and WebKit, against the real server. `server.ts` starts one: `server` is shared and set up, a test that changes something takes `testAlone`, which starts its own. `Server.proxy()` shows it at an address at home, on plain `http://` |
 
-- `scripts/`: checks that both CI and people run. `stand-ins.py` takes the place of Cloudflare, public DNS and Let's Encrypt in `check-https.sh`.
+- `scripts/`: checks that both CI and people run. `stand-ins.py` takes the place of Cloudflare, public DNS and Let's Encrypt in `check-https.sh` and `made-up-home.sh`.
 - `docs/guides/`: how owners set something up. Only steps that were tried. One that still has to be tried says so until it is.
 - `docker/` — the image, and the test that runs it the way owners would.
 - `docs/` — project docs. `docs/plan/` holds the plan diagrams.
@@ -222,7 +222,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 
 ## Requests to the internet
 
-The server makes one by itself: the look for updates. With a name and a token for HTTPS it also asks the DNS host, Let's Encrypt and `1.1.1.1`. All addresses are fixed in the code and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
+The server makes one by itself: the look for updates. With a name and a token for HTTPS it also asks the DNS host, Let's Encrypt and `1.1.1.1`, and with outside access `1.1.1.1` and the router at home. No test may start the program with outside access `on` or `by_hand` outside the made-up homes: it would ask the real router. All addresses are fixed in the code and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
 
 ## HTTPS and DNS
 
@@ -231,6 +231,16 @@ The server makes one by itself: the look for updates. With a name and a token fo
 - `Outside` in `outside.rs` says which names are the server's own, the address links start with, and what the name `leads` to. `wanted` in `https.rs` makes the DNS records from that. `Visitors` never gets that address: only `http.public_address` makes a visit on the plain port count as HTTPS.
 - A request that came through the HTTPS port has `OverHttps`. Ask `Visitor::https`, which also knows about proxies.
 - `check-https.sh` runs the program as it is. Never add a setting or a variable only for a test: change what is around the program, as its names, addresses and trusted certificates.
+
+## Outside access
+
+- Only `outside.rs` asks the router for something, through `router.rs`. Everything that is open, or may be because an answer got lost, is in `outside-access.json` **before** the router hears of it: `Opening::renew` calls `write_down` right before each request. A crash or a stop may never leave an opening that nobody knows.
+- Never say "closed" or drop an opening from the file unless the router said so or its time is over. Without an end (`ends_at` is none) only the router's word counts.
+- Two openings for the same port on the same line are one on the router, so `State::unused` leaves out what is beside the one in use.
+- What has to be true before anything is opened is in `Outside::missing` and `Outside::dns_is_right`. The first also counts while a port is open.
+- By hand the router gets no UPnP, PCP or NAT-PMP request. `made-up-home.sh` counts them.
+- A stop closes the port beside the requests and jobs that end, within 8 seconds. The DNS stays as it is, and after a start the name leads where the file says until the job has looked.
+- A new rule needs a case in `made-up-home.sh`: write a function and add it to the list at the end of the script.
 
 ## Adding a screen
 

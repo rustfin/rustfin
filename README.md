@@ -36,7 +36,7 @@ cargo run -- setup-code                # show the setup code again
 cargo run -- recover-admin alex        # let an admin back in, or make the first one
 cargo run -- backup                    # make a backup, see docs/backup.md
 cargo run -- https                     # set up HTTPS at home, see docs/guides/https.md
-cargo run -- outside-access on         # let people in from outside your home, also by-hand and off
+cargo run -- outside-access on         # let people in from outside your home, see docs/guides/outside-access.md
 ```
 
 **First start:**
@@ -65,7 +65,7 @@ Several people can share a TV through a household. An admin adds one through `/v
 
 An admin's password has at least 15 characters, everyone else's at least 8, and neither may be easy to guess.
 
-An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates, playing titles and, for an admin, listing and starting jobs, seeing whether there is an update and how HTTPS is doing, and seeing and stopping what is being played. Everything else needs a sign-in.
+An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries, their own settings, live updates, playing titles and, for an admin, listing and starting jobs, seeing whether there is an update and how HTTPS and outside access are doing, and seeing and stopping what is being played. Everything else needs a sign-in.
 
 Playing works through `/v1` too, but there are no titles to play yet. An app starts one with `startPlayback` and gets an address with a video pass in it, which a player, TV or Chromecast can open without signing in. Whoever has that address can watch that one title until the pass ends: when the person stops, signs out, leaves their profile or may not watch it any more, after 2 hours without use, and after 24 hours at the latest. A film sent to a Chromecast goes on when someone else is picked on the phone it came from. Admins see who is watching what through `/v1/playback`, and can stop it. If you use a reverse proxy, turn its log off for addresses that start with `/s/`: they hold the passes.
 
@@ -84,7 +84,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `https.dns_host` | `cloudflare` | Where the domain's DNS is: `cloudflare`, or one that nobody has tried yet: `bunny`, `desec`, `digitalocean`, `gandi` or `hetzner` |
 | `https.certificate`, `https.key` | none | Files of your own instead of a certificate from Let's Encrypt, in PEM form. Set both. New ones in the same place count within the hour |
 | `https.home_address` | found by itself | This machine's IPv4 address at home, where `https.name` should lead. Set it in Docker, unless you use host networking |
-| `https.outside_access` | `off` | `on`: the server asks your router to let `https.port` in, so that people can reach it from outside your home. `by_hand`: you open that port on the router yourself, and the server asks the router for nothing. Both need `https.name`, and use a second name beside it: `tv-home.example.com` for `tv.example.com`. `rustfin outside-access on`, `by-hand` or `off` sets it too |
+| `https.outside_access` | `off` | `on`: the server asks your router to let `https.port` in, so that people can reach it from outside your home. `by_hand`: you open that port on the router yourself, and the server asks the router for nothing. Both need `https.name`, and use a second name beside it: `tv-home.example.com` for `tv.example.com`. `rustfin outside-access on`, `by-hand` or `off` sets it too. See the [outside access guide](docs/guides/outside-access.md) |
 | `folders.config` | `~/.config/rustfin` | Database, settings, secrets and logs, and the data that the last restore replaced. Must be on a local disk |
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time |
@@ -120,6 +120,7 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 | `https_not_working` | HTTPS is set up and doesn't work, or the DNS record of its name isn't right. `problem` says why, and the message what to do. Trouble with getting the next certificate is only in `GET /v1/https` while the one in use is good, unless you have to act: then it is about your own files or the folder `secrets`. See the [HTTPS guide](docs/guides/https.md#when-it-doesnt-work) |
 | `certificate_ends_soon` | Less than a fifth of the certificate's life is left, or less than 14 days, whichever is less. The server renews its own long before that, so `GET /v1/jobs` says what goes wrong. Put new files of your own in the same place |
 | `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name` to the server's address. Allow the name in the router's "DNS rebinding protection". The server only looks once a record it made is an hour old |
+| `outside_access_not_working` | Outside access is on, and nobody gets in from outside. `problem` says why, and the message what to do. `rustfin outside-access status` also shows what the router answered. The log says it when it is found. While setup isn't finished or HTTPS doesn't work there is no such warning. See the [outside access guide](docs/guides/outside-access.md#when-it-doesnt-work) |
 | `security_update` | Update the server |
 | `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |
 
@@ -133,15 +134,18 @@ To switch it off, set `updates.check` to `false` and restart. Then no request is
 
 ### Who else the server talks to
 
-Nobody, unless you set `https.name` and give it a token. Then:
+Nobody, unless you set `https.name`. Then, the first three only with a token:
 
 | Who | When | What they see |
 |---|---|---|
 | Your DNS host | At every start, every hour, when the address at home changes, for each new certificate, when you save a token, and again soon after something went wrong | The token, the server's name and its address at home. Anyone who knows the name can look that address up |
 | Let's Encrypt | When a certificate is due, and every 6 hours to ask whether it is | Your internet address and `*.` with your domain, not the server's name. Every certificate is on a public list, with your domain |
 | Cloudflare's public DNS (`1.1.1.1`) | For up to 2 minutes for each new certificate | A look for `_acme-challenge.` with your domain |
+| Cloudflare (`https://1.1.1.1/cdn-cgi/trace`) | Every 5 minutes while `https.outside_access` is `on` or `by_hand` | Your internet address, which is what the server asks for |
 
-Requests to the DNS host and to `1.1.1.1` go through a proxy if `HTTPS_PROXY` is set. Those to Let's Encrypt don't.
+With outside access the DNS host gets your public address too, and anyone who knows the server's name can look it up. While it is `on`, the server also asks your own router.
+
+Requests to the DNS host and to Cloudflare's public DNS go through a proxy if `HTTPS_PROXY` is set. Those to Let's Encrypt and for your internet address don't.
 
 ## License
 

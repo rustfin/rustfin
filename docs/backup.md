@@ -117,7 +117,7 @@ That is a restore too: everyone is signed out again, and what was taken away in 
 
 ### What stays with the machine
 
-The address and port, the folders, `http.public_address`, `http.trusted_proxies`, `http.home_networks`, all of `https` with its certificate and token, and `ffmpeg_path` stay as they are. On a new machine, set them there.
+The address and port, the folders, `http.public_address`, `http.trusted_proxies`, `http.home_networks`, all of `https` with its certificate and token, what the server opened on the router, and `ffmpeg_path` stay as they are. On a new machine, set them there.
 
 ### Which backups work
 
