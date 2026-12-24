@@ -90,7 +90,7 @@ Hairpin: not over IPv4, as expected with a shared address. Over IPv6 the same na
 
 - The public address comes from Cloudflare's trace page in place of a separate IP-echo service, so check T8-g ("nothing but the DNS host and the certificate authority was contacted") can pass.
 - The hairpin test is run by the server itself as well as by the phone.
-- The outside link survives failed tries, so the maintainer can open it on Wi-Fi by mistake and try again on mobile data.
+- The outside link survives failed tries, so the maintainer can open it on Wi-Fi by mistake and try again on mobile data. That holds over IPv4 only.
 
 ## Before the sitting (agents)
 
