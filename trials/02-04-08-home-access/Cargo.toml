@@ -1,0 +1,29 @@
+# Throwaway prototype for stage 0 trials 2 (HTTPS at home), 4 (casting through video passes) and 8 (outside access). Never promote into crates/.
+[package]
+name = "trial-home-access"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# Its own workspace, so it never joins (or breaks) the main Cargo workspace.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+clap = { version = "4", features = ["derive"] }
+crab_nat = "0.8"
+igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
+instant-acme = { version = "0.8", default-features = false, features = ["ring", "hyper-rustls", "rcgen"] }
+qrcode = { version = "0.15", default-features = false }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
