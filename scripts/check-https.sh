@@ -365,6 +365,8 @@ touch say-no-with-200
 start env
 sign_in
 until_ok "a warning" warns dns_host_refused
+is "a token that can't change anything is not saved" "$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "http://$home_address:8420/v1/https/dns-token" \
+  -H "Authorization: Bearer $admin" --json "{\"token\": \"$token\"}")" 409
 rm say-no-with-200
 touch fail-after-work
 until_ok "the jobs end" is_idle
@@ -376,7 +378,13 @@ is "the name leads here" "$(records $name A)" "$home_address"
 say "without a name its record goes"
 v1 PATCH settings/https.name '{"value": null}' >/dev/null
 stop
+touch say-no-with-200
 start env
+sign_in
+until_ok "a warning while it is still there" warns dns_host_refused
+rm say-no-with-200
+until_ok "the jobs end" is_idle
+job "keep the server's name right"
 until_ok "the record is gone" leads_to ""
 stop
 

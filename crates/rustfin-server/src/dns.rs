@@ -213,6 +213,7 @@ impl Dns {
         let of_kind = match kind {
             "A" => DnsRecordType::A,
             "AAAA" => DnsRecordType::AAAA,
+            "TXT" => DnsRecordType::TXT,
             _ => DnsRecordType::CNAME,
         };
         let listed = match &self.client {
@@ -225,6 +226,8 @@ impl Dns {
             DnsRecord::A(address) => Some(Record::new(name, kind, address)),
             DnsRecord::AAAA(address) => Some(Record::new(name, kind, address)),
             DnsRecord::CNAME(to) => Some(Record::new(name, kind, to)),
+            // Some DNS hosts show the quotes around it.
+            DnsRecord::TXT(text) => Some(Record::new(name, kind, text.trim_matches('"'))),
             _ => None,
         };
         Ok(listed.into_iter().filter_map(read).collect())
@@ -247,35 +250,49 @@ impl Dns {
             #[cfg(test)]
             Client::StandIn(host) => host.add(name, content),
         };
-        // A text stays on the list: nobody else makes one with our value.
-        if record.kind == "TXT" || done.as_ref().is_err_and(|error| !is_refusal(error)) {
-            return done.map_err(trouble);
-        }
-        // Only a look tells. The library asks again after an HTTP 503, and is refused if the first time had
-        // worked after all. And it takes every status 200 for a yes, also with `"success": false`.
-        let mut looks = if done.is_ok() { LOOKS_AFTER_A_YES } else { 1 };
-        let found = loop {
-            let found = self.list(&record.name, &record.kind).await;
-            looks -= 1;
-            if looks == 0 || found.as_ref().is_ok_and(|found| found.contains(record)) {
-                break found;
-            }
-            tokio::time::sleep(BETWEEN_LOOKS).await;
+        let refused = match done {
+            Err(error) if !is_refusal(&error) => return Err(trouble(error)),
+            // A text stays on the list: nobody else makes one with our value.
+            Err(error) if record.kind == "TXT" => return Err(trouble(error)),
+            // The library asks again after an HTTP 503, and is refused if the first time had worked after all.
+            Err(error) => Some(trouble(error)),
+            Ok(()) => None,
         };
-        let refused = done.err().map(trouble);
-        // Without an answer it stays unsure, and the next look tells.
-        let found = match found {
-            Ok(found) => found,
+        let is_there = match self.becomes(record, true, refused.is_none()).await {
+            Ok(is_there) => is_there,
+            // Without an answer it stays unsure, and the next look tells.
             Err(silent) => return Err(refused.unwrap_or(silent)),
         };
-        if found.contains(record) {
+        if is_there {
             return Ok(());
         }
-        // Or it would count as ours when the owner makes it by hand.
-        self.forget(record).await?;
+        if record.kind != "TXT" {
+            // Or it would count as ours when the owner makes it by hand.
+            self.forget(record).await?;
+        }
         Err(refused.unwrap_or_else(|| {
             Trouble::new(Problem::DnsHostRefused, "yes, but the record is not there")
         }))
+    }
+
+    /// Whether the record is there after a change, or gone. Only a look tells: the library takes every status
+    /// 200 for a yes, also with `"success": false`. After a yes it looks more than once, because a list can lag.
+    async fn becomes(
+        &self,
+        record: &Record,
+        there: bool,
+        after_a_yes: bool,
+    ) -> Result<bool, Trouble> {
+        let mut looks = if after_a_yes { LOOKS_AFTER_A_YES } else { 1 };
+        loop {
+            let found = self.list(&record.name, &record.kind).await;
+            let found = found.map(|found| found.contains(record));
+            looks -= 1;
+            if looks == 0 || found.as_ref().is_ok_and(|found| *found == there) {
+                return found;
+            }
+            tokio::time::sleep(BETWEEN_LOOKS).await;
+        }
     }
 
     async fn forget(&self, record: &Record) -> sqlx::Result<()> {
@@ -310,7 +327,13 @@ impl Dns {
                     kind = record.kind,
                     "a DNS record that this server made is for a domain that the token can't reach any more: if it is still there, remove it at the DNS host"
                 ),
-                done => done?,
+                done => {
+                    done?;
+                    if self.becomes(record, false, true).await? {
+                        let said = "yes, but the record is still there";
+                        return Err(Trouble::new(Problem::DnsHostRefused, said));
+                    }
+                }
             }
         }
         Ok(self.forget(record).await?)
@@ -981,6 +1004,24 @@ mod tests {
         dns.keep(&wanted, 3).await.unwrap();
         dns.keep(&[], 4).await.unwrap();
         assert_eq!(host.has(), at_name("192.168.1.10"));
+
+        // Nor is a token good that can only read.
+        assert!(dns.try_out(NAME, &wanted).await.is_ok());
+        *host.lies.lock().unwrap() = true;
+        let tried = dns.try_out(NAME, &wanted).await.map(drop);
+        assert_eq!(kind(tried), Some(Problem::DnsHostRefused));
+    }
+
+    #[tokio::test]
+    async fn a_record_that_was_not_removed_is_still_ours() {
+        let (_folder, host, dns) = dns().await;
+        dns.keep(&[a("192.168.1.10")], 1).await.unwrap();
+        *host.lies.lock().unwrap() = true;
+        let done = kind(dns.keep(&[], 2).await);
+        assert_eq!(done, Some(Problem::DnsHostRefused));
+        *host.lies.lock().unwrap() = false;
+        dns.keep(&[], 3).await.unwrap();
+        assert_eq!(host.has(), []);
     }
 
     #[tokio::test]
