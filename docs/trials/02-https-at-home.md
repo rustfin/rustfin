@@ -2,7 +2,7 @@
 
 **Question:** can a home server get a certificate every device trusts, including a Chromecast, with no service run by the project? And which way of pointing a name at the server survives the router's DNS-rebinding protection?
 
-**Status:** prototype built and tested on its own. The device half is **waiting for device session**. The checklist is at the end.
+**Status:** passed on a real iPhone (2026-12-23, see [Device results](#device-results)). The Chromecast part is still open and is done before stage 3 starts.
 
 Prototype: [`trials/02-04-08-home-access/`](../../trials/02-04-08-home-access/). Trials 4 and 8 use the same binary.
 
@@ -17,6 +17,29 @@ Prototype: [`trials/02-04-08-home-access/`](../../trials/02-04-08-home-access/).
 - Every record is "DNS only" (`proxied: false`). Cloudflare's proxy is never used for video.
 - `serve` answers HTTPS on port 8443 with the test page and the test stream. `--http-addr` adds the same app over plain HTTP, for check T2-d.
 - The request log shows, per request, the client address, the hostname used, whether a cookie came with it, the status and the user agent. That shows which device fetched what, and over which name.
+
+## Device results
+
+2026-12-23, one home network, iPhone with iOS 27.3 at home on Wi-Fi, a router from the internet provider.
+
+| Hostname | iPhone | Chromecast |
+| --- | --- | --- |
+| A (public record to LAN IPv4) | pass | open |
+| B (global IPv6) | pass | open |
+| C (router's local record) | not run: A and B work here, so nobody needs it | open |
+
+| Check | Result |
+| --- | --- |
+| T2-a | Pass on A and B. No warning. |
+| T2-b | Pass on A and B. The stream plays over HTTPS. |
+| T2-e | This router has no DNS-rebinding protection: its DNS server gives the LAN address for A. So what protection does to A was not measured. |
+| T2-f | Pass. The page opens full screen from the Home Screen. |
+| T2-c, T2-d, T2-g | Open: they need the Chromecast. |
+
+- The iPhone opened the links in Chrome, its default browser, not in Safari. Both use the phone's own web engine and its list of trusted certificates, so the result should be the same. Safari itself was not tried.
+- The production certificate from Let's Encrypt (one wildcard, DNS-01) was made ahead of time and worked at once on both names.
+
+**What it means for piece 10:** a public name that points at the LAN address is the first choice, because it needs nothing from the router. A second name, or a second record, for the global IPv6 address also works at home. A router with rebinding protection drops the first one; the server can find that out by asking the router's DNS server for its own name, and then says so.
 
 ## What is ready
 
@@ -40,7 +63,7 @@ Prototype: [`trials/02-04-08-home-access/`](../../trials/02-04-08-home-access/).
 4. Host `receiver/index.html` on Cloudflare Pages (static, no video goes through it).
 5. On the server: make sure the computer's own firewall lets the home network reach TCP 8443 and 8080. Agents do not change it for the maintainer.
 
-## Maintainer checklist for the sitting
+## Maintainer checklist for the sitting (the iPhone part is done)
 
 Kit: router admin login, iPhone, Chromecast with Google TV (4K), a laptop with Chrome, the server.
 

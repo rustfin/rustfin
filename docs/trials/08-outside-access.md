@@ -2,7 +2,7 @@
 
 **Question:** can an owner reach their server from outside the home, over HTTPS, with no relay run by the project? Can the server tell when that is impossible (CGNAT) and say so in plain words?
 
-**Status:** prototype built and tested on its own. The device half is **waiting for device session**. The checklist is at the end.
+**Status:** passed over IPv6 on a home whose provider shares one IPv4 address between homes (2026-12-23, see [Device results](#device-results)). Opening an IPv4 port has not been tried on a home where that is possible.
 
 Prototype: [`trials/02-04-08-home-access/`](../../trials/02-04-08-home-access/), the `net` command. It reuses trial 2's certificate and server.
 
@@ -29,6 +29,48 @@ The recommended route is a port mapping on the owner's router, the owner's own d
 6. **DDNS.** The outside name (`<random label>.<trial domain>`) is pointed at the public address through the Cloudflare API, DNS only. While running, it checks every 30 seconds and corrects the record if the public address changed or someone edited it.
 7. **The outside check.** With `--cert-dir`, it starts the HTTPS server and prints a one-time link and a QR code in the terminal: `https://<outside name>:<port>/check?token=<token>`. The phone opens it on mobile data. The page calls `/ping?token=...`. The server passes it only if the request came from a public address that is not the home's own public address. A failed try (from Wi-Fi, or looped back) does not use up the link; a pass does.
 8. **Hairpin.** The server calls its own outside name through the public address. If the answer comes back, the router loops traffic back inside, and home devices can use the outside name too.
+
+## Device results
+
+2026-12-23, one home network: a router from the internet provider with UPnP, NAT-PMP and PCP on as delivered, a global IPv6 address, and an iPhone on mobile data.
+
+**IPv4 can't work here, and the prototype said the wrong thing.** The provider shares the public address, but the router doesn't say so in the way the verdict table expects. `net` answered "unknown: turn on UPnP", while UPnP was on. What gave it away, all of it read only:
+
+| Question | Answer on this home |
+| --- | --- |
+| UPnP `GetStatusInfo` and `GetExternalIPAddress` | "Connected", with an **empty** address |
+| NAT-PMP, public address request | Result 3, "network failure" |
+| A ping to the home's public address with a TTL of 1 | The router answers "time to live exceeded". A router that has this address itself would answer the ping |
+| The next hop that answers | A private `10.x` address |
+
+The TTL check needs no help from the router's settings, so it also works with UPnP off.
+
+**IPv6 works.** The router blocks everything from outside by default. Over PCP it opened one TCP port to one address for a limited time (2 minutes at least, also when asked for less), without a change in its settings ([`ipv6-port.py`](../../trials/02-04-08-home-access/ipv6-port.py)). UPnP can't do that on this router: it lacks the service for IPv6 openings.
+
+| Check | Result |
+| --- | --- |
+| Before the request, from a server outside | Page and ping time out |
+| After it, from the same server | Page with a valid certificate; 1.3 MB pieces of the stream in 0.4 to 0.8 seconds |
+| After ending it (a lifetime of 0) | Times out again |
+
+| Check | Result |
+| --- | --- |
+| T8-a | Pass over IPv6. Not possible over IPv4 on this home. |
+| T8-b | Pass over IPv6: over a minute, no stall, as the maintainer saw it. |
+| T8-c | **Fail:** "unknown" in place of "your provider shares the address". The hotspot run was not done. |
+| T8-d | Not run with UPnP switched off. With the router's answer blocked by a firewall, `net` printed its message and went on. |
+| T8-e | Pass: a wrong record was put right after 30 seconds. |
+| T8-f | Pass: the one-time link said PASS on mobile data and "used" after that. |
+| T8-g | Pass: the only outside contact while running was Cloudflare, the DNS host. |
+
+Hairpin: not over IPv4, as expected with a shared address. Over IPv6 the same name works at home and outside, because it is the server's own address both times.
+
+**What it means for piece 10**
+
+- Look for a shared address with the four checks above, not with the router's outside address alone.
+- Offer IPv6 when the home has a global address: ask over PCP for an opening, renew it before it ends, and keep the outside name's AAAA record right. IPv4 stays the first choice where the home has an address of its own, because every network can reach it.
+- A home that is only open over IPv6 can't be reached from a network without IPv6. Most mobile networks have it; many offices and hotels don't (from memory, not measured). The outside check has to say that, and the Tailscale guide stays for those cases.
+- One home and one router model is one sample. Whether other routers open IPv6 ports over PCP is unknown.
 
 ## What is ready
 

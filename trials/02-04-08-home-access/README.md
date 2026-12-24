@@ -15,6 +15,8 @@ One binary, `trial-home-access`, with four commands:
 | `serve` | HTTPS on port 8443 (axum and rustls): the test page, a 10 minute HLS test stream through video passes, `/status`, and a request log. `--http-addr` adds a plain HTTP listener for the "plain HTTP on a Chromecast" check. |
 | `net` | Network check: the router's outside address over UPnP, the public address from outside, a CGNAT verdict in plain words, a port mapping (UPnP, then PCP or NAT-PMP), a DDNS update of the outside name, a one-time outside-check link and QR code, and a hairpin test. |
 
+`ipv6-port.py` asks a router over PCP to let one port in over IPv6. The binary can't do that; trial 8 needed it on a home with a shared IPv4 address.
+
 The Cast receiver page is in [`receiver/`](receiver/). It is static and needs HTTPS hosting (Cloudflare Pages, later). It plays the HLS URL the sender gives it and writes a log on the TV screen.
 
 The video is made by FFmpeg from `testsrc2` and a sine tone, with a big timecode. The HLS code is taken from the trial 1 prototype, without subtitles.
