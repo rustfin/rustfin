@@ -42,7 +42,7 @@ use crate::{
     db,
     dns::{self, Dns, Record},
     edit_settings::Running,
-    http,
+    http, jobs,
     logging::{Secret, redact},
     logs,
     record::replace_file,
@@ -74,10 +74,9 @@ const BETWEEN_LOOKS: Duration = Duration::from_secs(5);
 const LARGEST_DNS_ANSWER: usize = 64 * 1024;
 const ASK_LETS_ENCRYPT_EVERY: i64 = 6 * HOUR;
 const ASK_DNS_HOST_EVERY: i64 = HOUR;
-/// How far this machine's clock may be behind.
-const WRONG_CLOCK: i64 = HOUR;
 /// How long after a change of the record other DNS servers can still have the old one.
 const NAME_SPREADS_IN: i64 = HOUR;
+const NO_SUCH_ACCOUNT: &str = "urn:ietf:params:acme:error:accountDoesNotExist";
 
 /// What keeps HTTPS from working.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
@@ -86,13 +85,13 @@ const NAME_SPREADS_IN: i64 = HOUR;
 pub enum Problem {
     /// The server can't listen on `https.port`.
     PortNotFree,
-    /// There is a name, but no token for its DNS and no certificate from the owner.
+    /// There is a name, but no token for the DNS host in `https.dns_host` and no certificate from the owner.
     NoDnsToken,
     /// The DNS host doesn't take the token.
     DnsTokenRefused,
     /// The DNS host has no such domain for this token.
     DomainNotFound,
-    /// Someone else made a DNS record at the server's name.
+    /// There is a DNS record at the server's name that isn't exactly one the server made.
     NameTaken,
     /// The DNS host refused something else.
     DnsHostRefused,
@@ -118,7 +117,7 @@ impl Problem {
                 "The server can't listen on the port in https.port, so HTTPS is off. Stop the program that uses this port, or set https.port to another one, then restart the server."
             }
             Self::NoDnsToken => {
-                "HTTPS has a name, but no token for its domain's DNS, so the server can't get a certificate. Run `rustfin https`, or set https.certificate and https.key to files of your own."
+                "HTTPS has a name, but no token for the DNS host in https.dns_host, so the server can't get a certificate. Run `rustfin https`, or set https.certificate and https.key to files of your own. If you wrote the file `dns-token` yourself, its second line has to name that DNS host."
             }
             Self::DnsTokenRefused => {
                 "The DNS host refuses the token. Make a new one there that may read and change the DNS records of your domain, then run `rustfin https`."
@@ -127,7 +126,7 @@ impl Problem {
                 "The DNS host has no domain for https.name that this token may change. Check the name and https.dns_host, and that the token is for this domain."
             }
             Self::NameTaken => {
-                "The name in https.name has a DNS record already that this server didn't make, so it changes nothing there. Remove that record, choose another name, or run `rustfin https` to let the server take it over."
+                "The name in https.name has a DNS record that this server didn't make, or that someone changed since. So the server changes nothing there, and gets no certificate if it has none. Remove that record, choose another name, or run `rustfin https` to let the server take it over."
             }
             Self::DnsHostRefused => {
                 "The DNS host refused a change to your domain's records. The jobs of HTTPS say what it answered."
@@ -338,7 +337,7 @@ fn save(secrets: &Path, name: &str, text: &str) -> Result<()> {
     reason = "it has to be saved for the DNS host"
 )]
 fn save_token(secrets: &Path, host: DnsHost, token: &Secret) -> Result<()> {
-    // With who it is for: after a change of `https.dns_host` it must not go to another company.
+    // With who it is for: see `Https::token`.
     save(
         secrets,
         TOKEN,
@@ -386,6 +385,10 @@ impl Https {
         self.now.lock().expect("no panic while locked")
     }
 
+    pub fn name(&self) -> Option<&str> {
+        self.settings.name.as_deref()
+    }
+
     pub fn is_on(&self) -> bool {
         self.settings.name.is_some() || self.settings.certificate.is_some()
     }
@@ -399,7 +402,8 @@ impl Https {
         self.now().certificate.is_some()
     }
 
-    /// Read each time, so a new one counts at once. None also if it is for another DNS host.
+    /// Read each time, so a new one counts at once. None also if the file doesn't say that it is for our DNS
+    /// host: it must not go to another company.
     fn token(&self) -> Result<Option<Secret>, Trouble> {
         let text = read(&self.secrets.join(TOKEN)).context("can't read the token for DNS");
         let Some(text) = text.map_err(Trouble::secrets)? else {
@@ -408,10 +412,7 @@ impl Https {
         let text = String::from_utf8_lossy(&text);
         let mut lines = text.lines().map(str::trim);
         let token = lines.next().unwrap_or_default();
-        // Someone who writes the file by hand can leave the host out.
-        let is_for_host = lines
-            .next()
-            .is_none_or(|host| host.is_empty() || host == self.settings.dns_host.to_string());
+        let is_for_host = lines.next() == Some(&*self.settings.dns_host.to_string());
         Ok(is_for_host.then(|| token.into()))
     }
 
@@ -486,7 +487,7 @@ impl Https {
             // Browsers would refuse these, and the ones in use can still be good.
             let new = Certificate::read(from, &chain)?;
             ensure!(
-                new.starts_at <= now + WRONG_CLOCK,
+                new.starts_at <= now,
                 "the certificate only counts from {} UTC",
                 clock::show(new.starts_at)
             );
@@ -567,6 +568,12 @@ impl Https {
         dns.remove_texts().await?;
         if !self.is_due(now).await {
             return Ok(());
+        }
+        if !self.has_certificate() {
+            // It would be for a name that doesn't lead here, and Let's Encrypt gives only a few a week. Without
+            // our address every record of someone else's counts.
+            dns.look_if_free(name, &self.wanted().unwrap_or_default())
+                .await?;
         }
         let made = timeout(LONGEST_ORDER, self.order(&dns, name)).await;
         let removed = dns.remove_texts().await;
@@ -656,6 +663,14 @@ impl Https {
         let account = self.account().await?;
         let all = [Identifier::Dns(format!("*.{}", dns::domain(name)))];
         let order = account.new_order(&NewOrder::new(&all)).await;
+        if let Err(instant_acme::Error::Api(problem)) = &order
+            && problem.r#type.as_deref() == Some(NO_SUCH_ACCOUNT)
+        {
+            // The next try makes another one.
+            let forgotten =
+                remove_file(&self.secrets.join(ACCOUNT)).context("can't forget the account");
+            forgotten.map_err(Trouble::secrets)?;
+        }
         let mut order = order.map_err(Trouble::acme)?;
         let mut proofs = order.authorizations();
         while let Some(proof) = proofs.next().await {
@@ -668,7 +683,7 @@ impl Https {
                 .ok_or_else(|| Trouble::new(Problem::CertificateRefused, "no DNS challenge"))?;
             let value = challenge.key_authorization().dns_value();
             let text = Record::new(&dns::challenge_name(name), "TXT", value);
-            dns.add_text(&text).await?;
+            dns.add(&text).await?;
             wait_for_public_dns(&text).await;
             challenge.set_ready().await.map_err(Trouble::acme)?;
         }
@@ -706,7 +721,7 @@ impl Https {
         };
         for record in &wanted {
             // None: it isn't ours, so nobody knows since when it is there.
-            let changed_at = dns::changed_at(&app.db, record).await?;
+            let changed_at = dns::changed_at(&app.db, self.settings.dns_host, record).await?;
             if changed_at.is_none_or(|at| now - at >= NAME_SPREADS_IN)
                 && !leads_to(&record.name, &wanted).await
             {
@@ -734,7 +749,8 @@ impl Https {
         if asked_at.is_some_and(|at| (0..ASK_DNS_HOST_EVERY).contains(&(now - at))) {
             return Ok(wanted);
         }
-        let is_settled = asked_at.is_some() || dns::is_settled(&app.db, &wanted).await?;
+        let is_settled =
+            asked_at.is_some() || dns::is_settled(&app.db, self.settings.dns_host, &wanted).await?;
         match dns.keep(&wanted, now).await {
             // As far as we know the records are right, so it only shows in the list of jobs.
             Err(trouble) if is_settled && trouble.problem == Some(Problem::DnsHostSilent) => {
@@ -990,7 +1006,7 @@ async fn set_token(
     if let Some(name) = &https.settings.name {
         let tried = async {
             let dns = Dns::new(https.settings.dns_host, token.clone(), app.db.clone())?;
-            dns.try_out(name).await
+            dns.try_out(name, &[]).await
         };
         let tried = timeout(LONGEST_TRY, tried).await;
         let tried = tried.unwrap_or_else(|_| Err(Problem::DnsHostSilent.into()));
@@ -1079,7 +1095,7 @@ If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/rep
             println!("  {kind} {content}");
         }
         let answer = ask(
-            "Type yes to let the server replace them when it starts again. Anything else stops here: ",
+            "Type yes to let the server replace them once it runs with this name. Anything else stops here: ",
         )?;
         if answer != "yes" {
             println!("Nothing was changed.");
@@ -1097,7 +1113,9 @@ If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/rep
     note(&db, What::SettingChanged, "https.name").await?;
     save_token(&secrets(config), settings.https.dns_host, &token)?;
     note(&db, What::DnsTokenSet, "").await?;
-    dns::take_over(&db, &others).await?;
+    dns::take_over(&db, settings.https.dns_host, &others).await?;
+    // It just worked with the DNS host, so the server needn't wait because of what failed before.
+    jobs::make_due(&db, RENEW).await?;
     db.close().await;
     println!(
         "Saved. Restart the server: it then gets its certificate, which takes a few minutes. After that, open {}",
@@ -1118,14 +1136,8 @@ async fn try_out(
     db: &SqlitePool,
 ) -> Result<(Option<Record>, Vec<Record>)> {
     let dns = Dns::new(settings.dns_host, token.clone(), db.clone())?;
-    let mut others = dns.try_out(name).await?;
-    dns::keep_others(db, &mut others).await?;
     let wanted = home_address(settings).map(|home| Record::new(name, "A", home));
-    if let [other] = &others[..]
-        && wanted.as_ref() == Some(other)
-    {
-        others.clear();
-    }
+    let others = dns.try_out(name, wanted.as_slice()).await?;
     Ok((wanted, others))
 }
 
@@ -1161,15 +1173,16 @@ pub mod tests {
 
     /// A certificate that ends in so many days, and its key.
     pub fn made(name: &str, days: i64) -> (String, String) {
-        made_from(name, -60, days)
+        made_from(name, -60 * DAY, days * DAY)
     }
 
+    /// From and until so many milliseconds from now.
     fn made_from(name: &str, first: i64, last: i64) -> (String, String) {
         let key = KeyPair::generate().unwrap();
         let mut wanted = CertificateParams::new([name.to_owned()]).unwrap();
         let now = time::OffsetDateTime::from_unix_timestamp(clock::now() / SECOND).unwrap();
-        wanted.not_before = now + time::Duration::days(first);
-        wanted.not_after = now + time::Duration::days(last);
+        wanted.not_before = now + time::Duration::milliseconds(first);
+        wanted.not_after = now + time::Duration::milliseconds(last);
         let certificate = wanted.self_signed(&key).unwrap();
         (certificate.pem(), key.serialize_pem())
     }
@@ -1270,7 +1283,9 @@ pub mod tests {
         let admin = server.admin().await;
         for (pair, is_good) in [
             (made("tv.example.com", 30), true),
-            (made_from("tv.example.com", 5, 90), false),
+            (made_from("tv.example.com", 5 * DAY, 90 * DAY), false),
+            // Soon is not yet: browsers refuse it until then.
+            (made_from("tv.example.com", HOUR / 2, 90 * DAY), false),
             (made("nas.example.net", 60), false),
             (made("*.example.com", 40), true),
         ] {
@@ -1285,17 +1300,19 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_is_only_for_the_dns_host_it_was_saved_for() {
+    async fn a_token_is_only_for_the_dns_host_its_file_names() {
         let mut settings = named("tv.example.com");
-        for (text, for_bunny) in [
-            ("token\ncloudflare\n", false),
-            ("token\nbunny\n", true),
-            ("token\n", true),
+        for text in [
+            "token\ncloudflare\n",
+            "token\nbunny",
+            "token\n",
+            "token\n\n",
         ] {
-            for (host, is_for) in [
-                (DnsHost::Bunny, for_bunny),
-                (DnsHost::Cloudflare, !text.contains("bunny")),
+            for (host, line) in [
+                (DnsHost::Bunny, "\nbunny"),
+                (DnsHost::Cloudflare, "\ncloudflare"),
             ] {
+                let is_for = text.contains(line);
                 settings.dns_host = host;
                 let server = TestServer::with_https(&settings).await;
                 let https = &server.app.https;
@@ -1478,7 +1495,7 @@ pub mod tests {
         fs::write(secrets.join(CERTIFICATE), "MARKED-key").unwrap();
         let record = |name: &str| [Record::new(name, "A", "192.168.77.2")];
         let db = &server.app.db;
-        dns::take_over(db, &record("old.example.com"))
+        dns::take_over(db, DnsHost::Cloudflare, &record("old.example.com"))
             .await
             .unwrap();
         let name = server.back_up().await;
@@ -1500,7 +1517,8 @@ pub mod tests {
         assert_eq!(plan["type_again"], json!([]));
         let forget = sqlx::query("DELETE FROM dns_records");
         forget.execute(&server.app.db).await.unwrap();
-        dns::take_over(&server.app.db, &record("tv.example.com"))
+        let db = &server.app.db;
+        dns::take_over(db, DnsHost::Cloudflare, &record("tv.example.com"))
             .await
             .unwrap();
         let start = json!({"id": plan["id"]});
@@ -1511,7 +1529,7 @@ pub mod tests {
         assert!(secrets.join(CERTIFICATE).exists());
         // What the DNS host has from this machine now, and not what the backup says about one.
         let ours = dns::all(&mut server.app.db.acquire().await.unwrap()).await;
-        let ours: Vec<_> = ours.unwrap().into_iter().map(|row| row.0).collect();
+        let ours: Vec<_> = ours.unwrap().into_iter().map(|row| row.1).collect();
         assert_eq!(ours, ["tv.example.com"]);
 
         let admin = server.admin().await;
