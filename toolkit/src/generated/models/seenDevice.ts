@@ -5,7 +5,7 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
-import type { Over } from './over';
+import type { IpVersion } from './ipVersion';
 import type { Place } from './place';
 
 /**
@@ -14,5 +14,5 @@ import type { Place } from './place';
 export interface SeenDevice {
   /** Only `outside` passes the check and uses the link up. */
   from: Place;
-  over: Over;
+  over: IpVersion;
 }

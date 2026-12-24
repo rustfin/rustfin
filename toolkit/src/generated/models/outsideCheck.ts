@@ -5,7 +5,7 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
-import type { Over } from './over';
+import type { IpVersion } from './ipVersion';
 import type { Place } from './place';
 
 /**
@@ -19,7 +19,7 @@ export interface OutsideCheck {
      * @nullable
      */
   passed_at?: number | null;
-  passed_over?: Over | null;
+  passed_over?: IpVersion | null;
   /**
      * The last time someone opened the link and it didn't count. Milliseconds since 1970. None: never.
      * @nullable

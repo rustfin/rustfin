@@ -6,10 +6,10 @@
  * OpenAPI spec version: 1
  */
 
-export type Over = typeof Over[keyof typeof Over];
+export type IpVersion = typeof IpVersion[keyof typeof IpVersion];
 
 
-export const Over = {
+export const IpVersion = {
   ipv4: 'ipv4',
   ipv6: 'ipv6',
 } as const;

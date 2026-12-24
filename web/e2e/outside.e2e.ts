@@ -1,0 +1,182 @@
+// The page of an outside check, for a device at home, one outside, and one that gets no answer.
+import { expect, type Page } from "@playwright/test";
+import type { Client } from "@rustfin/toolkit";
+import {
+  button,
+  COMPUTER,
+  expectAccessible,
+  PHONE,
+  problem,
+  reachedByArrows,
+  testAlone,
+  title,
+  TV,
+} from "./server.ts";
+
+const SERVER = "https://films.example.com";
+const ANSWER = "**/v1/outside-access/check/answer";
+/** Where a visitor comes from, as a proxy tells it. */
+const AT_HOME = "192.168.1.7";
+const OUTSIDE = "198.51.100.7";
+const OUTSIDE_IPV6 = "2001:db8:7::7";
+const TAILSCALE = "100.100.1.7";
+
+const test = testAlone.extend<{ app: Client }>({
+  app: [
+    async ({ own }, use) => {
+      await own.claim();
+      await own.stop();
+      own.settings = {
+        RUSTFIN_HTTP__PUBLIC_ADDRESS: SERVER,
+        RUSTFIN_HTTP__TRUSTED_PROXIES: "127.0.0.1",
+      };
+      await own.start();
+      await use(await own.app());
+    },
+    { auto: true },
+  ],
+});
+
+const comeFrom = (page: Page, address: string) =>
+  page.setExtraHTTPHeaders({ "X-Forwarded-For": address, "X-Forwarded-Proto": "https" });
+
+/** Starts a check, and returns the part of its link after the server's address. */
+async function newLink(app: Client) {
+  const made = await app.startOutsideCheck();
+  if (made.status !== 201) throw new Error(made.data.error);
+  expect(made.data.address).toContain(`${SERVER}/outside-check#rf_o_`);
+  return made.data.address.slice(SERVER.length);
+}
+
+/** A page of its own each time: the same address with another secret loads nothing by itself. */
+async function open(page: Page, link: string) {
+  await page.goto("about:blank");
+  await page.goto(link);
+}
+
+test("a try from home leaves the link open, and the first one from outside uses it up", async ({
+  page,
+  app,
+}) => {
+  const link = await newLink(app);
+  await comeFrom(page, AT_HOME);
+  await open(page, link);
+  await expect(title(page)).toHaveText("This device is at home");
+  await expect(problem(page)).toContainText("Your link still works.");
+  await expect(page).toHaveURL("/outside-check");
+  await button(page, "Try again").click();
+  await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
+  await comeFrom(page, OUTSIDE);
+  await button(page, "Try again").click();
+  await expect(title(page)).toHaveText("It works");
+  await expect(title(page)).toBeFocused();
+  await expect(page.getByText("IPv6")).toHaveCount(0);
+  const check = await app.getOutsideCheck();
+  expect(check.data).toMatchObject({ tried_from: "home", passed_over: "ipv4" });
+  await page.getByRole("link", { name: "Open Rustfin" }).click();
+  await expect(page).toHaveURL("/sign-in");
+  await open(page, link);
+  await expect(title(page)).toHaveText("This link doesn't work any more");
+});
+
+test("over IPv6 it says who can't get in", async ({ page, app }) => {
+  await comeFrom(page, OUTSIDE_IPV6);
+  await open(page, await newLink(app));
+  await expect(title(page)).toHaveText("It works");
+  await expect(problem(page)).toContainText("Some networks don't have that yet");
+});
+
+test("no answer after a try from home says that the server can't be reached", async ({
+  page,
+  app,
+}) => {
+  await comeFrom(page, AT_HOME);
+  await open(page, await newLink(app));
+  await expect(title(page)).toHaveText("This device is at home");
+  // Hangs, as a connection does over Wi-Fi that was switched off. The page gives up by itself.
+  await page.route(ANSWER, () => {});
+  await button(page, "Try again").click();
+  await expect(button(page, "Checking...")).toBeFocused();
+  await expect(title(page)).toHaveText("No answer from your server", { timeout: 25_000 });
+  await expect(title(page)).toBeFocused();
+  await expect(problem(page)).toContainText("rustfin outside-access status");
+  // The answer before this one was another.
+  await expect(page.getByText("Nothing has changed yet.")).toHaveCount(0);
+  await page.unroute(ANSWER);
+  await page.route(ANSWER, (route) => route.abort());
+  await button(page, "Try again").click();
+  await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
+  await page.unroute(ANSWER);
+  await comeFrom(page, OUTSIDE);
+  await button(page, "Try again").click();
+  await expect(title(page)).toHaveText("It works");
+});
+
+/** Every state of the page. */
+async function* everyState(page: Page, app: Client) {
+  const link = await newLink(app);
+  for (const [from, name] of [
+    [AT_HOME, "This device is at home"],
+    [TAILSCALE, "The server can't tell where this device is"],
+  ] as const) {
+    await comeFrom(page, from);
+    await open(page, link);
+    await expect(title(page)).toHaveText(name);
+    await button(page, "Try again").click();
+    await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
+    yield name;
+  }
+  await page.route(ANSWER, () => {});
+  await open(page, link);
+  await expect(page.getByText("Checking...")).toBeVisible();
+  yield "asking";
+  await page.unroute(ANSWER);
+  await page.route(ANSWER, (route) => route.abort());
+  await open(page, link);
+  await expect(title(page)).toHaveText("No answer from your server");
+  yield "no answer";
+  await page.unroute(ANSWER);
+  await comeFrom(page, OUTSIDE_IPV6);
+  await open(page, link);
+  await expect(title(page)).toHaveText("It works");
+  yield "it works";
+  await newLink(app);
+  for (const dead of [link, "/outside-check"]) {
+    await open(page, dead);
+    await expect(title(page)).toHaveText("This link doesn't work any more");
+  }
+  yield "a link that doesn't work";
+}
+
+for (const [size, layout] of [
+  [{ width: 320, height: 568 }, "normal"],
+  [PHONE, "normal"],
+  [COMPUTER, "normal"],
+  [TV, "tv"],
+] as const) {
+  test(`nothing stands in anyone's way at ${size.width} px, ${layout} layout`, async ({
+    page,
+    app,
+  }) => {
+    await page.setViewportSize(size);
+    await page.goto(`/sign-in?layout=${layout}`);
+    for await (const state of everyState(page, app)) {
+      await test.step(state, async () => {
+        await expectAccessible(page);
+        const [width, height] = await page.evaluate(() => {
+          const { scrollWidth, scrollHeight } = document.documentElement;
+          return [scrollWidth, scrollHeight];
+        });
+        expect(width).toBe(size.width);
+        const stops = page.locator("a, button");
+        for (const stop of await stops.all())
+          expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        if (layout !== "tv") return;
+        expect(height).toBe(size.height);
+        if ((await stops.count()) === 0) return;
+        await page.keyboard.press("ArrowDown");
+        expect((await reachedByArrows(page)).size).toBe(await stops.count());
+      });
+    }
+  });
+}

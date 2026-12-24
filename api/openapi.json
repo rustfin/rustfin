@@ -8355,6 +8355,13 @@
           "secrets_folder"
         ]
       },
+      "IpVersion": {
+        "type": "string",
+        "enum": [
+          "ipv4",
+          "ipv6"
+        ]
+      },
       "JobState": {
         "type": "object",
         "description": "A scheduled job.",
@@ -9123,7 +9130,7 @@
           "passed_over": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/Over",
+                "$ref": "#/components/schemas/IpVersion",
                 "description": "How that device came. Over `ipv6`: some networks don't have that yet."
               },
               {
@@ -9151,13 +9158,6 @@
             ]
           }
         }
-      },
-      "Over": {
-        "type": "string",
-        "enum": [
-          "ipv4",
-          "ipv6"
-        ]
       },
       "PasswordAgain": {
         "type": "object",
@@ -9507,7 +9507,7 @@
             "description": "Only `outside` passes the check and uses the link up."
           },
           "over": {
-            "$ref": "#/components/schemas/Over"
+            "$ref": "#/components/schemas/IpVersion"
           }
         }
       },

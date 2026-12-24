@@ -84,6 +84,8 @@
 
   h1 {
     margin-bottom: var(--rf-space-l);
+    /* It only gets the focus to be read out, also right after the page was opened. The TV layout shows it all the same. */
+    outline: none;
   }
 
   /* With room to spare the column sits in the middle. On a phone it stays up, clear of the keyboard. */

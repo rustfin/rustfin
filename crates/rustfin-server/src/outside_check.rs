@@ -49,11 +49,13 @@ pub fn routes() -> OpenApiRouter<App> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, sqlx::Type, ToSchema)]
-#[serde(rename_all = "snake_case")]
-#[sqlx(rename_all = "snake_case")]
-enum Over {
-    Ipv4,
-    Ipv6,
+enum IpVersion {
+    #[serde(rename = "ipv4")]
+    #[sqlx(rename = "ipv4")]
+    V4,
+    #[serde(rename = "ipv6")]
+    #[sqlx(rename = "ipv6")]
+    V6,
 }
 
 /// The newest outside check, without the secret of its link.
@@ -68,7 +70,7 @@ struct OutsideCheck {
     /// When a device from outside opened the link, which used it up. Milliseconds since 1970. None: not yet.
     passed_at: Option<i64>,
     /// How that device came. Over `ipv6`: some networks don't have that yet.
-    passed_over: Option<Over>,
+    passed_over: Option<IpVersion>,
 }
 
 /// A link that was made just now.
@@ -151,7 +153,7 @@ async fn show(_by: OrKey<Admin>, State(app): State<App>) -> Result<Json<OutsideC
 struct SeenDevice {
     /// Only `outside` passes the check and uses the link up.
     from: Place,
-    over: Over,
+    over: IpVersion,
 }
 
 /// Answer an outside check from the device that opened its link. Only a visit from outside uses it up.
@@ -190,8 +192,8 @@ async fn answer(
     let own = https::knows_own_addresses().then_some(&own[..]);
     let from = place(&visitor, app.outside.public_ipv4(), own);
     let over = match visitor.address {
-        IpAddr::V4(_) => Over::Ipv4,
-        IpAddr::V6(_) => Over::Ipv6,
+        IpAddr::V4(_) => IpVersion::V4,
+        IpAddr::V6(_) => IpVersion::V6,
     };
     // One write that also asks whether the link still works, so two devices at once can't both use it.
     let query = if from == Place::Outside {
@@ -283,8 +285,8 @@ pub async fn check(settings: Settings) -> Result<()> {
             println!(
                 "It works. A device reached your server from outside your home, {}",
                 match over {
-                    Over::Ipv4 => "over IPv4.",
-                    Over::Ipv6 =>
+                    IpVersion::V4 => "over IPv4.",
+                    IpVersion::V6 =>
                         "over IPv6. Some networks have no IPv6 yet. From those nobody gets in this way.",
                 }
             );

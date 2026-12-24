@@ -7,16 +7,23 @@
   let { message, again }: { message: string; again: () => Promise<void> } = $props();
 
   let checkedAt = $state("");
+  let isBusy = $state(false);
 
   /** When nothing has changed, the page would look as if the button did nothing. */
   async function lookAgain() {
-    await again();
+    if (isBusy) return;
+    isBusy = true;
+    try {
+      await again();
+    } finally {
+      isBusy = false;
+    }
     checkedAt = time(Date.now());
   }
 </script>
 
 <p role="alert"><Words text={message} /></p>
-<button type="button" onclick={lookAgain}>{m.try_again()}</button>
+<button type="button" onclick={lookAgain}>{isBusy ? m.checking() : m.try_again()}</button>
 <p class="hint" role="status">{checkedAt && m.checked_at({ time: checkedAt })}</p>
 
 <style>
