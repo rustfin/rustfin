@@ -730,6 +730,16 @@ behind_a_proxy() {
   sees not_sure phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
   at outside ip addr add 1.1.1.1/32 dev lo
   sees home phone $home_address "$secret" -H "X-Forwarded-For: 9.0.77.2"
+  echo "   the provider gives this home another address"
+  at outside nft -f - <<'RULES'
+table ip nat {
+  chain input { type nat hook input priority 100; ip saddr 9.0.77.2 snat to 9.0.77.9; }
+}
+RULES
+  sees home phone $home_address "$secret" -H "X-Forwarded-For: 9.0.77.9"
+  trace_ends
+  sees not_sure phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
+  at outside ip addr add 1.1.1.1/32 dev lo
   sees outside phone $home_address "$secret" -H "X-Forwarded-For: 9.0.88.1"
   [[ $(rustfin outside-access status) == *"look at your reverse proxy"* ]] || fail "status"
 }

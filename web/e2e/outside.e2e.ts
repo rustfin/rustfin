@@ -1,8 +1,6 @@
 // The page of an outside check, for a device at home, one outside, and one that gets no answer.
 import { expect, type Page } from "@playwright/test";
 import type { Client } from "@rustfin/toolkit";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   button,
   COMPUTER,
@@ -17,10 +15,12 @@ import {
 
 const SERVER = "https://films.example.com";
 const ANSWER = "**/v1/outside-access/check/answer";
-/** Where a visitor comes from, as a proxy tells it. */
+/**
+ * Where a visitor comes from, as a proxy tells it. Nobody comes from outside over IPv4: the server would ask the
+ * internet for this home's address. `scripts/made-up-home.sh` does that.
+ */
 const AT_HOME = "192.168.1.7";
-const OUTSIDE = "198.51.100.7";
-const OUTSIDE_IPV6 = "2001:db8:7::7";
+const OUTSIDE = "2001:db8:7::7";
 const TAILSCALE = "100.100.1.7";
 
 const test = testAlone.extend<{ app: Client }>({
@@ -28,9 +28,6 @@ const test = testAlone.extend<{ app: Client }>({
     async ({ own }, use) => {
       await own.claim();
       await own.stop();
-      // What the server learned less than an hour ago. Otherwise it would ask the internet for it.
-      const known = JSON.stringify({ seen_ipv4: ["203.0.113.9", Date.now()] });
-      writeFileSync(join(own.config, "outside-access.json"), known);
       own.settings = {
         RUSTFIN_HTTP__PUBLIC_ADDRESS: SERVER,
         RUSTFIN_HTTP__TRUSTED_PROXIES: "127.0.0.1",
@@ -75,20 +72,20 @@ test("a try from home leaves the link open, and the first one from outside uses 
   await button(page, "Try again").click();
   await expect(title(page)).toHaveText("It works");
   await expect(title(page)).toBeFocused();
-  await expect(page.getByText("IPv6")).toHaveCount(0);
+  await expect(problem(page)).toContainText("Some networks don't have that yet");
   const check = await app.getOutsideCheck();
-  expect(check.data).toMatchObject({ tried_from: "home", passed_over: "ipv4" });
+  expect(check.data).toMatchObject({ tried_from: "home", passed_over: "ipv6" });
   await page.getByRole("link", { name: "Open Rustfin" }).click();
   await expect(page).toHaveURL("/sign-in");
   await open(page, link);
   await expect(title(page)).toHaveText("This link doesn't work any more");
 });
 
-test("over IPv6 it says who can't get in", async ({ page, app }) => {
-  await comeFrom(page, OUTSIDE_IPV6);
+test("over IPv4 it says nothing about IPv6", async ({ page, app }) => {
+  await page.route(ANSWER, (route) => route.fulfill({ json: { from: "outside", over: "ipv4" } }));
   await open(page, await newLink(app));
   await expect(title(page)).toHaveText("It works");
-  await expect(problem(page)).toContainText("Some networks don't have that yet");
+  await expect(page.getByText("IPv6")).toHaveCount(0);
 });
 
 test("no answer after a try from home says that the server can't be reached", async ({
@@ -175,7 +172,7 @@ async function* everyState(page: Page, app: Client) {
   await expect(title(page)).toHaveText("Your server didn't answer");
   yield "no answer";
   await page.unroute(ANSWER);
-  await comeFrom(page, OUTSIDE_IPV6);
+  await comeFrom(page, OUTSIDE);
   await open(page, link);
   await expect(title(page)).toHaveText("It works");
   yield "it works";

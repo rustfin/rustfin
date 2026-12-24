@@ -170,20 +170,28 @@ async fn answer(
     Input(sent): Input<LinkSecret>,
 ) -> Result<Json<SeenDevice>, Failure> {
     let hash = links::hash(&sent.secret);
-    let is_known: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outside_check WHERE token_hash = ?)")
-            .bind(&hash[..])
-            .fetch_one(&app.db)
-            .await?;
-    if !is_known {
-        return Err(links::unknown(&app, &visitor));
+    let still_works: Option<bool> = sqlx::query_scalar(
+        "SELECT passed_at IS NULL AND ends_at > ? FROM outside_check WHERE token_hash = ?",
+    )
+    .bind(app.clock.now())
+    .bind(&hash[..])
+    .fetch_optional(&app.db)
+    .await?;
+    let ended = || {
+        Failure::from(ErrorCode::LinkEnded)
+            .message("This link was used already or is too old. Start a new check on the server.")
+    };
+    if !still_works.ok_or_else(|| links::unknown(&app, &visitor))? {
+        return Err(ended());
     }
     // It can only fail when the place wasn't sure already.
     let own = Machine::read().unwrap_or_default().addresses;
     let own = https::knows_own_addresses().then_some(&own[..]);
     let over = Over::from(visitor.address);
-    let seen = if visitor.place == Place::Outside && over == Over::Ipv4 {
-        let seen = app.outside.seen_ipv4(&app.clock).await;
+    // Only with a link that works, and only for who can pass: nobody else can make the server ask 1.1.1.1.
+    let can_pass = |ip| visitor.place == Place::Outside && !NOT_ON_THE_INTERNET.contains(&ip);
+    let seen = if matches!(visitor.address, IpAddr::V4(ip) if can_pass(ip)) {
+        let seen = app.outside.seen_ipv4().await;
         if seen.is_none() {
             tracing::warn!(
                 "outside check: 1.1.1.1 didn't tell the address of this home, so the server can't be sure that a visitor is outside"
@@ -213,9 +221,7 @@ async fn answer(
     };
     let done = query.bind(&hash[..]).execute(&app.db).await?;
     if done.rows_affected() == 0 {
-        return Err(Failure::from(ErrorCode::LinkEnded).message(
-            "This link was used already or is too old. Start a new check on the server.",
-        ));
+        return Err(ended());
     }
     Ok(Json(SeenDevice { from, over }))
 }

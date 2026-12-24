@@ -51,7 +51,7 @@ const SETTING: &str = "https.outside_access";
 const FILE: &str = "outside-access.json";
 /// How long the first look after a start waits for the other job to find the DNS records right.
 const DNS_WAIT: u32 = 30;
-/// How long the page of an outside check waits for the address of this home. Shorter than its own patience.
+/// How long an outside check waits for the address of this home. Its page waits 5 seconds for one try.
 const SEEN_WAIT: Duration = Duration::from_secs(3);
 
 /// What keeps people from getting in from outside.
@@ -225,8 +225,8 @@ struct State {
     leads: Leads,
     /// The home's own, as last seen.
     public_ipv4: Option<Ipv4Addr>,
-    /// The one the internet saw, and when. Others can have it too.
-    seen_ipv4: Option<(Ipv4Addr, i64)>,
+    /// The one the internet saw last. Others can have it too.
+    seen_ipv4: Option<Ipv4Addr>,
     sharing: Option<Sharing>,
     problem: Option<Problem>,
     /// From the last time the router was asked, for each kind of address.
@@ -415,19 +415,15 @@ impl Outside {
         }
     }
 
-    /// The IPv4 address that the internet sees when someone at home asks. Also when outside access is off, and
-    /// then the server asks for it here, once an hour at most. None: nobody can tell now.
-    pub async fn seen_ipv4(&self, clock: &Clock) -> Option<Ipv4Addr> {
-        let now = clock.now();
-        if let Some((address, at)) = self.state().seen_ipv4
-            && (0..HOUR).contains(&(now - at))
-        {
-            return Some(address);
+    /// The IPv4 address that the internet sees when someone at home asks, also when outside access is off. Asked
+    /// for each time, because the provider can change it at any moment. None: nobody can tell now.
+    pub async fn seen_ipv4(&self) -> Option<Ipv4Addr> {
+        if cfg!(test) {
+            // What `has_seen_ipv4` says, in place of the internet.
+            return self.state().seen_ipv4;
         }
         let line = read_home().ipv4?;
-        let address = timeout(SEEN_WAIT, router::seen(&line)).await.ok()?.ok()?;
-        self.state().seen_ipv4 = Some((address, now));
-        Some(address)
+        timeout(SEEN_WAIT, router::seen(&line)).await.ok()?.ok()
     }
 
     /// Others outside this home come from its IPv4 address too, as far as the server knows.
@@ -438,7 +434,7 @@ impl Outside {
     #[cfg(test)]
     pub fn has_seen_ipv4(&self, address: Ipv4Addr, sharing: Sharing) {
         let mut state = self.state();
-        state.seen_ipv4 = Some((address, clock::now()));
+        state.seen_ipv4 = Some(address);
         state.sharing = Some(sharing);
     }
 
@@ -479,7 +475,7 @@ impl Outside {
                 }
                 None => return written,
             },
-            OutsideAccess::ByHand => self.by_hand(&app.clock).await,
+            OutsideAccess::ByHand => self.by_hand().await,
             OutsideAccess::On => self.by_router(app).await?,
         };
         let (had, before) = {
@@ -539,7 +535,7 @@ impl Outside {
             Some(router::look(line, port, true).await)
         };
         let ((), seen) = join!(self.keep(&home, port, &app.clock), looking);
-        self.saw(seen, app.clock.now());
+        self.saw(seen);
         let (in_use, sharing, tried_at) = {
             let state = self.state();
             (state.leads_in_use(), state.sharing, state.ipv4_tried_at)
@@ -582,7 +578,7 @@ impl Outside {
     }
 
     /// The owner opened the port. Asks the router for nothing, not even for its address.
-    async fn by_hand(&self, clock: &Clock) -> (Leads, Option<Problem>) {
+    async fn by_hand(&self) -> (Leads, Option<Problem>) {
         let mut home = read_home();
         let knows_home = https::knows_own_addresses();
         let mut seen = None;
@@ -597,13 +593,13 @@ impl Outside {
         if !knows_home {
             home.ipv6 = None;
         }
-        self.saw(seen, clock.now());
+        self.saw(seen);
         let (ipv4, ipv6) = self.usable(&home);
         let (had, public, sharing) = {
             let state = self.state();
             // Also one that this home shares: the owner can have opened the port on a second router too.
-            let seen = state.seen_ipv4.map(|(address, _)| address);
-            (state.leads, state.public_ipv4.or(seen), state.sharing)
+            let public = state.public_ipv4.or(state.seen_ipv4);
+            (state.leads, public, state.sharing)
         };
         let ipv4 = ipv4.and(public).map(Leads::Ipv4);
         let ipv6 = ipv6.and_then(|line| match line.address {
@@ -630,11 +626,11 @@ impl Outside {
     }
 
     /// `seen`: None without IPv4, or while the network is down.
-    fn saw(&self, seen: Option<router::Outside>, now: i64) {
+    fn saw(&self, seen: Option<router::Outside>) {
         self.note(|state| {
             state.sharing = seen.as_ref().map(|seen| seen.sharing);
             let address = seen.as_ref().and_then(|seen| seen.address);
-            state.seen_ipv4 = address.map(|address| (address, now)).or(state.seen_ipv4);
+            state.seen_ipv4 = address.or(state.seen_ipv4);
             match seen {
                 None => {}
                 Some(seen) if seen.sharing == Sharing::Shared => {

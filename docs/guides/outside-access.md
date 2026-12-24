@@ -45,7 +45,7 @@ If it says that the server can't tell where the device is, with Wi-Fi off too, t
 - A private network such as Tailscale on the phone. Switch that off for the check.
 - Your provider shares your address with other homes, and the phone has the same one.
 - The phone's IPv6 address is close to your home's (the same /48), as in a guest network or at a neighbour with the same provider.
-- The server couldn't ask `1.1.1.1` for your home's address, so it can't tell a visitor over IPv4 from a device at home. The log says so.
+- `1.1.1.1` didn't tell the server your home's address within 3 seconds, so it can't tell a visitor over IPv4 from a device at home. The log says so.
 - Docker without host networking, for a phone that comes over IPv6.
 
 ## What the server does
@@ -126,7 +126,7 @@ Tried with real containers: in a network of its own `on` says `needs_host_networ
 
 ## Who hears of it
 
-While it is on, or by hand, the server asks `https://1.1.1.1/cdn-cgi/trace` (Cloudflare) every 5 minutes which address it comes from. For an outside check it asks too, when it didn't learn it in the last hour. The request says nothing about you or your server. Your DNS host gets your public address, and anyone who knows the name can look it up there.
+While it is on, or by hand, the server asks `https://1.1.1.1/cdn-cgi/trace` (Cloudflare) every 5 minutes which address it comes from. For an outside check it asks each time a device that may be outside opens the link over IPv4. The request says nothing about you or your server. Your DNS host gets your public address, and anyone who knows the name can look it up there.
 
 ## How this was checked
 

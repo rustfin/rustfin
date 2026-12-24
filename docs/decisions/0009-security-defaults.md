@@ -46,6 +46,7 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
 | Outside access looked after | Every 5 minutes | A new address, a router that restarted, or a certificate that ended is noticed soon enough | judgement |
 | An opening on the router | 1 hour, renewed at each look | Ends by itself soon after a crash, and outlasts a router that is silent for some looks. Routers that only know openings without an end keep it until the next start | judgement |
+| Asking for the home's address in an outside check | At each try, 3 seconds at most | The provider can change it at any moment, and the page waits 5 seconds for one try | judgement |
 | A router's "it isn't open" doesn't count yet | 1 minute after a request to open over UPnP without a clear answer | A slow router can still carry that out. The next look closes it again | judgement |
 | Trying IPv4 again while IPv6 is in use | Once an hour | More networks can use it, and a router that refused rarely changes its mind | judgement |
 | Closing the port at a stop | 8 seconds at most, beside everything else | Docker ends a container after 10 | judgement |
@@ -65,7 +66,7 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Sessions, API keys and links stored only as hashes | A leaked database gives no usable token |
 | Secrets in links go after `#` | Browsers never send that part |
 | Opening an invite or a reset link uses nothing up | Previews and mail scanners open links ([Slack](https://api.slack.com/robots), [report](https://community.ibm.com/community/user/blogs/akshat-rastogi/2025/06/20/safe-links-and-one-time-tokens-in-v10010)) |
-| The outside check passes only for an address that can't be at home | It must not say that outside access works when nobody tried it. So the home's public IPv4 address and its IPv6 /64 count as home. The rest of its /48, which can be a guest network or a neighbour, `100.64.0.0/10`, an IPv4 address that the home shares, and every IPv4 address while the server doesn't know the home's own count as not sure |
+| The outside check passes only for an address that can't be at home | It must not say that outside access works when nobody tried it. So the home's public IPv4 address and its IPv6 /64 count as home. The rest of its /48, which can be a guest network or a neighbour, `100.64.0.0/10`, an IPv4 address that the home shares, and every IPv4 address while the server can't learn the home's own count as not sure. It asks for that at each try, but never for a link that doesn't work: a stranger must not make it send requests |
 | Links are built from the configured address, never the request's | A forged `Host` would redirect the secret ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)) |
 | Wrong tries counted per account and network, never per address alone | Behind a proxy or Docker everyone can share one address |
 | Not sure means not home: default gateway, unlisted forwarded header | See the Docker trap below. Read forwarded addresses only from trusted proxies ([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For)) |
