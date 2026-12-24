@@ -3,7 +3,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::{self, ErrorKind, Write},
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -200,26 +200,32 @@ fn how_to(http: &Http, port: u16, code: &Code) -> String {
     )
 }
 
+pub fn in_container() -> bool {
+    ["/.dockerenv", "/run/.containerenv"]
+        .iter()
+        .any(|mark| Path::new(mark).exists())
+}
+
+/// The IPv4 address this machine sends from.
+pub fn own_address() -> Option<Ipv4Addr> {
+    // Connecting a UDP socket sends nothing. It only picks the address this machine would use.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(address) => Some(address),
+        IpAddr::V6(_) => None,
+    }
+}
+
 /// Where a browser at home finds this server, as far as it can know that itself.
 fn address(http: &Http, port: u16) -> String {
-    let in_container = || {
-        ["/.dockerenv", "/run/.containerenv"]
-            .iter()
-            .any(|mark| Path::new(mark).exists())
-    };
-    // Connecting a UDP socket sends nothing. It only picks the address this machine would use.
-    let own = || {
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-        socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-        Some(socket.local_addr().ok()?.ip())
-    };
     let ip = if !http.address.is_unspecified() {
         Some(http.address)
     } else if in_container() {
         // Its own address and port are not the ones people use.
         None
     } else {
-        own()
+        own_address().map(IpAddr::from)
     };
     ip.map_or_else(
         || format!("http://<this machine's IP address>:{port}"),
@@ -299,7 +305,7 @@ impl Refused {
                 "The server can't tell if you are at home. On the server's machine, run `rustfin setup-code`, or with Docker: `docker exec <container> rustfin setup-code`. Then try again within 15 minutes. If you use a reverse proxy, adding it to http.trusted_proxies helps too."
             }
             Self::Address => {
-                "Open this page by the server's IP address, such as http://192.168.1.2:8420, or by the address in http.public_address."
+                "Open this page by the server's IP address, such as http://192.168.1.2:8420, or by the address in http.public_address, or by the name in https.name."
             }
         }
     }
