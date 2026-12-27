@@ -270,7 +270,6 @@ pub fn open_as_path(file: &File) -> PathBuf {
 
 /// What titles are sorted by: lower case, without accents, punctuation and a leading article, and with numbers
 /// so that 2 comes before 10. Then the part of a film that comes in parts.
-#[cfg_attr(not(test), expect(dead_code, reason = "for the part that finds films"))]
 pub fn sort_name(name: &str, part: Option<u8>) -> String {
     let name = name.trim().to_lowercase();
     let articles = ["the ", "a ", "an "];

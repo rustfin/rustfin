@@ -1,11 +1,26 @@
 //! Films' names, descriptions and pictures from TMDb, and the key the owner has for it.
 
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    cmp::Reverse,
+    fmt, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::{Json, extract::State, http::StatusCode};
+use futures_util::{StreamExt, stream};
+use reqwest::{Client, Url, header::RETRY_AFTER, redirect::Policy};
 use secrecy::ExposeSecret;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sqlx::{FromRow, SqliteConnection};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    task::spawn_blocking,
+    time::{Instant, sleep, sleep_until, timeout},
+};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -14,16 +29,62 @@ use crate::{
     activity::What,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Input, InputErrors},
     backup::remove_file,
-    https, jobs,
+    clock::DAY,
+    db, https, jobs,
     logging::Secret,
+    pictures,
+    ratings::{self, Release},
     sessions::{Admin, ConfirmedAdmin},
     settings::Settings,
+    titles::{Picture, fold, follow_files, picture_folder, picture_type, sort_name},
 };
 
 /// The job, for `jobs::want`.
 pub const JOB: &str = "get film information";
 const KEY: &str = "tmdb-key";
 const LONGEST_KEY: usize = 512;
+
+/// Fixed, and not settings: whoever can change settings could make the server call any address, with the key.
+#[cfg(not(test))]
+const ADDRESSES: [&str; 2] = ["https://api.themoviedb.org/3", "https://image.tmdb.org/t/p"];
+/// Nobody is there, so a test that forgets to hand in its own reaches nothing.
+#[cfg(test)]
+const ADDRESSES: [&str; 2] = ["http://127.0.0.1:9", "http://127.0.0.1:9"];
+
+/// TMDb asks for no more than about 40 a second.
+const BETWEEN: Duration = Duration::from_millis(25);
+const AT_ONCE: usize = 4;
+const WHOLE_ANSWER: Duration = Duration::from_secs(30);
+/// After each of these it asks once more.
+const WAITS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+/// When TMDb says "too many" and not for how long.
+const UNTOLD: Duration = Duration::from_secs(10);
+const LONGEST_TOLD: Duration = Duration::from_secs(60 * 60);
+/// Someone is waiting for the answer.
+const KEY_CHECK: Duration = Duration::from_secs(15);
+/// One film is about 50 KB, and one with every translation there is a few times that.
+const LARGEST_ANSWER: usize = 4 * 1024 * 1024;
+/// So many films in a row without an answer, and the run is over.
+const MOST_FAILURES: usize = 5;
+
+/// How often to ask again for a film that wasn't found: new ones come in every day.
+const NOT_FOUND_COUNTS_FOR: i64 = 7 * DAY;
+/// TMDb's terms allow 6 months, so there is a month to try.
+const COUNTS_FOR: i64 = 150 * DAY;
+const MAY_BE_KEPT_FOR: i64 = 180 * DAY;
+
+const LONGEST_NAME: usize = 300;
+const LONGEST_DESCRIPTION: usize = 5000;
+/// Of what a search finds, so many films are looked at more closely.
+const MOST_CANDIDATES: usize = 5;
+/// Of the films of one year. A page has 20.
+const MOST_PAGES: u32 = 3;
+/// Votes at TMDb. A name without a year only counts for a film that very many people know.
+const WELL_KNOWN: i64 = 1000;
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
@@ -37,7 +98,6 @@ pub fn routes() -> OpenApiRouter<App> {
 #[schema(as = TmdbProblemCode)]
 pub enum Problem {
     KeyRefused,
-    #[expect(dead_code, reason = "for the part that asks TMDb")]
     NoAnswer,
 }
 
@@ -57,50 +117,900 @@ impl Problem {
 
 pub struct Tmdb {
     secrets: PathBuf,
+    /// Whose age ratings count.
+    country: String,
     /// What the job ran into. Not known after a start until it runs.
     problem: Mutex<Option<Problem>>,
+    addresses: [String; 2],
+    waits: [Duration; 3],
+    pace: Pace,
 }
 
 impl Tmdb {
     pub fn new(settings: &Settings) -> Self {
         Self {
             secrets: https::secrets(&settings.folders.config),
+            country: settings.films.country.clone(),
             problem: Mutex::default(),
+            addresses: ADDRESSES.map(ToOwned::to_owned),
+            waits: WAITS,
+            pace: Pace::new(),
         }
     }
 
-    /// Also if the server can't tell: then the job says why.
     pub fn has_key(&self) -> bool {
-        self.secrets.join(KEY).try_exists().unwrap_or(true)
+        has_key_in(&self.secrets)
     }
 
     pub fn problem(&self) -> Option<Problem> {
         *self.problem.lock().expect("no panic while locked")
     }
 
-    pub fn set_problem(&self, problem: Option<Problem>) {
+    fn set_problem(&self, problem: Option<Problem>) {
         *self.problem.lock().expect("no panic while locked") = problem;
     }
+
+    /// Read again for each request: the owner can take it back while a run goes on.
+    fn key(&self) -> Result<Option<Secret>> {
+        match fs::read_to_string(self.secrets.join(KEY)) {
+            Ok(key) => Ok(Some(key.into())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).context("can't read the TMDb key in the folder secrets"),
+        }
+    }
+
+    /// One request to TMDb, with the key.
+    async fn ask(
+        &self,
+        client: &Client,
+        path: &str,
+        with: &[(&str, &str)],
+        key: &Secret,
+    ) -> Result<Vec<u8>, Refused> {
+        let mut address = Url::parse(&format!("{}/{path}", self.addresses[0]));
+        if let Ok(address) = &mut address {
+            address.query_pairs_mut().extend_pairs(with);
+        }
+        let mut address = address.context("an address that can't be")?;
+        #[expect(clippy::disallowed_methods, reason = "TMDb wants to see it")]
+        let key = key.expose_secret();
+        let request = if is_short(key) {
+            address.query_pairs_mut().append_pair("api_key", key);
+            client.get(address)
+        } else {
+            client.get(address).bearer_auth(key)
+        };
+        self.send(request, LARGEST_ANSWER).await
+    }
+
+    /// Sends one request when its turn comes. What it fails with never has the address, which can have the key,
+    /// or anything of the answer.
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        largest: usize,
+    ) -> Result<Vec<u8>, Refused> {
+        let silent = |error: reqwest::Error| Refused::Silent(error.without_url().to_string());
+        let _turn = self.pace.turn().await;
+        let mut answer = request.send().await.map_err(silent)?;
+        let status = answer.status();
+        match status.as_u16() {
+            200 => {}
+            401 => return Err(Refused::Key),
+            404 => return Err(Refused::NotThere),
+            429 => {
+                let told = answer.headers().get(RETRY_AFTER);
+                let told = told.and_then(|told| told.to_str().ok()?.parse().ok());
+                let told = told.map_or(UNTOLD, Duration::from_secs);
+                self.pace.hold(told.min(LONGEST_TOLD));
+                return Err(Refused::Silent(format!("it answered {status}")));
+            }
+            500..=599 => return Err(Refused::Silent(format!("it answered {status}"))),
+            // Also when it leads elsewhere: nothing there may see the key, or give us a picture.
+            _ => return Err(Refused::Useless(format!("it answered {status}"))),
+        }
+        let mut bytes = Vec::new();
+        while let Some(piece) = answer.chunk().await.map_err(silent)? {
+            if bytes.len() + piece.len() > largest {
+                return Err(Refused::Useless("its answer is too long".to_owned()));
+            }
+            bytes.extend_from_slice(&piece);
+        }
+        Ok(bytes)
+    }
+
+    /// Asks again after a while as long as nothing comes back.
+    async fn insist<F>(&self, ask: impl Fn() -> F) -> Result<Vec<u8>, Refused>
+    where
+        F: Future<Output = Result<Vec<u8>, Refused>>,
+    {
+        for wait in self.waits {
+            match ask().await {
+                Err(Refused::Silent(_)) => sleep(wait).await,
+                done => return done,
+            }
+        }
+        ask().await
+    }
+}
+
+/// Lets requests go out at most `AT_ONCE` and one every `BETWEEN`.
+struct Pace {
+    next: Mutex<Instant>,
+    at_once: Semaphore,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            next: Mutex::new(Instant::now()),
+            at_once: Semaphore::new(AT_ONCE),
+        }
+    }
+
+    async fn turn(&self) -> SemaphorePermit<'_> {
+        let permit = self.at_once.acquire().await.expect("it is never closed");
+        let turn = {
+            let mut next = self.next.lock().expect("no panic while locked");
+            let turn = Instant::now().max(*next);
+            *next = turn + BETWEEN;
+            turn
+        };
+        sleep_until(turn).await;
+        permit
+    }
+
+    /// Nobody's turn comes before this time is over.
+    fn hold(&self, time: Duration) {
+        let mut next = self.next.lock().expect("no panic while locked");
+        *next = (Instant::now() + time).max(*next);
+    }
+}
+
+/// Why a request brought nothing.
+#[derive(Debug)]
+enum Refused {
+    /// TMDb doesn't take the key.
+    Key,
+    /// There is no key any more.
+    NoKey,
+    NotThere,
+    /// Later it can work.
+    Silent(String),
+    /// It answered, and asking again brings the same.
+    Useless(String),
+    /// Our own database or disk.
+    Own(anyhow::Error),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key => to.write_str(Problem::KeyRefused.message()),
+            Self::NoKey => to.write_str("there is no key"),
+            Self::NotThere => to.write_str("it isn't there"),
+            Self::Silent(why) | Self::Useless(why) => to.write_str(why),
+            Self::Own(error) => write!(to, "{error:#}"),
+        }
+    }
+}
+
+impl From<anyhow::Error> for Refused {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Own(error)
+    }
+}
+
+impl From<sqlx::Error> for Refused {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Own(error.into())
+    }
+}
+
+/// Whether there is a key for TMDb. Also if the server can't tell: then the job says why.
+pub fn has_key(config: &Path) -> bool {
+    has_key_in(&https::secrets(config))
+}
+
+fn has_key_in(secrets: &Path) -> bool {
+    secrets.join(KEY).try_exists().unwrap_or(true)
+}
+
+/// The short one goes in the address, the long one in a header.
+fn is_short(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Made for each run: this fails on a machine without a list of certificates, and one may be there by the next.
+fn client() -> Result<Client> {
+    let client = Client::builder()
+        .user_agent("Rustfin")
+        .referer(false)
+        .redirect(Policy::none())
+        .timeout(WHOLE_ANSWER);
+    client.build().context("can't make requests over HTTPS")
 }
 
 /// Whether TMDb takes this key.
-// The part that asks TMDb does that here. Until then this looks at the form alone.
-#[expect(clippy::disallowed_methods, reason = "only looks at its form")]
-pub async fn check_key(_app: &App, key: &Secret) -> Result<(), Problem> {
-    let key = key.expose_secret();
-    let is_short = key.len() == 32 && key.bytes().all(|c| c.is_ascii_hexdigit());
-    let is_long = key.starts_with("eyJ") && key.split('.').count() == 3;
-    if is_short || is_long {
-        Ok(())
-    } else {
-        Err(Problem::KeyRefused)
+async fn check_key(tmdb: &Tmdb, key: &Secret) -> Result<(), Problem> {
+    #[expect(clippy::disallowed_methods, reason = "only looks at its form")]
+    let text = key.expose_secret();
+    // TMDb has no others, so it doesn't have to see what someone pasted by mistake.
+    let is_long = text.starts_with("eyJ") && text.split('.').count() == 3;
+    if !is_short(text) && !is_long {
+        return Err(Problem::KeyRefused);
+    }
+    let client = client().map_err(|error| {
+        tracing::error!(error = format!("{error:#}"), "can't check the TMDb key");
+        Problem::NoAnswer
+    })?;
+    let asked = tmdb.ask(&client, "authentication", &[], key);
+    match timeout(KEY_CHECK, asked).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(Refused::Key)) => Err(Problem::KeyRefused),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "can't check the TMDb key");
+            Err(Problem::NoAnswer)
+        }
+        Err(_) => Err(Problem::NoAnswer),
     }
 }
 
+/// A film as TMDb tells it. A search leaves the lists at the end out.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Film {
+    id: i64,
+    adult: bool,
+    title: Option<String>,
+    original_title: Option<String>,
+    /// Such as `1999-03-31`. Empty when nobody knows.
+    release_date: Option<String>,
+    overview: Option<String>,
+    /// In minutes. 0 when nobody knows.
+    runtime: Option<i64>,
+    vote_count: i64,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
+    release_dates: Countries,
+    alternative_titles: Names,
+    translations: Translations,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Countries {
+    results: Vec<Country>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Country {
+    iso_3166_1: String,
+    release_dates: Vec<ReleaseDate>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct ReleaseDate {
+    certification: Option<String>,
+    r#type: u8,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Names {
+    titles: Vec<Name>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Name {
+    title: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Translations {
+    translations: Vec<Translation>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Translation {
+    data: Name,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Found {
+    results: Vec<Film>,
+    total_pages: u32,
+}
+
+impl Film {
+    fn year(&self) -> Option<i32> {
+        self.release_date.as_deref()?.get(..4)?.parse().ok()
+    }
+
+    /// The official names in other languages are only among the translations: TMDb keeps them out of the
+    /// alternative titles.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let others = self.alternative_titles.titles.iter();
+        let translated = self.translations.translations.iter().map(|is| &is.data);
+        let others = others.chain(translated).map(|name| &name.title);
+        let names = [&self.title, &self.original_title].into_iter();
+        names.chain(others).filter_map(|name| name.as_deref())
+    }
+
+    fn is_near(&self, year: i32) -> bool {
+        self.year().is_some_and(|is| is.abs_diff(year) <= 1)
+    }
+
+    fn age_rating(&self, country: &str) -> Option<u8> {
+        let countries = self.release_dates.results.iter();
+        let releases = countries.flat_map(|there| {
+            there.release_dates.iter().map(|release| Release {
+                country: &there.iso_3166_1,
+                kind: release.r#type,
+                rating: release.certification.as_deref().unwrap_or_default(),
+            })
+        });
+        ratings::age(country, &releases.collect::<Vec<_>>())
+    }
+}
+
+/// What a file says about its film.
+#[derive(Debug, Default)]
+struct Wanted {
+    /// As `plain` writes it.
+    name: String,
+    year: Option<i32>,
+    /// None also for one part of a film.
+    duration_ms: Option<i64>,
+}
+
+impl Wanted {
+    fn is_name_of(&self, film: &Film) -> bool {
+        !self.name.is_empty() && film.names().any(|name| plain(name) == self.name)
+    }
+
+    /// Not when one is twice as long as the other: longer cuts aren't, and a short film is no feature. Yes when
+    /// nobody knows.
+    fn fits_length(&self, film: &Film) -> bool {
+        let runtime = film.runtime.unwrap_or(0).saturating_mul(60_000);
+        let known = self.duration_ms.filter(|is| *is > 0 && runtime > 0);
+        known.is_none_or(|is| is / 2 <= runtime && runtime / 2 <= is)
+    }
+
+    /// The IDs of those that have to be looked at more closely: the ones with this name, and the ones that more
+    /// people know, because they can have it too in another language or country.
+    fn candidates(&self, films: &[Film]) -> Vec<i64> {
+        let is_near = |film: &&Film| self.year.is_none_or(|year| film.is_near(year));
+        let near = films.iter().filter(is_near);
+        let mut near: Vec<_> = near.map(|film| (self.is_name_of(film), film)).collect();
+        near.sort_by_key(|(is_same, film)| Reverse((*is_same, film.vote_count)));
+        let same = near.iter().filter(|(is_same, _)| *is_same).count();
+        if self.year.is_none() && same > 1 {
+            return Vec::new();
+        }
+        let best = near.first().filter(|_| same > 0);
+        let best = best.map_or(-1, |(_, film)| film.vote_count);
+        near.iter()
+            .filter(|(is_same, film)| *is_same || film.vote_count > best)
+            .take(MOST_CANDIDATES)
+            .map(|(_, film)| film.id)
+            .collect()
+    }
+
+    /// The film that it is, if that is sure. A wrong one is worse than none.
+    fn choose<'a>(&self, films: &'a [Film]) -> Answer<&'a Film> {
+        let mut same: Vec<_> = films.iter().filter(|film| self.is_name_of(film)).collect();
+        let Some(year) = self.year else {
+            return match same[..] {
+                [only] if only.vote_count >= WELL_KNOWN && self.fits_length(only) => {
+                    Answer::Sure(only)
+                }
+                _ if films.is_empty() => Answer::Nothing,
+                _ => Answer::Unsure,
+            };
+        };
+        same.retain(|film| film.is_near(year) && self.fits_length(film));
+        let in_year = same.iter().filter(|film| film.year() == Some(year));
+        let sure = match in_year.collect::<Vec<_>>()[..] {
+            // Countries see a film in different years, and files say either. So one that is a year off and that
+            // more people know can be it too.
+            [only] => {
+                let is_better =
+                    |film: &&Film| film.id == only.id || film.vote_count < only.vote_count;
+                same.iter().all(is_better).then_some(*only)
+            }
+            [] if same.len() == 1 => Some(same[0]),
+            _ => None,
+        };
+        if let Some(film) = sure {
+            return Answer::Sure(film);
+        }
+        let may_be = |film: &Film| film.year().is_none() || film.is_near(year);
+        if films.iter().any(may_be) {
+            Answer::Unsure
+        } else {
+            Answer::Nothing
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Answer<T> {
+    Sure(T),
+    Unsure,
+    Nothing,
+}
+
+/// A name for telling whether two are the same. People write `&` or `and`, `2`, `II` or `Two`, `Spider-Man` or
+/// `Spiderman`, and leave out accents and signs.
+fn plain(name: &str) -> String {
+    let mut plain = String::new();
+    for (place, word) in fold(name).split(' ').enumerate() {
+        let is_number = |is: &(usize, &str)| is.1 == word;
+        // The first word is no number of a sequel: `X`, `I, Robot`.
+        let roman = ROMAN
+            .split(' ')
+            .enumerate()
+            .find(|is| place > 0 && is_number(is));
+        let number = NUMBERS.split(' ').enumerate().find(is_number).or(roman);
+        let word = match (word, number) {
+            ("and", _) => continue,
+            ("vol", _) => "volume".to_owned(),
+            ("pt", _) => "part".to_owned(),
+            (_, Some((at, _))) => (at + 1).to_string(),
+            _ => word.to_owned(),
+        };
+        // Or `Part 2 1` would be `Part 21`.
+        if plain.ends_with(|c: char| c.is_ascii_digit())
+            && word.starts_with(|c: char| c.is_ascii_digit())
+        {
+            plain.push(' ');
+        }
+        for c in word.chars() {
+            // These letters don't come apart into one and an accent.
+            match c {
+                '\u{f8}' => plain.push('o'),
+                '\u{142}' => plain.push('l'),
+                '\u{111}' => plain.push('d'),
+                '\u{131}' => plain.push('i'),
+                '\u{e6}' => plain.push_str("ae"),
+                '\u{153}' => plain.push_str("oe"),
+                '\u{df}' => plain.push_str("ss"),
+                c => plain.push(c),
+            }
+        }
+    }
+    if plain.is_empty() {
+        // Nothing but signs, or the word "and".
+        return name.trim().to_lowercase();
+    }
+    plain
+}
+
+const NUMBERS: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+const ROMAN: &str = "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx";
+
+/// A title that TMDb has to be asked about.
+#[derive(FromRow)]
+struct Due {
+    id: String,
+    library_id: String,
+    name: String,
+    part: Option<u8>,
+    year: Option<i32>,
+    /// While nothing is matched it comes from the name of the file or its folder.
+    tmdb_id: Option<i64>,
+    search_name: String,
+    is_matched: bool,
+    duration_ms: Option<i64>,
+}
+
 /// Gets what is missing or old. The job.
-// The part that asks TMDb takes the place of what is in here.
-pub async fn get_information(_app: App) -> Result<()> {
+///
+/// `titles.tmdb_at` is written last, when the pictures are there too. So whatever a stop cuts off is done again.
+pub async fn get_information(app: App) -> Result<()> {
+    let now = app.clock.now();
+    forget_old(&app, now).await?;
+    let went_by: Option<String> = sqlx::query_scalar("SELECT went_by FROM jobs WHERE name = ?")
+        .bind(JOB)
+        .fetch_optional(&app.db)
+        .await?
+        .flatten();
+    if went_by.as_ref() != Some(&app.tmdb.country) {
+        sqlx::query("UPDATE titles SET tmdb_at = NULL WHERE \"match\" = 'matched'")
+            .execute(&app.db)
+            .await?;
+        jobs::goes_by(&app.db, JOB, &app.tmdb.country).await?;
+    }
+    if !app.tmdb.has_key() {
+        return Ok(());
+    }
+    let due: Vec<Due> = sqlx::query_as(
+        "SELECT id, library_id, name, part, year, tmdb_id, search_name, \"match\" = 'matched' AS is_matched,
+             (SELECT max(duration_ms) FROM files WHERE title_id = titles.id) AS duration_ms
+         FROM titles
+         -- One in the future is from a clock that was wrong.
+         WHERE tmdb_at IS NULL OR tmdb_at > ?1 OR tmdb_at <= ?1 - iif(\"match\" = 'none', ?2, ?3)
+         ORDER BY tmdb_at IS NOT NULL, added_at, id",
+    )
+    .bind(now)
+    .bind(NOT_FOUND_COUNTS_FOR)
+    .bind(COUNTS_FOR)
+    .fetch_all(&app.db)
+    .await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let done = get_all(&app, due).await;
+    // Also when it went wrong: then films get a picture from themselves until it works.
+    jobs::want(&app.db, pictures::JOB).await?;
+    app.jobs.start_wanted(pictures::JOB);
+    done
+}
+
+/// What wasn't asked for again in time has to go, by TMDb's terms. The name stays, because the file has it too.
+async fn forget_old(app: &App, now: i64) -> Result<()> {
+    let old: Vec<String> = sqlx::query_scalar(
+        "UPDATE titles SET description = NULL, runtime_ms = NULL, age_rating = NULL, poster = NULL,
+             backdrop = NULL, tmdb_at = NULL
+         WHERE \"match\" = 'matched' AND tmdb_at <= ? RETURNING id",
+    )
+    .bind(now - MAY_BE_KEPT_FOR)
+    .fetch_all(&app.db)
+    .await?;
+    if !old.is_empty() {
+        app.live.titles_changed();
+        remove_pictures(app, old).await?;
+    }
     Ok(())
+}
+
+async fn remove_pictures(app: &App, titles: Vec<String>) -> Result<()> {
+    let cache = app.restores.settings.folders.cache.clone();
+    let remove = move || {
+        for folder in titles.iter().filter_map(|id| picture_folder(&cache, id)) {
+            match fs::remove_dir_all(folder) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    let removed = spawn_blocking(remove).await?;
+    removed.context("can't remove old pictures in folders.cache")
+}
+
+async fn get_all(app: &App, due: Vec<Due>) -> Result<()> {
+    let run = &Run {
+        app,
+        client: client()?,
+    };
+    let tmdb = &app.tmdb;
+    let asked = stream::iter(due).map(|title| async move { run.get(&title).await });
+    let mut asked = asked.buffer_unordered(AT_ONCE);
+    let (mut failed, mut in_a_row, mut why) = (0, 0, String::new());
+    let mut has_worked = false;
+    while let Some(done) = asked.next().await {
+        match done {
+            Ok(()) => {
+                (in_a_row, has_worked) = (0, true);
+                tmdb.set_problem(None);
+            }
+            Err(Refused::Key) => {
+                tmdb.set_problem(Some(Problem::KeyRefused));
+                bail!(Problem::KeyRefused.message());
+            }
+            // Someone took it out. There is nothing to do until there is another.
+            Err(Refused::NoKey) => return Ok(()),
+            Err(Refused::Own(error)) => return Err(error),
+            Err(refused) => {
+                (failed, in_a_row, why) = (failed + 1, in_a_row + 1, refused.to_string());
+                if in_a_row == MOST_FAILURES {
+                    break;
+                }
+            }
+        }
+    }
+    if failed == 0 {
+        return Ok(());
+    }
+    if !has_worked || in_a_row == MOST_FAILURES {
+        tmdb.set_problem(Some(Problem::NoAnswer));
+        bail!("{} The last time: {why}", Problem::NoAnswer.message());
+    }
+    bail!("TMDb gave no usable answer for {failed} films. The last time: {why}");
+}
+
+/// One run of the job.
+struct Run<'a> {
+    app: &'a App,
+    client: Client,
+}
+
+impl Run<'_> {
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        with: &[(&str, &str)],
+    ) -> Result<T, Refused> {
+        let tmdb = &self.app.tmdb;
+        let ask = async || {
+            let key = tmdb.key()?.ok_or(Refused::NoKey)?;
+            tmdb.ask(&self.client, path, with, &key).await
+        };
+        let answer = tmdb.insist(ask).await?;
+        // Without the error, which can repeat the answer.
+        let read = serde_json::from_slice(&answer);
+        read.map_err(|_| Refused::Useless("its answer makes no sense".to_owned()))
+    }
+
+    /// One page of what TMDb finds, or of what it finds from this year.
+    async fn search(&self, name: &str, year: Option<i32>, page: u32) -> Result<Found, Refused> {
+        let (year, page) = (year.map(|year| year.to_string()), page.to_string());
+        let mut with = vec![
+            ("query", name),
+            ("include_adult", "false"),
+            ("language", "en-US"),
+            ("page", &page),
+        ];
+        with.extend(year.as_deref().map(|year| ("primary_release_year", year)));
+        self.ask("search/movie", &with).await
+    }
+
+    /// Everything about one film. None: there is none, or it is none for us.
+    async fn film(&self, id: i64) -> Result<Option<Film>, Refused> {
+        let with = [
+            ("language", "en-US"),
+            (
+                "append_to_response",
+                "release_dates,alternative_titles,translations",
+            ),
+        ];
+        match self.ask::<Film>(&format!("movie/{id}"), &with).await {
+            Ok(film) => {
+                let is_ours = !film.adult && text(&film.title, LONGEST_NAME).is_some();
+                Ok(is_ours.then_some(film))
+            }
+            Err(Refused::NotThere) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn find(&self, title: &Due) -> Result<Answer<Film>, Refused> {
+        if let Some(id) = title.tmdb_id
+            && let Some(film) = self.film(id).await?
+        {
+            return Ok(Answer::Sure(film));
+        }
+        let wanted = Wanted {
+            name: plain(&title.name),
+            year: title.year,
+            duration_ms: title.duration_ms.filter(|_| title.part.is_none()),
+        };
+        let name = text(&Some(title.name.clone()), LONGEST_NAME);
+        let Some(name) = name else {
+            return Ok(Answer::Nothing);
+        };
+        // Without the year first, so that films a year off are in it too.
+        let Found {
+            results: mut films,
+            total_pages,
+        } = self.search(&name, None, 1).await?;
+        let is_it = |film: &Film| film.year() == title.year && wanted.is_name_of(film);
+        if title.year.is_some() && total_pages > 1 && !films.iter().any(is_it) {
+            // A well-known film can be on a later page, because a word in more of the names counts for more.
+            let (mut page, mut pages) = (1, 1);
+            while page <= pages.min(MOST_PAGES) {
+                let more = self.search(&name, title.year, page).await?;
+                for film in more.results {
+                    if films.iter().all(|known| known.id != film.id) {
+                        films.push(film);
+                    }
+                }
+                (page, pages) = (page + 1, more.total_pages);
+            }
+        }
+        films.retain(|film| !film.adult);
+        for id in wanted.candidates(&films) {
+            let whole = self.film(id).await?;
+            films.retain(|film| film.id != id);
+            films.extend(whole);
+        }
+        Ok(match wanted.choose(&films) {
+            Answer::Sure(film) => Answer::Sure(film.clone()),
+            Answer::Unsure => Answer::Unsure,
+            Answer::Nothing => Answer::Nothing,
+        })
+    }
+
+    async fn get(&self, title: &Due) -> Result<(), Refused> {
+        let answer = self.find(title).await?;
+        let app = self.app;
+        let now = app.clock.now();
+        let film = match answer {
+            Answer::Sure(film) => film,
+            Answer::Unsure => return self.save_none(title, "unsure", now).await,
+            Answer::Nothing => return self.save_none(title, "none", now).await,
+        };
+        let mut change = db::change(&app.db).await?;
+        save(&mut change, title, &film, &app.tmdb.country).await?;
+        let is_there = merge(&mut change, title, film.id, now).await?;
+        change.commit().await?;
+        app.live.titles_changed();
+        if !is_there {
+            return Ok(());
+        }
+        for (picture, path) in [
+            (Picture::Poster, &film.poster_path),
+            (Picture::Backdrop, &film.backdrop_path),
+        ] {
+            match self.get_picture(title, picture, path.as_deref()).await {
+                Err(error @ (Refused::NotThere | Refused::Useless(_) | Refused::Key)) => {
+                    let kind = picture.name();
+                    tracing::warn!(%error, title = title.id, kind, "no picture from TMDb");
+                }
+                done => done?,
+            }
+        }
+        sqlx::query("UPDATE titles SET tmdb_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(&title.id)
+            .execute(&app.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Shows nothing of a film that it may not be. What came from TMDb before goes, but not a picture that was
+    /// taken from the file.
+    async fn save_none(&self, title: &Due, found: &str, now: i64) -> Result<(), Refused> {
+        let app = self.app;
+        sqlx::query(
+            "UPDATE titles SET \"match\" = ?1, tmdb_at = ?2, description = NULL, runtime_ms = NULL,
+                 age_rating = NULL, poster = iif(\"match\" = 'matched', NULL, poster),
+                 backdrop = iif(\"match\" = 'matched', NULL, backdrop),
+                 tmdb_id = iif(\"match\" = 'matched', NULL, tmdb_id)
+             WHERE id = ?3",
+        )
+        .bind(found)
+        .bind(now)
+        .bind(&title.id)
+        .execute(&app.db)
+        .await?;
+        app.live.titles_changed();
+        if title.is_matched {
+            remove_pictures(app, vec![title.id.clone()]).await?;
+        }
+        Ok(())
+    }
+
+    async fn get_picture(
+        &self,
+        title: &Due,
+        picture: Picture,
+        path: Option<&str>,
+    ) -> Result<(), Refused> {
+        let Some(path) = path else {
+            return Ok(());
+        };
+        let is_plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_');
+        let name = path.strip_prefix('/').unwrap_or_default();
+        if name.is_empty() || !name.bytes().all(is_plain) {
+            return Err(Refused::Useless("that is no name of a picture".to_owned()));
+        }
+        let app = self.app;
+        let mut sizes = Vec::new();
+        for width in picture.widths() {
+            let address = format!("{}/w{width}/{name}", app.tmdb.addresses[1]);
+            let get = async || {
+                let request = self.client.get(&address);
+                app.tmdb.send(request, pictures::LARGEST).await
+            };
+            let bytes = app.tmdb.insist(get).await?;
+            if picture_type(&bytes).is_none() {
+                return Err(Refused::Useless("that is no picture".to_owned()));
+            }
+            sizes.push((*width, bytes));
+        }
+        if let Err(error) = pictures::keep(app, &title.id, picture, sizes).await {
+            let is_there: Option<i64> = sqlx::query_scalar("SELECT 1 FROM titles WHERE id = ?")
+                .bind(&title.id)
+                .fetch_optional(&app.db)
+                .await?;
+            // It can go at any time, with its library or into another one that is the same film.
+            if is_there.is_some() {
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Without space around it, and not longer than it may be. None: nothing is left.
+fn text(text: &Option<String>, longest: usize) -> Option<String> {
+    let text = text.as_deref()?.trim();
+    let text: String = text.chars().take(longest).collect();
+    Some(text).filter(|text| !text.is_empty())
+}
+
+async fn save(
+    db: &mut SqliteConnection,
+    title: &Due,
+    film: &Film,
+    country: &str,
+) -> sqlx::Result<()> {
+    let name = text(&film.title, LONGEST_NAME).unwrap_or_else(|| title.name.clone());
+    // People also look for it by its original name, and by the one that its file has.
+    let original = text(&film.original_title, LONGEST_NAME).unwrap_or_default();
+    let mut names = vec![fold(&name), fold(&original)];
+    names.extend(title.search_name.lines().map(ToOwned::to_owned));
+    let mut search_name: Vec<String> = Vec::new();
+    for name in names {
+        if !name.is_empty() && !search_name.contains(&name) {
+            search_name.push(name);
+        }
+    }
+    let runtime = film
+        .runtime
+        .filter(|minutes| (1..=100_000).contains(minutes));
+    sqlx::query(
+        "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = coalesce(?, year), description = ?,
+             runtime_ms = ?, age_rating = ?, \"match\" = 'matched', tmdb_id = ? WHERE id = ?",
+    )
+    .bind(&name)
+    .bind(sort_name(&name, title.part))
+    .bind(search_name.join("\n"))
+    .bind(film.year())
+    .bind(text(&film.overview, LONGEST_DESCRIPTION))
+    .bind(runtime.map(|minutes| minutes * 60_000))
+    .bind(film.age_rating(country))
+    .bind(film.id)
+    .bind(&title.id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Makes one title of all in this library that are this film, the one that was there first. Returns whether
+/// `title` is still there. Parts of a film stay apart, or half of it would be gone.
+async fn merge(db: &mut SqliteConnection, title: &Due, film: i64, now: i64) -> sqlx::Result<bool> {
+    let same: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM titles
+         WHERE library_id = ? AND tmdb_id = ? AND \"match\" = 'matched' AND part IS ? ORDER BY added_at, rowid",
+    )
+    .bind(&title.library_id)
+    .bind(film)
+    .bind(title.part)
+    .fetch_all(&mut *db)
+    .await?;
+    let Some((first, others)) = same.split_first() else {
+        return Ok(false);
+    };
+    for other in others {
+        for query in [
+            "UPDATE files SET title_id = ? WHERE title_id = ?",
+            "UPDATE playbacks SET title_id = ? WHERE title_id = ?",
+        ] {
+            sqlx::query(query)
+                .bind(first)
+                .bind(other)
+                .execute(&mut *db)
+                .await?;
+        }
+        sqlx::query("DELETE FROM titles WHERE id = ?")
+            .bind(other)
+            .execute(&mut *db)
+            .await?;
+    }
+    if !others.is_empty() {
+        follow_files(db, &title.library_id, now).await?;
+    }
+    Ok(*first == title.id)
 }
 
 /// Whether films get their information from TMDb.
@@ -127,14 +1037,14 @@ struct TmdbProblem {
     responses((status = 200, description = "How it is", body = TmdbState), GuardErrors, CommonErrors)
 )]
 async fn show(_by: Admin, State(app): State<App>) -> Json<TmdbState> {
-    let problem = app.tmdb.problem().map(|code| TmdbProblem {
+    let has_key = app.tmdb.has_key();
+    // Without a key there is nothing to do about it. A run that was under way can still find one.
+    let problem = app.tmdb.problem().filter(|_| has_key);
+    let problem = problem.map(|code| TmdbProblem {
         code,
         message: code.message(),
     });
-    Json(TmdbState {
-        has_key: app.tmdb.has_key(),
-        problem,
-    })
+    Json(TmdbState { has_key, problem })
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -169,7 +1079,7 @@ async fn set_key(
     let key = clean_key(&sent.key).ok_or_else(|| {
         wrong_input("This is no key: it has up to 512 letters, digits and signs, without spaces.")
     })?;
-    let checked = check_key(&app, &key).await;
+    let checked = check_key(&app.tmdb, &key).await;
     checked.map_err(|problem| Failure::from(ErrorCode::Conflict).message(problem.message()))?;
     let mut change = Change::start(&app, &by).await?;
     jobs::want(&mut **change, JOB).await?;
@@ -227,37 +1137,1146 @@ fn cant_change(error: anyhow::Error) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use std::{
+        collections::HashMap,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::SeqCst},
+        },
+    };
 
-    use crate::testing::TestServer;
+    use axum::{
+        Router,
+        body::Body,
+        extract::Request,
+        response::{IntoResponse, Response},
+    };
+    use serde_json::{Value, json};
+    use tokio::{net::TcpListener, sync::Notify};
+
+    use super::*;
+    use crate::testing::{PASSWORD, TestServer};
+
+    const LONG_KEY: &str = "eyJMARKED.MARKED.MARKED";
+    const SHORT_KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    /// What the stand-in says instead of what it would. None: as always.
+    type Says = Box<dyn FnMut(&str) -> Option<Response> + Send>;
+
+    /// Stands in for both of TMDb's hosts, with made-up films in answers of TMDb's form.
+    struct Stand {
+        address: String,
+        films: Arc<Vec<Value>>,
+        /// The address of each request, and its `Authorization`.
+        heard: Arc<Mutex<Vec<(String, String)>>>,
+        says: Arc<Mutex<Option<Says>>>,
+        news: Arc<Notify>,
+    }
+
+    impl Stand {
+        async fn with(films: Vec<Value>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stand = Self {
+                address: format!("http://{}", listener.local_addr().unwrap()),
+                films: Arc::new(films),
+                heard: Arc::default(),
+                says: Arc::default(),
+                news: Arc::default(),
+            };
+            let (films, heard, says) =
+                (stand.films.clone(), stand.heard.clone(), stand.says.clone());
+            let news = stand.news.clone();
+            let answer = move |request: Request| {
+                let what = request.uri().to_string();
+                let key = request.headers().get("authorization");
+                let key = key.map_or("", |key| key.to_str().unwrap()).to_owned();
+                heard.lock().unwrap().push((what.clone(), key));
+                news.notify_one();
+                let said = says.lock().unwrap().as_mut().and_then(|says| says(&what));
+                let answer = said.unwrap_or_else(|| usual(&films, &what));
+                async move {
+                    // Stands for no answer at all.
+                    if answer.status() == StatusCode::NO_CONTENT {
+                        std::future::pending::<()>().await;
+                    }
+                    answer
+                }
+            };
+            let router = Router::new().fallback(answer);
+            tokio::spawn(axum::serve(listener, router).into_future());
+            stand
+        }
+
+        fn says(&self, says: impl FnMut(&str) -> Option<Response> + Send + 'static) {
+            *self.says.lock().unwrap() = Some(Box::new(says));
+        }
+
+        fn is_itself(&self) {
+            *self.says.lock().unwrap() = None;
+        }
+
+        /// What was asked since the last time.
+        fn heard(&self) -> Vec<String> {
+            let heard = std::mem::take(&mut *self.heard.lock().unwrap());
+            heard.into_iter().map(|(what, _)| what).collect()
+        }
+
+        /// A server that asks this stand-in, with the long key, and a library for films.
+        async fn server(&self) -> (TestServer, String, String) {
+            let mut server = TestServer::new().await;
+            self.stand_in(&mut server, "US");
+            save_key(&server.app.tmdb, &LONG_KEY.into()).unwrap();
+            let admin = server.admin().await;
+            let films = server.add_library(&admin, "Films").await;
+            (server, admin, films)
+        }
+
+        fn stand_in(&self, server: &mut TestServer, country: &str) {
+            let mut tmdb = Tmdb::new(&server.app.restores.settings);
+            tmdb.addresses = [self.address.clone(), self.address.clone()];
+            tmdb.waits = [Duration::ZERO; 3];
+            tmdb.country = country.to_owned();
+            server.app.tmdb = Arc::new(tmdb);
+            let (db, app) = (server.app.db.clone(), server.app.clone());
+            server.router = crate::http::router(db, app, Vec::new());
+        }
+    }
+
+    fn usual(films: &[Value], what: &str) -> Response {
+        let address = Url::parse(&format!("http://tmdb{what}")).unwrap();
+        let query: HashMap<_, _> = address.query_pairs().into_owned().collect();
+        let place = address.path();
+        if place == "/authentication" {
+            return Json(json!({"success": true})).into_response();
+        }
+        if place == "/search/movie" {
+            return Json(search(films, &query)).into_response();
+        }
+        if let Some(id) = place.strip_prefix("/movie/") {
+            let film = films
+                .iter()
+                .find(|film| film["id"].as_i64() == id.parse().ok());
+            let none = || (StatusCode::NOT_FOUND, "{}").into_response();
+            return film.map_or_else(none, |film| Json(film).into_response());
+        }
+        [b"\xff\xd8\xff", place.as_bytes()].concat().into_response()
+    }
+
+    /// As TMDb: by single words, in all names, the best known first, and in pages. Here a page has 4.
+    fn search(films: &[Value], query: &HashMap<String, String>) -> Value {
+        let words = |name: &str| fold(name).split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let wanted = words(&query["query"]);
+        let mut found = Vec::new();
+        for film in films {
+            let read: Film = serde_json::from_value(film.clone()).unwrap();
+            let has_word = |name: &str| words(name).iter().any(|word| wanted.contains(word));
+            let year = query.get("primary_release_year");
+            let is_year = year.is_none_or(|year| read.year() == year.parse().ok());
+            if is_year && read.names().any(has_word) {
+                let mut film = film.clone();
+                for left_out in [
+                    "runtime",
+                    "release_dates",
+                    "alternative_titles",
+                    "translations",
+                ] {
+                    film.as_object_mut().unwrap().remove(left_out);
+                }
+                found.push(film);
+            }
+        }
+        found.sort_by_key(|film| Reverse(film["vote_count"].as_i64()));
+        let (pages, all) = (found.len().div_ceil(4), found.len());
+        let page: usize = query["page"].parse().unwrap();
+        let found: Vec<_> = found.into_iter().skip(4 * (page - 1)).take(4).collect();
+        json!({"page": page, "results": found, "total_pages": pages, "total_results": all})
+    }
+
+    fn film(id: i64, title: &str, date: &str, votes: i64) -> Value {
+        json!({
+            "id": id, "adult": false, "video": false, "title": title, "original_title": title,
+            "original_language": "en", "release_date": date, "vote_count": votes, "popularity": 1.5,
+            "overview": format!("About {title}."), "runtime": 100, "genre_ids": [18],
+            "poster_path": format!("/poster{id}.jpg"), "backdrop_path": format!("/backdrop{id}.jpg"),
+            "release_dates": {"results": [
+                {"iso_3166_1": "US", "release_dates": [{"certification": "PG-13", "type": 3, "note": ""}]},
+                {"iso_3166_1": "DE", "release_dates": [{"certification": "16", "type": 3}]},
+            ]},
+            "alternative_titles": {"titles": []},
+            "translations": {"translations": []},
+        })
+    }
+
+    fn with(mut film: Value, changes: Value) -> Value {
+        for (name, value) in changes.as_object().unwrap() {
+            film[name] = value.clone();
+        }
+        film
+    }
+
+    fn says(status: u16, body: &str) -> Option<Response> {
+        let answer = Response::builder().status(status);
+        Some(answer.body(Body::from(body.to_owned())).unwrap())
+    }
+
+    fn silence() -> Option<Response> {
+        says(204, "")
+    }
+
+    /// Adds a title as a look leaves it: named by its file, which has 100 minutes. Its ID is its name with `-` for
+    /// each space.
+    async fn add(server: &TestServer, library: &str, name: &str, year: Option<i32>) {
+        let id = name.replace(' ', "-");
+        server.add_title(library, &id, None, b"film").await;
+        let set = sqlx::query("UPDATE titles SET name = ?, year = ? WHERE id = ?");
+        let set = set.bind(name).bind(year).bind(id).execute(&server.app.db);
+        set.await.unwrap();
+    }
+
+    async fn run(server: &TestServer) -> Result<()> {
+        get_information(server.app.clone()).await
+    }
+
+    /// `[match, tmdb_id, whether it was asked]` of a title.
+    async fn state(server: &TestServer, id: &str) -> Value {
+        let state =
+            "SELECT json_array(\"match\", tmdb_id, tmdb_at IS NOT NULL) FROM titles WHERE id = ?";
+        let state = sqlx::query_scalar(state)
+            .bind(id)
+            .fetch_optional(&server.app.db);
+        let state: Option<String> = state.await.unwrap();
+        state.map_or(Value::Null, |state| serde_json::from_str(&state).unwrap())
+    }
+
+    async fn sql(server: &TestServer, query: &'static str) {
+        sqlx::raw_sql(query).execute(&server.app.db).await.unwrap();
+    }
+
+    fn days(count: i64) -> Duration {
+        Duration::from_millis((count * DAY) as u64)
+    }
 
     #[tokio::test]
-    async fn a_key_is_saved_apart_and_only_when_it_is_right() {
-        let server = TestServer::new().await;
+    async fn a_poster_only_for_what_is_surely_that_film() {
+        let named = |names: &[&str]| {
+            let names: Vec<_> = names
+                .iter()
+                .map(|name| json!({"iso_3166_1": "US", "title": name}))
+                .collect();
+            json!({"alternative_titles": {"titles": names}})
+        };
+        let translated = |name: &str| {
+            json!({"translations": {"translations": [
+                {"iso_639_1": "fr", "data": {"title": ""}}, {"iso_639_1": "de", "data": {"title": name}},
+            ]}})
+        };
+        let films = vec![
+            film(1, "Harbour Lights", "1994-05-01", 9000),
+            film(2, "Harbour Lights", "2011-05-01", 300),
+            film(3, "Harbour Lights", "2012-05-01", 4),
+            film(4, "Harbour Lights", "", 0),
+            film(5, "Harbour Lights Forever", "1994-01-01", 20),
+            film(6, "Harbour Lights", "1931-01-01", 1),
+            film(10, "Night Train", "1979-01-01", 5000),
+            film(11, "Night Train II", "1981-01-01", 4000),
+            film(12, "Night Train: Part Three", "1984-01-01", 3000),
+            film(20, "Salt & Stone", "2003-01-01", 50),
+            film(30, "Se\u{f1}or \u{141}ukasz: Vol. 2", "2006-01-01", 50),
+            with(
+                film(40, "Silent Gate", "1952-01-01", 2000),
+                json!({"original_title": "\u{9759}\u{304b}\u{306a}\u{9580}"}),
+            ),
+            // One is better known under a name that is also that of another.
+            with(
+                film(50, "Undertow", "1994-01-01", 16000),
+                named(&["The Diver"]),
+            ),
+            film(51, "The Diver", "1981-01-01", 600),
+            film(52, "The Diver", "2003-01-01", 2),
+            with(film(53, "Below", "2004-01-01", 900), named(&["The Diver"])),
+            with(
+                film(60, "The Baker", "1972-01-01", 20000),
+                translated("Der B\u{e4}cker"),
+            ),
+            film(70, "Twelve Lanterns", "1957-01-01", 10),
+            with(film(80, "Pebble", "2010-01-01", 900), json!({"runtime": 7})),
+            film(90, "Comet", "2009-01-01", 8000),
+            film(91, "Moth", "2009-01-01", 900),
+            with(
+                film(92, "Harlequin", "1999-01-01", 5000),
+                json!({"adult": true}),
+            ),
+            film(93, "Twins", "2005-01-01", 2000),
+            // More of them than fit on a page.
+            film(100, "Moon Song", "1960-01-01", 50),
+            film(101, "Moon River", "1960-01-01", 50),
+            film(102, "Moon Dance", "1960-01-01", 50),
+            film(103, "Moon Child", "1960-01-01", 50),
+            film(104, "Moon", "1960-01-01", 3),
+            film(94, "Twins", "2005-06-01", 2),
+            film(95, "Spider-Clan", "2002-01-01", 2000),
+            with(
+                film(96, "Odd", "2001-01-01", 2000),
+                json!({"release_date": null, "runtime": null}),
+            ),
+        ];
+        let stand = Stand::with(films).await;
+        let (server, _, _) = stand.server().await;
+        let run = Run {
+            app: &server.app,
+            client: client().unwrap(),
+        };
+        let (sure, unsure, nothing) = (Answer::Sure, || Answer::Unsure, || Answer::Nothing);
+        for (name, year, minutes, expected) in [
+            // The same name with another year, and a year that is one off.
+            ("Harbour Lights", Some(1994), 100, sure(1)),
+            ("HARBOUR LIGHTS", Some(1995), 100, sure(1)),
+            ("Harbour Lights", Some(1993), 100, sure(1)),
+            ("Harbour Lights", Some(1931), 100, sure(6)),
+            ("Harbour Lights", Some(2011), 100, sure(2)),
+            // It can be the one of a year before, which more people know.
+            ("Harbour Lights", Some(2012), 100, unsure()),
+            ("Harbour Lights", Some(2013), 100, sure(3)),
+            ("Harbour Lights", Some(1996), 100, nothing()),
+            ("Harbour Lights", None, 100, unsure()),
+            ("Harbour", Some(1994), 100, unsure()),
+            ("Lights Harbour", Some(1994), 100, unsure()),
+            // Numbers of a sequel.
+            ("Night Train 2", Some(1981), 100, sure(11)),
+            ("Night Train II", Some(1981), 100, sure(11)),
+            ("Night Train Two", Some(1981), 100, sure(11)),
+            ("Night Train", Some(1979), 100, sure(10)),
+            ("Night Train", Some(1981), 100, unsure()),
+            ("Night Train 2", Some(1979), 100, unsure()),
+            ("Night Train pt 3", Some(1984), 100, sure(12)),
+            ("12 Lanterns", Some(1957), 100, sure(70)),
+            // Signs and accents.
+            ("Salt and Stone", Some(2003), 100, sure(20)),
+            ("Salt & Stone", Some(2003), 100, sure(20)),
+            ("Salt Stone", Some(2003), 100, sure(20)),
+            ("Senor Lukasz Volume 2", Some(2006), 100, sure(30)),
+            ("Spider Clan", Some(2002), 100, sure(95)),
+            // Names from elsewhere.
+            (
+                "\u{9759}\u{304b}\u{306a}\u{9580}",
+                Some(1952),
+                100,
+                sure(40),
+            ),
+            ("Silent Gate", Some(1952), 100, sure(40)),
+            ("Der Backer", Some(1972), 100, sure(60)),
+            ("Der Backer", None, 100, sure(60)),
+            ("The Diver", Some(1994), 100, sure(50)),
+            ("The Diver", Some(1981), 100, sure(51)),
+            ("The Diver", Some(2003), 100, unsure()),
+            // How long the file is.
+            ("Pebble", Some(2010), 7, sure(80)),
+            ("Pebble", Some(2010), 0, sure(80)),
+            ("Pebble", Some(2010), 90, unsure()),
+            ("Harbour Lights", Some(1994), 190, sure(1)),
+            ("Harbour Lights", Some(1994), 7, unsure()),
+            // Without a year only what everyone knows.
+            ("Comet", None, 100, sure(90)),
+            ("Comet", None, 10, unsure()),
+            ("Moth", None, 100, unsure()),
+            ("Moth", Some(2009), 100, sure(91)),
+            // Two in one year.
+            ("Twins", Some(2005), 100, unsure()),
+            ("Moon", Some(1960), 100, sure(104)),
+            // Nobody knows when.
+            ("Odd", Some(2001), 100, unsure()),
+            ("Odd", None, 100, sure(96)),
+            // Nothing there, or nothing for us.
+            ("Harlequin", Some(1999), 100, nothing()),
+            ("Nothing Like It", Some(2001), 100, nothing()),
+            ("Comet", Some(1950), 100, nothing()),
+            ("  ", Some(1950), 100, nothing()),
+        ] {
+            let title = Due {
+                id: String::new(),
+                library_id: String::new(),
+                name: name.to_owned(),
+                part: None,
+                year,
+                tmdb_id: None,
+                search_name: String::new(),
+                is_matched: false,
+                duration_ms: Some(minutes * 60_000),
+            };
+            let found = match run.find(&title).await.unwrap() {
+                Answer::Sure(film) => Answer::Sure(film.id),
+                Answer::Unsure => Answer::Unsure,
+                Answer::Nothing => Answer::Nothing,
+            };
+            assert_eq!(found, expected, "{name} {year:?} {minutes}");
+            // One part of a film has only a part of its length.
+            if minutes == 7 && name == "Harbour Lights" {
+                let title = Due {
+                    part: Some(1),
+                    ..title
+                };
+                let found = run.find(&title).await.unwrap();
+                assert!(matches!(found, Answer::Sure(film) if film.id == 1));
+            }
+        }
+        let asked = stand.heard();
+        let never =
+            |what: &String| what.contains("/search/") && !what.contains("include_adult=false");
+        assert!(
+            !asked.iter().any(never) && !asked.iter().any(|what| what.starts_with("/movie/92"))
+        );
+    }
+
+    #[test]
+    fn names_are_the_same_however_people_write_them() {
+        for (one, other) in [
+            ("Rocky II", "rocky 2"),
+            ("Part One", "Pt. I"),
+            ("Fast & Slow", "Fast and Slow"),
+            ("Twenty Days", "20 Days"),
+            ("Film\u{b3}", "Film 3"),
+            ("H\u{f8}st \u{e6}ble", "Host Aeble"),
+            ("\u{131}\u{df}", "iss"),
+            ("???", " ??? "),
+        ] {
+            assert_eq!(plain(one), plain(other), "{one} {other}");
+        }
+        for (one, other) in [
+            ("X", "10"),
+            ("Part 2 1", "Part 21"),
+            ("Film", "Film 2"),
+            ("The Film", "Film"),
+            ("???", "!!!"),
+            ("Film II", "Film III"),
+        ] {
+            assert_ne!(plain(one), plain(other), "{one} {other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_found_film_gets_everything_and_is_asked_for_again_in_time() {
+        let changes = json!({
+            "original_title": "Hafenlichter", "translations": {"translations": [{"data": {"title": "Feux du port"}}]},
+        });
+        let stand = Stand::with(vec![with(
+            film(1, "The Harbour Lights 2", "1994-05-01", 9),
+            changes,
+        )])
+        .await;
+        let (server, _, films) = stand.server().await;
+        add(&server, &films, "feux du port", Some(1995)).await;
+        add(&server, &films, "holiday", Some(2020)).await;
+        run(&server).await.unwrap();
+        // A sign-in doesn't last for months.
+        let get = async |what: &str| {
+            let admin = server.admin().await;
+            server
+                .ask(&admin, &format!("GET {what}"), Value::Null)
+                .await
+        };
+        let shown = get("/v1/titles/feux-du-port").await.body;
+        for (name, expected) in [
+            ("name", json!("The Harbour Lights 2")),
+            ("year", json!(1994)),
+            ("description", json!("About The Harbour Lights 2.")),
+            ("age_rating", json!(13)),
+            ("runtime_ms", json!(6_000_000)),
+            ("match", json!("matched")),
+        ] {
+            assert_eq!(shown[name], expected, "{name}");
+        }
+        for (picture, width) in [("poster", 342), ("poster", 780), ("backdrop", 1280)] {
+            let address = shown[picture].as_str().unwrap();
+            let answer = get(&format!("{address}?width={width}")).await;
+            assert_eq!(answer.status, 200, "{picture}");
+        }
+        let sorted: String = sqlx::query_scalar("SELECT sort_name FROM titles WHERE tmdb_id = 1")
+            .fetch_one(&server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(sorted, sort_name("The Harbour Lights 2", None));
+        let found = async |search: &str| {
+            let page = get(&format!("/v1/titles?search={search}")).await;
+            page.body["titles"].as_array().unwrap().len()
+        };
+        for name in ["harbour", "hafen", "feux"] {
+            assert_eq!(found(name).await, 1, "{name}");
+        }
+        assert_eq!(state(&server, "holiday").await, json!(["none", null, 1]));
+
+        // As much as possible at once, and the key only where it belongs.
+        let mut heard = std::mem::take(&mut *stand.heard.lock().unwrap());
+        heard.sort_unstable();
+        for (what, key) in &heard {
+            let is_picture = what.starts_with("/w");
+            let expected = if is_picture {
+                ""
+            } else {
+                "Bearer eyJMARKED.MARKED.MARKED"
+            };
+            assert_eq!(key, expected, "{what}");
+            assert!(!what.contains("MARKED"));
+        }
+        let heard: Vec<_> = heard.iter().map(|(what, _)| &**what).collect();
+        let all =
+            "?language=en-US&append_to_response=release_dates%2Calternative_titles%2Ctranslations";
+        let expected = [
+            &*format!("/movie/1{all}"),
+            "/search/movie?query=feux+du+port&include_adult=false&language=en-US&page=1",
+            "/search/movie?query=holiday&include_adult=false&language=en-US&page=1",
+            "/w1280/backdrop1.jpg",
+            "/w342/poster1.jpg",
+            "/w780/poster1.jpg",
+        ];
+        assert_eq!(heard, expected);
+
+        run(&server).await.unwrap();
+        assert_eq!(stand.heard(), [""; 0]);
+        // One that wasn't found after a week, and one that was after 5 months, by its ID.
+        server.app.clock.move_on(days(8));
+        run(&server).await.unwrap();
+        let heard = stand.heard();
+        assert!(
+            heard.len() == 1 && heard[0].contains("holiday"),
+            "{heard:?}"
+        );
+        server.app.clock.move_on(days(143));
+        run(&server).await.unwrap();
+        let heard = stand.heard();
+        assert!(
+            !heard.iter().any(|what| what.contains("query=feux")),
+            "{heard:?}"
+        );
+        assert!(heard.contains(&format!("/movie/1{all}")), "{heard:?}");
+        // It can still be found by the name of its file.
+        assert_eq!(found("feux").await, 1);
+
+        // Nobody answers for a month: what came from TMDb may not stay longer.
+        server.app.clock.move_on(days(179));
+        stand.says(|_| says(500, ""));
+        run(&server).await.unwrap_err();
+        assert!(get("/v1/titles/feux-du-port").await.body["poster"].is_string());
+        server.app.clock.move_on(days(2));
+        run(&server).await.unwrap_err();
+        let shown = get("/v1/titles/feux-du-port").await.body;
+        assert_eq!(shown["name"], "The Harbour Lights 2");
+        for name in ["description", "age_rating", "poster", "backdrop"] {
+            assert_eq!(shown[name], Value::Null, "{name}");
+        }
+        let cache = &server.app.restores.settings.folders.cache;
+        assert!(!picture_folder(cache, "feux-du-port").is_some_and(|folder| folder.exists()));
+
+        // The film is gone from TMDb.
+        stand.is_itself();
+        run(&server).await.unwrap();
+        stand.says(|what| {
+            what.starts_with("/movie/")
+                .then(|| says(404, "{}"))
+                .flatten()
+        });
+        server.app.clock.move_on(days(151));
+        run(&server).await.unwrap();
+        assert_eq!(
+            state(&server, "feux-du-port").await,
+            json!(["none", null, 1])
+        );
+        let shown = get("/v1/titles/feux-du-port").await.body;
+        for name in ["description", "age_rating", "poster", "backdrop"] {
+            assert_eq!(shown[name], Value::Null, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_id_in_the_name_of_a_file_counts_if_there_is_such_a_film() {
+        let stand = Stand::with(vec![
+            film(1, "Harbour Lights", "1994-05-01", 9000),
+            film(2, "Something Else", "2001-05-01", 1),
+            with(
+                film(3, "Harlequin", "1999-01-01", 5),
+                json!({"adult": true}),
+            ),
+        ])
+        .await;
+        let (server, _, films) = stand.server().await;
+        for (name, year) in [
+            ("by-id", None),
+            ("Harbour Lights", Some(1994)),
+            ("Harlequin", Some(1999)),
+        ] {
+            add(&server, &films, name, year).await;
+        }
+        sql(
+            &server,
+            "UPDATE titles SET tmdb_id = 2 WHERE id = 'by-id';
+             UPDATE titles SET tmdb_id = 777 WHERE id = 'Harbour-Lights';
+             UPDATE titles SET tmdb_id = 3 WHERE id = 'Harlequin'",
+        )
+        .await;
+        run(&server).await.unwrap();
+        for (title, expected) in [
+            ("by-id", json!(["matched", 2, 1])),
+            ("Harbour-Lights", json!(["matched", 1, 1])),
+            ("Harlequin", json!(["none", 3, 1])),
+        ] {
+            assert_eq!(state(&server, title).await, expected, "{title}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsure_match_shows_nothing_of_the_other_film() {
+        let stand = Stand::with(vec![film(1, "Harbour Lights", "2001-05-01", 9000)]).await;
+        let (server, admin, films) = stand.server().await;
+        add(&server, &films, "Harbour", Some(2001)).await;
+        // Taken from the film.
+        let taken = vec![(1280, b"\xff\xd8\xff".to_vec())];
+        let taken = pictures::keep(&server.app, "Harbour", Picture::Backdrop, taken).await;
+        run(&server).await.unwrap();
+        let shown = server.ask(&admin, "GET /v1/titles/Harbour", Value::Null);
+        let shown = shown.await.body;
+        assert_eq!(state(&server, "Harbour").await, json!(["unsure", null, 1]));
+        assert_eq!(
+            (&shown["name"], &shown["year"]),
+            (&json!("Harbour"), &json!(2001))
+        );
+        for name in ["description", "age_rating", "poster"] {
+            assert_eq!(shown[name], Value::Null, "{name}");
+        }
+        let backdrop = shown["backdrop"].as_str().unwrap();
+        assert!(backdrop.ends_with(&taken.unwrap()));
+    }
+
+    #[tokio::test]
+    async fn two_titles_that_are_one_film_become_one_and_nobody_is_stopped() {
+        let film = film(1, "Harbour Lights", "1994-05-01", 9000);
+        let film = with(
+            film,
+            json!({"alternative_titles": {"titles": [{"title": "Hafenlichter"}]}}),
+        );
+        let stand = Stand::with(vec![film]).await;
+        let (server, admin, films) = stand.server().await;
+        let others = server.add_library(&admin, "Others").await;
+        add(&server, &films, "Harbour Lights", Some(1994)).await;
+        add(&server, &films, "Hafenlichter", Some(1994)).await;
+        add(&server, &others, "harbour lights", Some(1994)).await;
+        for (id, part) in [
+            ("harbour_lights", 1),
+            ("harbour__lights", 2),
+            ("Harbour_Lights", 1),
+        ] {
+            add(&server, &films, id, Some(1994)).await;
+            let set = sqlx::query("UPDATE titles SET part = ? WHERE id = ?");
+            set.bind(part)
+                .bind(id)
+                .execute(&server.app.db)
+                .await
+                .unwrap();
+        }
+        // The older one has no file right now.
+        sql(
+            &server,
+            "UPDATE titles SET added_at = rowid; UPDATE files SET missing_since = 1 WHERE id = 'Harbour-Lights';
+             UPDATE titles SET missing_since = 1 WHERE id = 'Harbour-Lights'",
+        )
+        .await;
+        let started = server
+            .ask(
+                &admin,
+                "POST /v1/me/playback",
+                json!({"title_id": "Hafenlichter"}),
+            )
+            .await;
+        let address = format!("GET {}", started.body["address"].as_str().unwrap());
+        run(&server).await.unwrap();
+
+        let left: Vec<(String, i64, bool)> = sqlx::query_as(
+            "SELECT id, (SELECT count(*) FROM files WHERE title_id = titles.id), missing_since IS NULL
+             FROM titles ORDER BY added_at",
+        )
+        .fetch_all(&server.app.db)
+        .await
+        .unwrap();
+        let left: Vec<_> = left
+            .iter()
+            .map(|(id, files, is)| (&**id, *files, *is))
+            .collect();
+        let expected = [
+            ("Harbour-Lights", 2, true),
+            ("harbour-lights", 1, true),
+            ("harbour_lights", 2, true),
+            ("harbour__lights", 1, true),
+        ];
+        assert_eq!(left, expected);
+        assert_eq!(
+            state(&server, "Harbour-Lights").await,
+            json!(["matched", 1, 1])
+        );
+        let film = server.ask_with(&address, Value::Null, &[]).await;
+        assert_eq!(film.status, 200);
+    }
+
+    #[tokio::test]
+    async fn another_country_gives_other_age_ratings() {
+        let stand = Stand::with(vec![film(1, "Harbour Lights", "1994-05-01", 9000)]).await;
+        let (mut server, admin, films) = stand.server().await;
+        add(&server, &films, "Harbour Lights", Some(1994)).await;
+        for (country, expected) in [("US", 13), ("DE", 16), ("FR", 13)] {
+            stand.stand_in(&mut server, country);
+            run(&server).await.unwrap();
+            let what = "GET /v1/titles/Harbour-Lights";
+            let shown = server.ask(&admin, what, Value::Null).await.body;
+            assert_eq!(shown["age_rating"], expected, "{country}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_taken_back_in_the_middle_ends_the_run() {
+        let films = |count| (1..=count).map(|n| film(n, &format!("Film{n}"), "1994-05-01", 9));
+        let stand = Stand::with(films(20).collect()).await;
+        let (server, admin, library) = stand.server().await;
+        for n in 1..=20 {
+            add(&server, &library, &format!("Film{n}"), Some(1994)).await;
+        }
+        let asked = async || server.ask(&admin, "GET /v1/tmdb", Value::Null).await.body;
+        let count = async |what: &'static str| {
+            let count: i64 = sqlx::query_scalar(what)
+                .fetch_one(&server.app.db)
+                .await
+                .unwrap();
+            count
+        };
+        const MATCHED: &str =
+            "SELECT count(*) FROM titles WHERE \"match\" = 'matched' AND tmdb_at IS NOT NULL";
+
+        let key = server.config().join("secrets/tmdb-key");
+
+        // By TMDb, after a few films.
+        let answers = AtomicUsize::new(0);
+        stand.says(move |what| {
+            let is_over = !what.starts_with("/w") && answers.fetch_add(1, SeqCst) >= 12;
+            is_over.then(|| says(401, "MARKED")).flatten()
+        });
+        let error = run(&server).await.unwrap_err().to_string();
+        assert_eq!(error, Problem::KeyRefused.message());
+        assert_eq!(asked().await["problem"]["code"], "key_refused");
+        fs::rename(&key, key.with_extension("away")).unwrap();
+        let gone = json!({"has_key": false, "problem": null});
+        assert_eq!(asked().await, gone);
+        fs::rename(key.with_extension("away"), &key).unwrap();
+        let before = count(MATCHED).await;
+        assert!((1..20).contains(&before), "{before}");
+        // No more than were under way.
+        assert!(stand.heard().len() < 12 + 3 * 6 + AT_ONCE);
+        let wanted = "SELECT is_wanted FROM jobs WHERE name = 'take pictures from films'";
+        assert_eq!(count(wanted).await, 1);
+
+        // By the owner. It is no problem, and it goes on with the next one.
+        let answers = AtomicUsize::new(0);
+        stand.says(move |_| {
+            if answers.fetch_add(1, SeqCst) == 6 {
+                fs::remove_file(&key).unwrap();
+            }
+            None
+        });
+        run(&server).await.unwrap();
+        assert!((before..20).contains(&count(MATCHED).await));
+        assert_eq!(asked().await, gone);
+        save_key(&server.app.tmdb, &SHORT_KEY.into()).unwrap();
+        stand.is_itself();
+        stand.heard();
+        run(&server).await.unwrap();
+        assert_eq!(count(MATCHED).await, 20);
+        assert_eq!(asked().await, json!({"has_key": true, "problem": null}));
+        // The short key goes in the address, and not to the host of the pictures.
+        for what in stand.heard() {
+            let has_key = what.contains(&format!("&api_key={SHORT_KEY}"));
+            assert_eq!(has_key, !what.starts_with("/w"), "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_answer_is_tried_again_and_then_left_for_later() {
+        let films = |count| (1..=count).map(|n| film(n, &format!("Film{n}"), "1994-05-01", 9));
+        let stand = Stand::with(films(20).collect()).await;
+        let (server, admin, library) = stand.server().await;
+        for n in 1..=20 {
+            add(&server, &library, &format!("Film{n}"), Some(1994)).await;
+        }
+        let problem = async || {
+            let answer = server.ask(&admin, "GET /v1/tmdb", Value::Null).await;
+            answer.body["problem"]["code"].clone()
+        };
+        // Nothing works: it doesn't ask for all of them.
+        stand.says(|_| says(503, "MARKED"));
+        let error = run(&server).await.unwrap_err().to_string();
+        assert!(
+            error.contains("503") && !error.contains("MARKED"),
+            "{error}"
+        );
+        assert_eq!(problem().await, "no_answer");
+        let heard = stand.heard().len();
+        let each = WAITS.len() + 1;
+        assert!((MOST_FAILURES * each..=(MOST_FAILURES + AT_ONCE) * each).contains(&heard));
+
+        // One film goes wrong each time, and one picture. The others get everything.
+        stand.says(|what| {
+            let is_wrong = what.starts_with("/movie/7?") || what == "/w780/poster9.jpg";
+            is_wrong.then(|| says(500, "")).flatten()
+        });
+        run(&server).await.unwrap_err();
+        assert_eq!(problem().await, Value::Null);
+        assert_eq!(state(&server, "Film7").await, json!(["none", null, 0]));
+        assert_eq!(state(&server, "Film9").await, json!(["matched", 9, 0]));
+        assert_eq!(state(&server, "Film8").await, json!(["matched", 8, 1]));
+
+        // Nobody is there. What the job says is in the log and in the list of jobs.
+        save_key(&server.app.tmdb, &SHORT_KEY.into()).unwrap();
+        let mut tmdb = Tmdb::new(&server.app.restores.settings);
+        tmdb.waits = [Duration::ZERO; 3];
+        let mut app = server.app.clone();
+        app.tmdb = Arc::new(tmdb);
+        let error = format!("{:#}", get_information(app).await.unwrap_err());
+        assert!(
+            !error.contains(SHORT_KEY) && !error.contains("127.0.0.1"),
+            "{error}"
+        );
+
+        // The third try works.
+        stand.heard();
+        let tries = AtomicUsize::new(0);
+        stand.says(move |_| {
+            (tries.fetch_add(1, SeqCst) < 2)
+                .then(|| says(500, ""))
+                .flatten()
+        });
+        run(&server).await.unwrap();
+        for title in ["Film7", "Film9"] {
+            assert_eq!(state(&server, title).await[2], 1, "{title}");
+        }
+        // Only the two that were missing.
+        let heard = stand.heard();
+        assert!(
+            !heard.iter().any(|what| what.contains("Film8")),
+            "{heard:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn too_many_questions_means_waiting_as_long_as_told() {
+        let stand = Stand::with(Vec::new()).await;
+        let (server, _, _) = stand.server().await;
+        let tmdb = &server.app.tmdb;
+        for (told, expected) in [
+            (Some("70"), 70),
+            (None, 10),
+            (Some("soon"), 10),
+            (Some("999999999"), 3600),
+        ] {
+            stand.says(move |_| {
+                let answer = Response::builder().status(429);
+                let answer = match told {
+                    Some(told) => answer.header("retry-after", told),
+                    None => answer,
+                };
+                Some(answer.body(Body::empty()).unwrap())
+            });
+            *tmdb.pace.next.lock().unwrap() = Instant::now();
+            let before = Instant::now();
+            let (client, key) = (client().unwrap(), LONG_KEY.into());
+            let asked = tmdb.ask(&client, "movie/1", &[], &key).await;
+            assert!(matches!(asked, Err(Refused::Silent(_))));
+            let next = *tmdb.pace.next.lock().unwrap();
+            assert!(next >= before + Duration::from_secs(expected), "{told:?}");
+            assert!(
+                next <= Instant::now() + Duration::from_secs(expected),
+                "{told:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_go_out_one_after_another_and_never_too_many() {
+        let pace = Pace::new();
+        let start = Instant::now();
+        for _ in 0..=40 {
+            drop(pace.turn().await);
+        }
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        // Everyone waits, also who asks later.
+        pace.hold(Duration::from_secs(70));
+        let start = Instant::now();
+        let mut at_once = Vec::new();
+        for _ in 0..AT_ONCE {
+            at_once.push(pace.turn().await);
+        }
+        assert!(start.elapsed() >= Duration::from_secs(70));
+        assert!(timeout(days(1), pace.turn()).await.is_err());
+        at_once.pop();
+        assert!(timeout(days(1), pace.turn()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_never_ends_is_given_up() {
+        let stand = Stand::with(Vec::new()).await;
+        stand.says(|_| silence());
+        let (server, _, _) = stand.server().await;
+        let tmdb = server.app.tmdb.clone();
+        let asked = tokio::spawn(async move {
+            let client = client().unwrap();
+            tmdb.ask(&client, "movie/1", &[], &LONG_KEY.into()).await
+        });
+        stand.news.notified().await;
+        // From here the clock jumps ahead whenever nothing else is left to do.
+        tokio::time::pause();
+        let given_up = timeout(2 * WHOLE_ANSWER, asked).await;
+        let given_up = given_up.expect("it still waits").unwrap();
+        assert!(matches!(given_up, Err(Refused::Silent(_))));
+    }
+
+    #[tokio::test]
+    async fn a_stop_in_the_middle_loses_nothing_and_does_nothing_twice() {
+        let films = |count| (1..=count).map(|n| film(n, &format!("Film{n}"), "1994-05-01", 9));
+        let stand = Stand::with(films(10).collect()).await;
+        let (server, _, library) = stand.server().await;
+        for n in 1..=10 {
+            let name = format!("Film{n}");
+            add(&server, &library, &name, Some(1994)).await;
+            let set = sqlx::query("UPDATE titles SET added_at = ? WHERE id = ?");
+            set.bind(n)
+                .bind(name)
+                .execute(&server.app.db)
+                .await
+                .unwrap();
+        }
+        // Two get everything, one no backdrop yet, and the others hang at once.
+        stand.says(|what| {
+            let ends = [
+                "Film1&", "Film2&", "Film3&", "/1?", "/2?", "/3?", "r1.", "r2.", "r3.", "p1.",
+                "p2.",
+            ];
+            let goes_on = ends.iter().any(|end| what.contains(end));
+            if goes_on { None } else { silence() }
+        });
+        let going = tokio::spawn(get_information(server.app.clone()));
+        let hangs = || {
+            let heard = stand.heard.lock().unwrap();
+            let is = |what: &str| {
+                what.contains("p3.") || (4..=10).any(|n| what.contains(&format!("Film{n}&")))
+            };
+            heard.iter().filter(|(what, _)| is(what)).count()
+        };
+        while hangs() < AT_ONCE || state(&server, "Film2").await[2] == 0 {
+            stand.news.notified().await;
+        }
+        going.abort();
+        assert!(going.await.unwrap_err().is_cancelled());
+        assert_eq!(hangs(), AT_ONCE);
+        assert_eq!(state(&server, "Film1").await, json!(["matched", 1, 1]));
+        assert_eq!(state(&server, "Film3").await, json!(["matched", 3, 0]));
+        stand.is_itself();
+        stand.heard();
+        run(&server).await.unwrap();
+        for n in 1..=10 {
+            assert_eq!(
+                state(&server, &format!("Film{n}")).await,
+                json!(["matched", n, 1])
+            );
+        }
+        let heard = stand.heard();
+        let is_again = |what: &String| {
+            ["Film1&", "Film2&", "/1?", "/2?"]
+                .iter()
+                .any(|is| what.contains(is))
+        };
+        assert!(!heard.iter().any(is_again), "{heard:?}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_no_use_changes_nothing_and_goes_nowhere_else() {
+        let stand = Stand::with(vec![film(1, "Harbour Lights", "1994-05-01", 9000)]).await;
+        let elsewhere = Stand::with(Vec::new()).await;
+        let (server, admin, library) = stand.server().await;
+        add(&server, &library, "Harbour Lights", Some(1994)).await;
+        let redirect = |to: &str| {
+            let to = format!("{to}/movie/1?MARKED");
+            move || {
+                let answer = Response::builder().status(302).header("location", &to);
+                Some(answer.body(Body::empty()).unwrap())
+            }
+        };
+        let (away, back) = (redirect(&elsewhere.address), redirect(&stand.address));
+        let long = " ".repeat(LARGEST_ANSWER + 1);
+        type Answers = Box<dyn Fn() -> Option<Response> + Send>;
+        let answers: [(&str, Answers); 6] = [
+            ("makes no sense", Box::new(|| says(200, "{\"MARKED"))),
+            ("makes no sense", Box::new(|| says(200, "[\"MARKED\"]"))),
+            ("too long", Box::new(move || says(200, &long))),
+            ("403", Box::new(|| says(403, "MARKED"))),
+            ("302", Box::new(away)),
+            ("302", Box::new(back)),
+        ];
+        for (expected, answer) in answers {
+            stand.says(move |_| answer());
+            stand.heard();
+            let error = format!("{:#}", run(&server).await.unwrap_err());
+            assert!(error.contains(expected), "{error}");
+            assert!(
+                !error.contains("MARKED") && !error.contains("http"),
+                "{error}"
+            );
+            // Asking again brings the same.
+            assert_eq!(stand.heard().len(), 1, "{expected}");
+            assert_eq!(
+                state(&server, "Harbour-Lights").await,
+                json!(["none", null, 0])
+            );
+        }
+
+        // A picture that is none. The film gets all the rest.
+        let picture = |answer: fn() -> Option<Response>| {
+            move |what: &str| what.starts_with("/w780/").then(answer).flatten()
+        };
+        for answer in [
+            (|| says(200, "<svg>")) as fn() -> _,
+            || says(200, ""),
+            || says(404, ""),
+            || says(200, &" ".repeat(pictures::LARGEST + 1)),
+        ] {
+            sql(&server, "UPDATE titles SET tmdb_at = NULL, poster = NULL").await;
+            stand.says(picture(answer));
+            run(&server).await.unwrap();
+            let what = "GET /v1/titles/Harbour-Lights";
+            let shown = server.ask(&admin, what, Value::Null).await.body;
+            assert_eq!(shown["poster"], Value::Null);
+            assert!(shown["backdrop"].is_string());
+            assert_eq!(
+                state(&server, "Harbour-Lights").await,
+                json!(["matched", 1, 1])
+            );
+        }
+        let away = elsewhere.address.clone();
+        sql(&server, "UPDATE titles SET tmdb_at = NULL").await;
+        stand.says(move |what| {
+            let answer = Response::builder().status(302).header("location", &away);
+            what.starts_with("/w")
+                .then(|| answer.body(Body::empty()).unwrap())
+        });
+        run(&server).await.unwrap();
+        assert_eq!(elsewhere.heard(), [""; 0]);
+
+        for path in [
+            "",
+            "/",
+            "poster.jpg",
+            "/../poster.jpg",
+            "//example.com/a.jpg",
+            "/a.jpg?b",
+            "/a%2f.jpg",
+        ] {
+            let run = Run {
+                app: &server.app,
+                client: client().unwrap(),
+            };
+            let title = Due {
+                id: "Harbour-Lights".to_owned(),
+                library_id: String::new(),
+                name: String::new(),
+                part: None,
+                year: None,
+                tmdb_id: None,
+                search_name: String::new(),
+                is_matched: false,
+                duration_ms: None,
+            };
+            stand.heard();
+            let got = run.get_picture(&title, Picture::Backdrop, Some(path)).await;
+            assert!(matches!(got, Err(Refused::Useless(_))), "{path}");
+            assert_eq!(stand.heard(), [""; 0], "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_is_saved_apart_and_only_when_tmdb_takes_it() {
+        let stand = Stand::with(Vec::new()).await;
+        let mut server = TestServer::new().await;
+        stand.stand_in(&mut server, "US");
         let admin = server.admin().await;
         let state = async || server.ask(&admin, "GET /v1/tmdb", Value::Null).await.body;
         let none = json!({"has_key": false, "problem": null});
         assert_eq!(state().await, none);
         let file = server.config().join("secrets/tmdb-key");
+        let set = async |key: &str| {
+            let answer = server.ask(&admin, "PUT /v1/tmdb/key", json!({"key": key}));
+            let answer = answer.await;
+            assert!(!answer.body.to_string().contains("MARKED"));
+            answer.status
+        };
         for (key, status) in [
             ("two words", 422),
             ("", 422),
             ("MARKED", 409),
-            (" 0123456789abcdef0123456789abcdef\n", 204),
+            ("eyJ.MARKED", 409),
         ] {
-            let sent = json!({"key": key});
-            let answer = server.ask(&admin, "PUT /v1/tmdb/key", sent).await;
-            assert_eq!(answer.status, status, "{key}: {}", answer.body);
-            assert!(!answer.body.to_string().contains("MARKED"));
-            assert_eq!(file.exists(), status == 204);
+            assert_eq!(set(key).await, status, "{key}");
         }
-        let saved = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(saved, "0123456789abcdef0123456789abcdef");
+        // TMDb sees nothing that can't be a key.
+        assert_eq!(stand.heard(), [""; 0]);
+        for status in [401, 500, 429, 302] {
+            stand.says(move |_| says(status, "MARKED"));
+            *server.app.tmdb.pace.next.lock().unwrap() = Instant::now();
+            assert_eq!(set(LONG_KEY).await, 409, "{status}");
+        }
+        assert!(!file.exists());
+        stand.is_itself();
+        *server.app.tmdb.pace.next.lock().unwrap() = Instant::now();
+        for key in [LONG_KEY, SHORT_KEY] {
+            assert_eq!(set(&format!(" {key}\n")).await, 204);
+            assert_eq!(fs::read_to_string(&file).unwrap(), key);
+        }
         assert_eq!(state().await, json!({"has_key": true, "problem": null}));
+
+        // A backup only says that there was one.
+        let backup = server.back_up().await;
+        let plan = async || {
+            let choice = crate::testing::choice(&backup);
+            let plan = server.ask(&admin, "POST /v1/restore", choice.clone()).await;
+            assert_eq!(plan.status, 200, "{}", plan.body);
+            let attempt = choice["attempt"].as_str().unwrap();
+            let cancel = format!("DELETE /v1/restore?attempt={attempt}");
+            let cancelled = server.ask(&admin, &cancel, Value::Null).await;
+            assert_eq!(cancelled.status, 204, "{}", cancelled.body);
+            plan.body["plan"]["type_again"].clone()
+        };
+        assert_eq!(plan().await, json!([]));
         for status in [204, 404] {
             let removed = server.ask(&admin, "DELETE /v1/tmdb/key", Value::Null);
             assert_eq!(removed.await.status, status);
         }
         assert_eq!(state().await, none);
+        assert_eq!(plan().await, json!(["tmdb_key"]));
+    }
+
+    #[tokio::test]
+    async fn people_with_a_rating_cap_see_a_film_once_its_rating_is_known() {
+        let mut unrated = film(2, "Moth", "1994-05-01", 9);
+        unrated["release_dates"]["results"][0]["release_dates"][0]["certification"] = json!("NR");
+        unrated["release_dates"]["results"][1] = json!({"iso_3166_1": "XX"});
+        let stand = Stand::with(vec![film(1, "Comet", "1994-05-01", 9), unrated]).await;
+        let (server, admin, library) = stand.server().await;
+        add(&server, &library, "Comet", Some(1994)).await;
+        add(&server, &library, "Moth", Some(1994)).await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        let rights = json!({"libraries": [library], "rating_cap": 13});
+        server.change(&admin, &sam, rights).await;
+        let sam = server.sign_in("sam", PASSWORD).await;
+        let sees = async || {
+            let page = server.ask(&sam, "GET /v1/titles", Value::Null).await.body;
+            let titles = page["titles"].as_array().unwrap().iter();
+            titles
+                .map(|title| title["name"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sees().await, [""; 0]);
+        run(&server).await.unwrap();
+        assert_eq!(sees().await, ["Comet"]);
     }
 }

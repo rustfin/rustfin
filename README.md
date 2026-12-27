@@ -90,6 +90,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `https.certificate`, `https.key` | none | Files of your own instead of a certificate from Let's Encrypt, in PEM form. Set both. New ones in the same place count within the hour |
 | `https.home_address` | found by itself | This machine's IPv4 address at home, where `https.name` should lead. Set it in Docker, unless you use host networking |
 | `https.outside_access` | `off` | `on`: the server asks your router to let `https.port` in, so that people can reach it from outside your home. `by_hand`: you open that port on the router yourself, and the server asks the router for nothing. Both need `https.name`, and use a second name beside it: `tv-home.example.com` for `tv.example.com`. `rustfin outside-access on`, `by-hand` or `off` sets it too. See the [outside access guide](docs/guides/outside-access.md) |
+| `films.country` | `US` | Whose age ratings count, as the two letters of a country, such as `DE`. A film without a rating there that the server knows gets the one from the United States. After a change the server asks TMDb about all films again |
 | `folders.config` | `~/.config/rustfin` | Database, settings, secrets and logs, and the data that the last restore replaced. Must be on a local disk |
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time |
@@ -130,6 +131,19 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 | `security_update` | Update the server |
 | `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |
 
+### Film information
+
+With a key of your own for [TMDb](https://www.themoviedb.org), films get their name, description, age rating and pictures from there. An admin sets it with `setTmdbKey` in `/v1`. Get one, for free if you don't earn money with it, in your settings at TMDb, on the page "API". Both kinds there work. The server keeps it in the folder `secrets`: it is in no backup, log or answer.
+
+- **A film only gets a description and a poster when the server is sure which one it is:** the same name (in any language TMDb knows) and the same year, or one year off. Files without a year only when TMDb finds one film with that name, and very many people know it. A file twice as long as the film, or half as long, isn't it. When it isn't sure, the film keeps the name of its file.
+- An ID in the name of a file or its folder always decides, unless TMDb has no such film.
+- Two files that turn out to be the same film become one. The parts of a film that comes in parts stay apart.
+- It never asks for films that TMDb marks as adult, and never takes one.
+- TMDb allows no copy older than 6 months. So the server asks again after 5, and if it can't, because the key is gone or TMDb doesn't answer, description, age rating and pictures go after 6. Then people with a rating cap don't see the film until it has a rating again.
+- What isn't found is asked for again every week, and what isn't sure after 5 months.
+
+This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+
 ### Updates
 
 Once a day, and sooner again after a failure, the server asks GitHub for the list of Rustfin's releases, and warns admins when a newer one fixes a security problem. `GET /v1/updates` shows the version you have and the newest one, and the job `look for updates` looks now. The server never downloads or installs anything.
@@ -140,10 +154,11 @@ To switch it off, set `updates.check` to `false` and restart. Then no request is
 
 ### Who else the server talks to
 
-Nobody, unless you set `https.name` or use `rustfin outside-access check`. Then, the first three only with a token:
+Nobody, unless you set a key for TMDb or `https.name`, or use `rustfin outside-access check`. Then, the first of these with a key for TMDb, and the next three only with a token for your DNS host:
 
 | Who | When | What they see |
 |---|---|---|
+| TMDb (`api.themoviedb.org`, `image.tmdb.org`) | When you save the key, when there are new films, and once in 5 months for each film. Every week for those it didn't find | Your internet address, your key, and the names and years of your films. The people who watch never ask TMDb: they get everything from your server |
 | Your DNS host | At every start, every hour, when the address at home changes, for each new certificate, when you save a token, and again soon after something went wrong | The token, the server's name and its address at home. Anyone who knows the name can look that address up |
 | Let's Encrypt | When a certificate is due, and every 6 hours to ask whether it is | Your internet address and `*.` with your domain, not the server's name. Every certificate is on a public list, with your domain |
 | Cloudflare's public DNS (`1.1.1.1`) | For up to 2 minutes for each new certificate | A look for `_acme-challenge.` with your domain |
@@ -151,7 +166,7 @@ Nobody, unless you set `https.name` or use `rustfin outside-access check`. Then,
 
 With outside access the DNS host gets your public address too, and anyone who knows the server's name can look it up. While it is `on`, the server also asks your own router.
 
-Requests to the DNS host and to Cloudflare's public DNS go through a proxy if `HTTPS_PROXY` is set. Those to Let's Encrypt and for your internet address don't.
+Requests to TMDb, the DNS host and Cloudflare's public DNS go through a proxy if `HTTPS_PROXY` is set. Those to Let's Encrypt and for your internet address don't.
 
 ## License
 

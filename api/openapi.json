@@ -12143,7 +12143,8 @@
         "type": "string",
         "description": "Something no backup holds, so that someone has to type it in again.",
         "enum": [
-          "dns_token"
+          "dns_token",
+          "tmdb_key"
         ]
       },
       "Updates": {

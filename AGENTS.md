@@ -84,7 +84,8 @@ docker build -t rustfin docker
   | `src/scan.rs` | Looking through the libraries for films. Does nothing yet |
   | `src/probe.rs` | What is in a video file, as `files.tracks` holds it |
   | `src/pictures.rs` | Keeping the pictures of titles. Doesn't take any from films yet |
-  | `src/tmdb.rs` | The key for TMDb and its routes. Asks TMDb nothing yet |
+  | `src/tmdb.rs` | The key for TMDb and its routes, and the job that finds films there: what surely is that film, its information and pictures |
+  | `src/ratings.rs` | The age that each country's ratings are for |
   | `src/decide.rs` | How a file is played, and why. As it is, always, for now |
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
@@ -222,6 +223,16 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second.
 - **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column, and only then removes the one before. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
 
+## Film information
+
+- **A wrong poster is worse than none.** `Wanted::choose` in `tmdb.rs` is the one place that says whether a film is sure, and works only with what it gets. A change there needs a line in the table in `a_poster_only_for_what_is_surely_that_film`, with made-up films: no answer of TMDb's goes in the repo.
+- `titles.tmdb_id` comes from the name of a file as long as `match` isn't `matched`, and from TMDb after that. It is asked for first either way.
+- `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there.
+- Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
+- Every request goes through `Tmdb::send`: 4 at once, 40 a second, as long a wait as TMDb says, no redirect, a limit on size. Its errors have no address, because the short key is in it. The key goes to `api.themoviedb.org` only.
+- In tests the addresses lead nowhere. Hand in a stand-in's, as `Stand` does. The program in `e2e` and the scripts has the real ones, and asks as soon as someone sets a key of the right form: never do that there.
+- A country in `ratings.rs` gets only ratings whose age its own rules say. One that isn't there counts as no rating, and hides the film from people with a rating cap.
+
 ## FFmpeg
 
 - **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file.
@@ -253,7 +264,7 @@ What it does for people is in [docs/backup.md](docs/backup.md).
 
 ## Requests to the internet
 
-The server makes one by itself: the look for updates. With a name and a token for HTTPS it also asks the DNS host, Let's Encrypt and `1.1.1.1`, and with outside access `1.1.1.1` and the router at home. When a device that may be outside opens an outside check over IPv4 it asks `1.1.1.1` too. In unit tests `has_seen_ipv4` says the answer. A test of the real program outside the made-up homes can't come from outside: over IPv6 that takes a machine with a public IPv6 address. So `outside.e2e.ts` makes up the server's answer. No test may start the program with outside access `on` or `by_hand` outside the made-up homes: it would ask the real router. All addresses are fixed in the code and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
+The server makes one by itself: the look for updates. With a key for TMDb it also asks TMDb (see "Film information"). With a name and a token for HTTPS it also asks the DNS host, Let's Encrypt and `1.1.1.1`, and with outside access `1.1.1.1` and the router at home. When a device that may be outside opens an outside check over IPv4 it asks `1.1.1.1` too. In unit tests `has_seen_ipv4` says the answer. A test of the real program outside the made-up homes can't come from outside: over IPv6 that takes a machine with a public IPv6 address. So `outside.e2e.ts` makes up the server's answer. No test may start the program with outside access `on` or `by_hand` outside the made-up homes: it would ask the real router. All addresses are fixed in the code and never a setting, and `README.md` says what others can see. Every test and script that starts the real program sets `RUSTFIN_UPDATES__CHECK=false`, or puts a stand-in in `HTTPS_PROXY`, so that none calls GitHub. Only the check of the image in `docker/smoke.sh` does, to see that its certificates work.
 
 ## HTTPS and DNS
 

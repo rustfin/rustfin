@@ -506,6 +506,7 @@ trusted_proxies = [
             ("http.allowed_websites", json!(["*"])),
             ("http.trusted_proxies", json!(["192.0.2.1", 5])),
             ("http.home_networks", json!(["192.168.1.0/33"])),
+            ("films.country", json!("Germany")),
         ] {
             let (status, message) = refused(name, value).await;
             assert_eq!(

@@ -25,8 +25,12 @@ const NETWORKS: &str =
 /// Every setting, and what it takes, for people who change it through `/v1`. None: only on the
 /// server's machine, because a wrong value could run any program or leave no way back in.
 /// The parser refuses an unknown setting too, but can't say which file it is in.
-pub const KEYS: [(&str, Option<&str>); 21] = [
+pub const KEYS: [(&str, Option<&str>); 22] = [
     ("ffmpeg_path", None),
+    (
+        "films.country",
+        Some("This takes the two letters of a country, such as US or DE."),
+    ),
     ("folders.backups", None),
     ("folders.cache", None),
     ("folders.config", None),
@@ -111,6 +115,8 @@ pub struct Settings {
     pub log: Log,
     #[serde(default)]
     pub updates: Updates,
+    #[serde(default)]
+    pub films: Films,
     pub ffmpeg_path: Option<PathBuf>,
 }
 
@@ -231,6 +237,22 @@ pub struct Updates {
 impl Default for Updates {
     fn default() -> Self {
         Self { check: true }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Films {
+    /// Whose age ratings count, as two capital letters.
+    #[serde(deserialize_with = "country")]
+    pub country: String,
+}
+
+impl Default for Films {
+    fn default() -> Self {
+        Self {
+            country: "US".to_owned(),
+        }
     }
 }
 
@@ -513,6 +535,15 @@ pub fn is_server_name(name: &str) -> bool {
         && name.rsplit('.').next().is_some_and(|last| !last.bytes().all(|c| c.is_ascii_digit()))
 }
 
+fn country<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let country = String::deserialize(deserializer)?;
+    if country.len() == 2 && country.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return Ok(country.to_ascii_uppercase());
+    }
+    let problem = format!("{country:?} is not the two letters of a country, such as US or DE");
+    Err(D::Error::custom(problem))
+}
+
 fn home_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Ipv4Addr>, D::Error> {
     let address = Ipv4Addr::deserialize(deserializer)?;
     if address.is_unspecified() || address.is_loopback() {
@@ -788,6 +819,20 @@ mod tests {
         assert_eq!(load("off", Some(&name(63))), Ok(OutsideAccess::Off));
         assert_eq!(load("off", None), Ok(OutsideAccess::Off));
         assert!(load("yes", Some(&name(2))).is_err());
+    }
+
+    #[test]
+    fn a_country_has_two_letters() {
+        let load = |country: &str| {
+            let set = env(&[("HOME", "/h"), ("RUSTFIN_FILMS__COUNTRY", country)]);
+            Settings::load(None, set).map(|settings| settings.films.country)
+        };
+        assert_eq!(load("de").unwrap(), "DE");
+        for wrong in ["", "D", "DEU", "D1", "\u{e9}", "Germany"] {
+            assert!(load(wrong).is_err(), "{wrong}");
+        }
+        let nothing_set = Settings::load(None, env(&[("HOME", "/h")])).unwrap();
+        assert_eq!(nothing_set.films.country, "US");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::{
 
 /// The job, for `jobs::want`.
 pub const JOB: &str = "take pictures from films";
-const LARGEST: usize = 10 * 1024 * 1024;
+pub const LARGEST: usize = 10 * 1024 * 1024;
 
 /// Two at once could each remove what the other has just kept.
 // ponytail: one lock for all titles. One for each if keeping ever takes longer than getting them.
@@ -34,10 +34,6 @@ pub async fn take_from_films(_app: App) -> Result<()> {
 
 /// Keeps a picture of a title, in each of its widths, in the place of the one before. The one way to do that.
 /// Returns its version, which comes from what is in it: the same picture has the same address.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the parts that get and take pictures")
-)]
 pub async fn keep(
     app: &App,
     title: &str,
