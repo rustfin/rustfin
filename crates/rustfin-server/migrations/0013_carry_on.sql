@@ -31,3 +31,4 @@ CREATE TABLE subtitle_files (
 DELETE FROM playbacks;
 ALTER TABLE playbacks ADD COLUMN sound INTEGER;       -- the number of the stream that is heard. None: the film has no sound
 ALTER TABLE playbacks ADD COLUMN position_ms INTEGER; -- the last place that was reported. Before that, where it began
+ALTER TABLE playbacks ADD COLUMN reported_at INTEGER; -- when that was. None: none was yet

@@ -44,6 +44,11 @@ impl Place {
     }
 }
 
+/// Whether someone who is here in a film of this length has started it.
+pub fn is_started(position: i64, length: Option<i64>) -> bool {
+    Place::new(position, length) != Place::NotStarted
+}
+
 /// How far you are in a film.
 #[derive(FromRow, Serialize, ToSchema)]
 pub struct Progress {
@@ -52,7 +57,7 @@ pub struct Progress {
     /// You saw it to the end, or marked it as watched.
     is_watched: bool,
     /// Milliseconds since 1970.
-    changed_at: i64,
+    pub changed_at: i64,
 }
 
 pub async fn find(
@@ -385,6 +390,7 @@ mod tests {
         let (second, start) = room.start(&room.tv, json!({})).await;
         assert_eq!(start, 43 * MIN);
         // Back to the start: the next time begins there.
+        room.report(&room.tv, &second, 44 * MIN).await;
         room.report(&room.tv, &second, MIN / 2).await;
         assert_eq!(room.progress(&room.tv).await, Some((0, false)));
         assert!(room.row(&room.tv).await.is_empty());
@@ -431,6 +437,43 @@ mod tests {
         let body = json!({"position_ms": 1});
         let refused = room.server.ask(&room.admin, &what, body).await;
         assert_eq!(refused.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_slept_takes_no_newer_place() {
+        let room = Room::new().await;
+        let day = Duration::from_secs(24 * 60 * 60);
+        let clock = &room.server.app.clock;
+        let (phone, _) = room.start(&room.phone, json!({})).await;
+        room.report(&room.phone, &phone, 20 * MIN).await;
+        clock.move_on(Duration::from_secs(10));
+        let (tv, _) = room.start(&room.tv, json!({})).await;
+        room.report(&room.tv, &tv, 60 * MIN).await;
+        // It sends where it was when it fell asleep.
+        clock.move_on(day);
+        room.report(&room.phone, &phone, 20 * MIN + 5_000).await;
+        assert_eq!(room.progress(&room.tv).await, Some((60 * MIN, false)));
+        // Someone goes on there all the same.
+        clock.move_on(Duration::from_secs(10));
+        room.report(&room.phone, &phone, 20 * MIN + 15_000).await;
+        let expected = Some((20 * MIN + 15_000, false));
+        assert_eq!(room.progress(&room.tv).await, expected);
+    }
+
+    #[tokio::test]
+    async fn a_player_that_never_got_to_its_place_loses_none() {
+        let room = Room::new().await;
+        let (tv, _) = room.start(&room.tv, json!({})).await;
+        room.report(&room.tv, &tv, 60 * MIN).await;
+        let (phone, start) = room.start(&room.phone, json!({})).await;
+        assert_eq!(start, 60 * MIN);
+        room.stop(&room.phone, &phone, 0).await;
+        assert_eq!(room.progress(&room.tv).await, Some((60 * MIN, false)));
+        // One that did, and went back to the start then.
+        let (phone, _) = room.start(&room.phone, json!({})).await;
+        room.report(&room.phone, &phone, 61 * MIN).await;
+        room.stop(&room.phone, &phone, 0).await;
+        assert_eq!(room.progress(&room.tv).await, Some((0, false)));
     }
 
     #[tokio::test]

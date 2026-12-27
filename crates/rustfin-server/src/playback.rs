@@ -136,6 +136,7 @@ struct Playback {
     sound: Option<u32>,
     /// The last place that was reported. Before that, where it began.
     position_ms: Option<i64>,
+    reported_at: Option<i64>,
     on_chromecast: bool,
     switch_number: Option<i64>,
     started_at: i64,
@@ -932,16 +933,29 @@ async fn save_place(
             .await?;
     let length = length.flatten();
     let position = i64::from(position).min(length.unwrap_or(i64::MAX));
+    let last = playback.position_ms.unwrap_or_default();
     // A film that was left paused on one device doesn't take the place of what was watched on another since.
-    if playback.position_ms == Some(position) {
+    let is_same = (position - last).abs() < SECOND;
+    // Its player was closed before it got to where it should begin.
+    let is_too_early =
+        playback.reported_at.is_none() && last > 0 && !progress::is_started(position, length);
+    if is_same || is_too_early {
         return Ok(());
     }
-    sqlx::query("UPDATE playbacks SET position_ms = ? WHERE id = ?")
+    sqlx::query("UPDATE playbacks SET position_ms = ?, reported_at = ? WHERE id = ?")
         .bind(position)
+        .bind(now)
         .bind(&playback.id)
         .execute(&mut *db)
         .await?;
     let (person, title) = (&playback.person_id, &playback.title_id);
+    // A phone that slept while someone went on elsewhere can still have a place to send. If they do go on here, the
+    // next one counts.
+    let since = playback.reported_at.unwrap_or(playback.started_at);
+    let saved = progress::find(db, person, title).await?;
+    if saved.is_some_and(|saved| saved.changed_at > since) {
+        return Ok(());
+    }
     progress::save(db, person, title, position, length, now).await
 }
 
@@ -958,8 +972,11 @@ struct NewPosition {
 /// Send it about every 10 seconds while the film plays, when it is paused, after a jump and at the end. When the
 /// player closes, send the place with `stopPlayback`. Send one after the other.
 ///
-/// - Only a place that is another than the last one from this playback session counts, or than its `start_ms`. So a
-///   film that was left paused doesn't take the place of what was watched on another device since.
+/// - Only a place that is at least a second from the last one of this playback session counts, or from its `start_ms`.
+///   So a film that was left paused doesn't take the place of what was watched on another device since.
+/// - When the person went on with the film elsewhere since the last report, or marked it, the next one doesn't count
+///   either. The one after it does: then they are watching here.
+/// - Until the player is at `start_ms`, a place in the first minute doesn't count.
 /// - In the first minute, or the first twentieth of a film under 20 minutes, the film isn't started: nothing is saved.
 ///   But for someone who was further on in it, it begins at the start the next time. One that is watched stays so.
 /// - In the last twentieth it is watched, and begins at the start the next time. Never when the server doesn't know
