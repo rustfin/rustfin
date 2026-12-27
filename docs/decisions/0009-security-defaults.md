@@ -41,7 +41,7 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Longest version number | 64 characters | It is shown to admins and goes in the log | judgement |
 | "The update check fails" | After 7 days without a usable answer. They start again after more than 25 hours without a try, as when the server was off | Shorter would warn about an outage that goes away by itself | judgement |
 | "Someone came from outside without HTTPS" | For 7 days, saved once an hour at most | Long enough to be seen by an admin who looks once a week. A flood of visits must not become a flood of writes | judgement |
-| Browsers use only HTTPS | 30 days after the last visit, for the server's name alone, and only told over the server's own HTTPS port | It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so longer or wider would break an owner's other sites | judgement |
+| Browsers use only HTTPS | 30 days after the last visit, for the server's own names alone (`https.name` and the second one of outside access), and only told over the server's own HTTPS port | It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so longer or wider would break an owner's other sites | judgement |
 | Certificate renewed | When Let's Encrypt says so ([ARI](https://www.rfc-editor.org/rfc/rfc9773.html), asked every 6 hours at most), or after 2/3 of its life | Works with any lifetime | 2/3: judgement |
 | "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
 | Outside access looked after | Every 5 minutes | A new address, a router that restarted, or a certificate that ended is noticed soon enough | judgement |

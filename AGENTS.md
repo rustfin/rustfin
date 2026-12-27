@@ -184,7 +184,7 @@ Access is a role, a rating cap, libraries, a password, a PIN, a household, a rea
 - An account is off while it has a row in `account_off`. Add or clear only your own reason. Adding one signs the account out. For a household that is every device it signed in. A person's profile only closes, and the household's device stays signed in.
 - A higher rating cap, taking the cap away, the role of admin and another household close that person's profile: triggers do it in the same write. More libraries don't. A new kind of right needs one too, and a line in the test `a_profile_closes_when_its_person_changes`.
 - Triggers in the migration end links: a new password, a newer reset link, and whatever takes away an admin's role or switches them off. A route doesn't have to do it. A new way to lose an account or a role needs a trigger there and a line in the test `changes_end_the_links_they_have_to`.
-- Only `links.rs` marks a link as used, in the same write as what it was for. Never on opening it: previews open links too.
+- Only `links.rs` marks an invite or a reset link as used, in the same write as what it was for. Never on opening it: previews open links too. The link of the outside check is another kind: its page uses it up (`outside_check.rs`), and only for a visit from outside.
 - The first admin ends setup: a trigger does it in the same write, also for `recover-admin`. Nothing may open setup again.
 - Don't keep access in memory. A command can change the database while the server runs, and the next request has to know.
 - Take the time from `App::clock`, so tests can move it.

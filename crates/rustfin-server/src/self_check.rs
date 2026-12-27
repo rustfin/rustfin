@@ -133,7 +133,7 @@ impl Warning {
             Self::HttpsNotWorking { problem } => problem.message(),
             Self::CertificateEndsSoon { .. } => "The certificate for HTTPS ends soon or has ended, and then browsers refuse to open the server. The server renews its own long before that, so look at what the job \"renew the certificate\" says. A certificate of your own needs new files in the same place.",
             Self::OutsideAccessNotWorking { problem } => problem.message(),
-            Self::NameNotFoundAtHome => "Devices at home may not find the server by its name, because this machine's own DNS doesn't give the server's address for it. Many routers block names that lead to an address at home. Look for \"DNS rebinding protection\" in the router's settings and allow the name there, or use another DNS server at home. Until then, open the server by its IP address.",
+            Self::NameNotFoundAtHome => "Devices at home may not find the server by its name, because this machine's own DNS doesn't give the server's address for it. Many routers block names that lead to an address at home. Look for \"DNS rebinding protection\" in the router's settings and allow the name there, or use another DNS server at home. With outside access it can also be the second name, the one with -home. Until then, open the server by its IP address.",
         }
         .to_owned()
     }

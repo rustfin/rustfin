@@ -44,7 +44,7 @@ cargo run -- outside-access check      # see on a phone whether that works
 
 1. Start the server. In Docker, attach a folder or volume to `/config` first, or everything is lost with the container. The log says so if you forgot.
 2. The console shows an address and a setup code. Open that address in a browser. `rustfin setup-code` shows both again (with Docker: `docker exec <container> rustfin setup-code`).
-3. Setup only works from your home network, at the server's IP address, `localhost`, `http.public_address` or `https.name`. If the server can't tell whether you are at home, `rustfin setup-code` lets you in for 15 minutes.
+3. Setup only works from your home network, at the server's IP address, `localhost`, `http.public_address`, `https.name` or, with outside access, its second name (the one with `-home`). If the server can't tell whether you are at home, `rustfin setup-code` lets you in for 15 minutes.
 4. Type or paste the code, and choose a name and a password. You are the first admin, and signed in. The page then shows your devices and the people on the server, and you can add more. To start from a backup instead, follow the link under the form: see the [backup guide](docs/backup.md#on-a-new-server).
 5. The code stops working once there is an admin, and setup never opens again.
 
@@ -124,7 +124,7 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 | `network_too_wide` * | `http.home_networks` or `http.trusted_proxies` has `0.0.0.0/0` or `::/0`, which is everyone. List only your own networks or proxies |
 | `https_not_working` | HTTPS is set up and doesn't work, or the DNS record of its name isn't right. `problem` says why, and the message what to do. With `port_not_free` it goes away at the next start. Trouble with getting the next certificate is only in `GET /v1/https` while the one in use is good, unless you have to act: then it is about your own files or the folder `secrets`. See the [HTTPS guide](docs/guides/https.md#when-it-doesnt-work) |
 | `certificate_ends_soon` | Less than a fifth of the certificate's life is left, or less than 14 days, whichever is less. The server renews its own long before that, so `GET /v1/jobs` says what goes wrong. Put new files of your own in the same place |
-| `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name` to the server's address. Allow the name in the router's "DNS rebinding protection". The server only looks once a record it made is an hour old |
+| `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name`, or the second name of outside access (the one with `-home`), to the server's address. Allow both in the router's "DNS rebinding protection". The server only looks once a record it made is an hour old |
 | `outside_access_not_working` | Outside access is on, and nobody gets in from outside. `problem` says why, and the message what to do. `rustfin outside-access status` also shows what the router answered. The log says it when it is found. While setup isn't finished or HTTPS or its DNS records aren't right there is no such warning: `https_not_working` says what is wrong there. See the [outside access guide](docs/guides/outside-access.md#when-it-doesnt-work) |
 | `security_update` | Update the server |
 | `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |

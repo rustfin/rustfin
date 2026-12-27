@@ -32,7 +32,7 @@ use crate::{
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, Input, InputErrors},
     backup::{self, Backup},
     clock::{self, MINUTE},
-    db, https,
+    db,
     logging::Secret,
     restore::{self, PreparedRestore, RestoreAnswer, RestoreStarted},
     router,
@@ -237,10 +237,11 @@ fn address(settings: &Settings, port: u16) -> String {
         |ip| format!("http://{}", SocketAddr::new(ip, port)),
     );
     // Only this machine itself gets in there. Others come through something in front of the server.
-    let name = settings.https.name.as_deref();
-    let name = || name.map(|name| https::address(name, settings.https.port));
-    let front = http.public_address.clone().or_else(name);
-    match front.filter(|_| http.address.is_loopback()) {
+    match http
+        .public_address
+        .as_ref()
+        .filter(|_| http.address.is_loopback())
+    {
         Some(front) => format!("{front} (or {own} on the server's machine)"),
         None => own,
     }
@@ -739,8 +740,8 @@ mod tests {
         assert_eq!(address(&settings, 8420), "http://127.0.0.1:8420");
         let here = "(or http://127.0.0.1:8420 on the server's machine)";
         settings.https.name = Some("tv.example.com".into());
-        let by_name = format!("https://tv.example.com:8421 {here}");
-        assert_eq!(address(&settings, 8420), by_name);
+        // The HTTPS port listens there too, so its name leads nowhere.
+        assert_eq!(address(&settings, 8420), "http://127.0.0.1:8420");
         settings.http.public_address = Some("https://films.example.com".into());
         let public = format!("https://films.example.com {here}");
         assert_eq!(address(&settings, 8420), public);
