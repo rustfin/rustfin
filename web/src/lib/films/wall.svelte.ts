@@ -25,7 +25,7 @@ class Wall {
 
   /** The first film in sight, and how far the page was scrolled past its top. None: the page was at its start. */
   place: { id: string; past: number } | undefined;
-  /** The film that was opened from here last. Until someone is back, the page before its page is the wall. */
+  /** The film that was opened from here last. It has the focus when someone is back. */
   opened: string | undefined;
   /** How it was laid out, so that it has its full height at once on the way back. */
   columns = $state(0);

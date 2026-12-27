@@ -1,6 +1,6 @@
 <!-- A question in front of the page. The browser keeps the focus inside, and gives it back at the end. -->
 <script lang="ts">
-  import { type Snippet, untrack } from "svelte";
+  import type { Snippet } from "svelte";
 
   type Props = {
     isOpen: boolean;
@@ -14,24 +14,16 @@
 
   const id = $props.id();
   let dialog: HTMLDialogElement;
-  let heading = $state<HTMLElement>();
+  let isTouch = $derived(isOpen && isCalm && matchMedia("(pointer: coarse)").matches);
 
-  $effect(() => {
-    if (!isOpen) return dialog.close();
-    dialog.showModal();
-    if (!isCalm || !matchMedia("(pointer: coarse)").matches) return;
-    untrack(() => {
-      // Only now: the browser would choose it first everywhere.
-      heading!.tabIndex = -1;
-      heading!.focus();
-    });
-  });
+  $effect(() => (isOpen ? dialog.showModal() : dialog.close()));
 </script>
 
 <!-- The browser also says so when we closed it ourselves. -->
 <dialog bind:this={dialog} aria-labelledby={id} onclose={() => isOpen && onclose()}>
   {#if isOpen}
-    <h2 {id} bind:this={heading}>{title}</h2>
+    <!-- svelte-ignore a11y_autofocus, a11y_no_noninteractive_tabindex (or the browser chooses the first field) -->
+    <h2 {id} tabindex={isTouch ? -1 : undefined} autofocus={isTouch}>{title}</h2>
     {@render children()}
   {/if}
 </dialog>

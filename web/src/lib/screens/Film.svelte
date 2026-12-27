@@ -1,6 +1,6 @@
 <!-- One film: its pictures, what it is about, and Play, or why it can't be played. -->
 <script lang="ts">
-  import { afterNavigate } from "$app/navigation";
+  import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
   import { goBack } from "../films/back.ts";
@@ -32,9 +32,12 @@
   let play = $state<HTMLElement>();
   let isBackFromPlaying = $state(false);
   afterNavigate((come) => {
-    const isBackwards = come.type === "popstate" && come.delta < 0;
     const from = come.from?.url.pathname;
-    if (from === "/" && !isBackwards) wall.opened = id;
+    const isOpened = from === "/" && come.type === "link";
+    // Kept with this place in the history: the menu leads to the wall too, and from there the way back leads here.
+    if (isOpened)
+      void goto(page.url.href, { shallow: true, replace: true, state: { isFromWall: true } });
+    if (isOpened || page.state.isFromWall) wall.opened = id;
     isBackFromPlaying = from === `/play/${id}`;
   });
   $effect(() => {
@@ -54,7 +57,7 @@
 <Frame title={shown?.name ?? (isMissing ? m.film_missing() : m.films_title())} isFull>
   {#snippet bar()}
     <TopBar>
-      <a class="quiet" href="/" onclick={(event) => wall.opened === id && goBack(event)}>
+      <a class="quiet" href="/" onclick={(event) => page.state.isFromWall && goBack(event)}>
         {m.film_back()}
       </a>
     </TopBar>
@@ -237,7 +240,8 @@
 
   @media (min-width: 48rem) {
     article {
-      --poster: 16rem;
+      /* With large text there is room left for the words. */
+      --poster: min(16rem, 35vw);
 
       grid-template-columns: var(--poster) minmax(0, 1fr);
       gap: var(--rf-space-xl);
@@ -267,7 +271,7 @@
 
     .play {
       width: auto;
-      min-width: 12rem;
+      min-width: min(12rem, 100%);
     }
   }
 </style>

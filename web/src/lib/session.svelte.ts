@@ -2,6 +2,7 @@
 import { goto } from "$app/navigation";
 import { type Account, background, type Client, createClient, type Me, subscribe } from "@rustfin/toolkit";
 import { redirect } from "@sveltejs/kit";
+import { untrack } from "svelte";
 import { Problem, problemIn, refusalOf } from "./problem.ts";
 
 /** Where people land when they didn't ask for a page. */
@@ -72,7 +73,8 @@ type Good<R> = Extract<R, { status: 200 | 201 | 204 }> extends { data: infer Dat
  * again, it asks for that and then sends the call once more. Not when `isQuiet`: for what loads by itself.
  */
 export async function ask<R extends Reply>(call: Call<R>, isQuiet = false): Promise<Good<R>> {
-  const [asker, during] = [me, visit];
+  // Not tracked, or everything that loads by itself would also load again whenever this is looked up again.
+  const [asker, during] = [untrack(() => me), visit];
   const reply = await call(client).catch(() => {
     throw new Problem("no_answer");
   });

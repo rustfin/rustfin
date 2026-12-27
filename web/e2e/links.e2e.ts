@@ -5,9 +5,12 @@ import {
   ALEX,
   button,
   COMPUTER,
+  dealtWith,
   expectAccessible,
   field,
+  hold,
   HOME,
+  noteAnswers,
   otherPage,
   person,
   PHONE,
@@ -541,6 +544,41 @@ test("the list of links waits for a press, and never asks for the password by it
   await expect(away).toBeHidden();
   await expect(resets).toHaveCount(2);
   await expect(dialog(page)).toHaveCount(0);
+});
+
+test("an answer that comes after its form was closed does nothing to the next one", async ({ page }) => {
+  await noteAnswers(page);
+  await signIn(page);
+  await page.goto("/account");
+  /** Sends this, closes the form, and types in it again before the answer comes. `last` is what the form waits for. */
+  const send = async (open: string, typed: string[][], save: string, asked: string, last: string, count = 1) => {
+    await button(page, open).click();
+    for (const [label, text] of typed) await field(page, label!).fill(text!);
+    const free = await hold(page, `**${asked}`);
+    await button(page, save).click();
+    await button(page, "Cancel").click();
+    await button(page, open).click();
+    const first = field(page, typed[0]![0]!);
+    await first.fill("The next one");
+    await dealtWith(page, last, free, count);
+    return first;
+  };
+  const person = [["Name", ROBIN.name], ["Their password", ROBIN.password]];
+  // The new one, and then the list with them.
+  const name = await send("Add a person", person, "Add", "/v1/accounts", "/v1/accounts", 2);
+  await expect(name).toHaveValue("The next one");
+  await button(page, "Cancel").click();
+
+  const passwords = [["Current password", ALEX.password], ["New password", NEW_PASSWORD]];
+  const current = await send("Change password", passwords, "Save", "/v1/me/password", "/v1/me/api-keys");
+  await expect(current).toHaveValue("The next one");
+  await button(page, "Cancel").click();
+
+  // This one is shown all the same: nobody could ever see it again.
+  const age = await send("Make an invite", [["Age limit", "7"]], "Make the invite", "/v1/invites", "/v1/invites");
+  await expect(link(page)).toBeVisible();
+  await button(page, "Done").click();
+  await expect(age).toHaveValue("The next one");
 });
 
 test("a library that is gone doesn't stand in the way of an invite", async ({ page, own, app }) => {

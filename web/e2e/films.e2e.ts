@@ -17,9 +17,12 @@ import {
   ALEX,
   button,
   COMPUTER,
+  dealtWith,
   expectAccessible,
   ffmpeg,
   field,
+  hold,
+  noteAnswers,
   otherPage,
   PHONE,
   PICTURE,
@@ -36,6 +39,7 @@ import {
 
 const link = (page: Page, name: string | RegExp) => page.getByRole("link", { name });
 const films = (page: Page) => page.getByRole("listitem").getByRole("link");
+const menu = (page: Page) => page.getByRole("button", { name: "Menu" });
 const video = (page: Page) => page.locator("video");
 const position = (page: Page) => page.evaluate(() => Math.round(scrollY));
 const now = (page: Page) => video(page).evaluate((node: HTMLVideoElement) => node.currentTime);
@@ -103,46 +107,6 @@ async function typeSignIn(page: Page, { name, password }: typeof ROBIN) {
   await button(page, "Sign in").click();
 }
 
-/** Holds back every answer from this address until the returned function is called. */
-async function hold(page: Page, address: string) {
-  let free = () => {};
-  const held = new Promise<void>((resolve) => (free = resolve));
-  await page.route(address, async (route) => {
-    await held;
-    await route.fallback();
-  });
-  return free;
-}
-
-/** Notes every answer of the server that the page has read and dealt with: see `dealtWith`. */
-const noteAnswers = (page: Page) =>
-  page.addInitScript(() => {
-    const answers: string[] = [];
-    Object.assign(window, { answers });
-    const read = Response.prototype.text;
-    Response.prototype.text = async function () {
-      const text = await read.call(this);
-      // Everything that the page does with it at once comes first.
-      setTimeout(() => answers.push(new URL(this.url).pathname));
-      return text;
-    };
-  });
-
-/**
- * Lets answers go that a test holds back, and waits until the page has dealt with so many from this address: when
- * nothing has happened by then, nothing will.
- */
-async function dealtWith(page: Page, address: string, free: () => void, count = 1) {
-  const answers = () =>
-    page.evaluate((address) => {
-      const { answers } = window as unknown as { answers: string[] };
-      return answers.filter((answer) => answer === address).length;
-    }, address);
-  const before = await answers();
-  free();
-  await expect.poll(answers).toBeGreaterThanOrEqual(before + count);
-}
-
 /** Ends every sign-in of theirs but this app's, as they or an admin can from another device. */
 async function signOutOthers(app: Client) {
   const devices = (await app.listMyDevices()).data as Device[];
@@ -153,6 +117,15 @@ async function signOutOthers(app: Client) {
 async function choose(page: Page, library: string, what: string) {
   await button(page, `More for ${library}`).click();
   await button(page, what).click();
+}
+
+/** Adds a folder to the form of a library. */
+async function addFolder(page: Page, folder: string) {
+  await button(page, "Choose a folder").click();
+  const picker = page.getByRole("dialog", { name: "Choose a folder" });
+  await picker.getByRole("textbox").fill(folder);
+  await picker.getByRole("textbox").press("Enter");
+  await expect(picker).toBeHidden();
 }
 
 const jump = (page: Page, to: number) =>
@@ -190,10 +163,15 @@ test("a new server says what to do first, and an admin adds a folder with films"
   await path.press("Enter");
   await expect(problem(picker)).toContainText("There is no such folder on the server");
   await expect(path).toBeFocused();
+  // What was wrong with a path isn't said about the next one, nor that there is no folder once there is.
+  await picker.locator("ul button").first().click();
+  await expect(path).not.toHaveValue(`${own.media}/nothing`);
+  await expect(problem(picker)).toHaveCount(0);
   await path.fill(own.media);
   await path.press("Enter");
   await expect(picker).toBeHidden();
   await expect(page.getByText(own.media, { exact: true })).toBeVisible();
+  await expect(problem(page)).toHaveCount(0);
 
   // Through the folders, with the keyboard alone.
   await button(page, `Leave out ${own.media}`).click();
@@ -385,7 +363,11 @@ test("the search finds a film, stays on the way back, and the last thing typed c
   await search.fill("slow");
   await asked;
   await search.fill("00012");
+  // It doesn't close a menu that was opened at once after typing.
+  await menu(page).click();
   await expect(films(page)).toHaveText([/film 00012/]);
+  await expect(page.locator("nav")).toBeVisible();
+  await page.keyboard.press("Escape");
   const answered = page.waitForResponse("**/v1/titles?*search=slow*");
   free();
   await answered;
@@ -495,7 +477,7 @@ test("nobody sees the films of whoever was here before", async ({ page, own }) =
   await own.addFilms(app, "Films", [{ name: "Not for Robin" }]);
   await page.goto("/");
   await expect(films(page)).toHaveCount(1);
-  await page.getByRole("button", { name: "Menu" }).click();
+  await menu(page).click();
   await button(page, "Sign out").click();
   await field(page, "Name").fill(ROBIN.name);
   await field(page, "Password").fill(ROBIN.password);
@@ -609,7 +591,7 @@ test("whoever signs in next starts on the wall, and the same person where they w
 
   // Alex signs out on a film's page. Going back from there asks who is there first.
   await page.goto(`/film/${ids["Harbour"]}`);
-  await page.getByRole("button", { name: "Menu" }).click();
+  await menu(page).click();
   await button(page, "Sign out").click();
   await expect(title(page)).toHaveText("Sign in");
   await dealtWith(page, "/v1/me", () => void page.goBack());
@@ -688,7 +670,7 @@ test("a question for the password is only for whoever asked for something that n
   await typed.isHeld;
   await leave();
   await typeSignIn(page, SAM);
-  await page.getByRole("button", { name: "Menu" }).click();
+  await menu(page).click();
   await link(page, "Account").click();
   own.letTimePass();
   await button(page, "Switch off robin").click();
@@ -776,6 +758,7 @@ test("what someone may not see any more goes at once, also when the server is sl
   own,
 }) => {
   test.slow();
+  await noteAnswers(page);
   const app = await begin(own, page);
   const ids = await own.addFilms(app, "Films", [
     { name: "Harbour", age: 12, seconds: 60 },
@@ -836,13 +819,19 @@ test("what someone may not see any more goes at once, also when the server is sl
   });
   await expect(page).toHaveTitle("Films - Rustfin");
 
-  // More rights take nothing away, not even for a moment.
+  // More rights take nothing away, not even for a moment. The page that is open asks for its film again, once.
   await allow({ rating_cap: 12 });
   await page.goto("/");
   await expect(films(page)).toHaveCount(2);
+  await link(page, /Meadow/).click();
+  await expect(link(page, "Play")).toBeVisible();
+  let count = 0;
+  page.on("request", (request) => void (count += +request.url().endsWith(ids["Meadow"]!)));
+  await dealtWith(page, "/v1/me", () => void allow({ rating_cap: 16 }));
   await hold(page, "**/v1/titles?*");
-  await heard(() => allow({ rating_cap: 16 }));
+  await link(page, "All films").click();
   await expect(films(page)).toHaveCount(2);
+  expect(count).toBe(1);
 });
 
 test("another film at the same kind of address is another page", async ({ page, own }) => {
@@ -964,6 +953,9 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await page.keyboard.press(" ");
   await expect(video(page)).toHaveJSProperty("paused", true);
   await expectAccessible(page);
+  // To the player's own buttons and back.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
   const before = await now(page);
   // Not a moment more: a browser's own keys would jump by a part of the film.
   await page.keyboard.press("ArrowRight");
@@ -980,6 +972,9 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await video(page).evaluate((node: HTMLVideoElement) => void (node.currentTime = 45));
   await page.keyboard.press(" ");
   await expect.poll(() => now(page)).toBeGreaterThan(45.3);
+  await expect(page.locator(".bar")).toHaveCSS("opacity", "0", { timeout: 10_000 });
+  await page.keyboard.press("m");
+  await expect(page.locator(".bar")).toHaveCSS("opacity", "1");
   // The film has the whole window, and the way back is over it.
   const { width, height } = page.viewportSize()!;
   expect(await video(page).boundingBox()).toEqual({ x: 0, y: 0, width, height });
@@ -1018,6 +1013,24 @@ test("every way back leads to where someone was, with what they searched for", a
   await link(page, "All films").click();
   await expect(page).toHaveURL("/?search=harb");
   await expect(films(page)).toBeFocused();
+  // Also when the menu led to the whole wall in between.
+  await films(page).click();
+  const toWall = page.locator("nav").getByRole("link", { name: "Films" });
+  await menu(page).click();
+  await toWall.click();
+  await expect(films(page)).toHaveCount(2);
+  await page.goBack();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/?search=harb");
+  await expect(films(page)).toHaveCount(1);
+  // From the wall itself nothing takes the menu away but the menu. It doesn't keep the focus either.
+  await menu(page).click();
+  await toWall.click();
+  await expect(page).toHaveURL("/");
+  await expect(page.locator("nav")).toBeHidden();
+  await expect(menu(page)).not.toBeFocused();
+  await page.goBack();
+  await expect(films(page)).toHaveCount(1);
   await films(page).click();
   await link(page, "Play").click();
   await expect(video(page)).toHaveJSProperty("readyState", 4);
@@ -1101,6 +1114,16 @@ test("a pass that ended is renewed without a word, or the page says why it can't
     { timeout: 20_000 },
   );
   await page.unroute("**/s/*/video*");
+  await button(page, "Try again").click();
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+
+  // The same when the connection was gone for the server's answer too.
+  await page.route("**/s/*/video*", (route) => route.abort());
+  await page.route("**/v1/me/playback/*", (route) => route.abort());
+  await forget();
+  await expect(button(page, "Try again")).toBeFocused();
+  await page.unroute("**/s/*/video*");
+  await page.unroute("**/v1/me/playback/*");
   await button(page, "Try again").click();
   await expect(video(page)).toHaveJSProperty("readyState", 4);
 });
@@ -1514,6 +1537,9 @@ test("two admins who change one library at once both get what they changed", asy
   await choose(page, "Films", "Change Films");
   await other({ folders: [first, second] });
   await field(page, "Name").fill("Old films");
+  // Left out and chosen again is no change.
+  await button(page, `Leave out ${first}`).click();
+  await addFolder(page, first);
   await button(page, "Save").click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(await now()).toEqual(["Old films", ...[first, second].sort()]);
@@ -1529,11 +1555,7 @@ test("two admins who change one library at once both get what they changed", asy
   await page.unroute("**/v1/live");
   await page.reload();
   await choose(page, "Older films", "Change Older films");
-  await button(page, "Choose a folder").click();
-  const picker = page.getByRole("dialog", { name: "Choose a folder" });
-  await picker.getByRole("textbox").fill(third);
-  await picker.getByRole("textbox").press("Enter");
-  await expect(picker).toBeHidden();
+  await addFolder(page, third);
   await other({ folders: [first, fourth] });
   await expect(page.getByRole("dialog").getByText(fourth)).toBeVisible({ timeout: 15_000 });
   await button(page, "Save").click();
@@ -1541,7 +1563,7 @@ test("two admins who change one library at once both get what they changed", asy
   expect(await now()).toEqual(["Older films", ...[first, third, fourth].sort()]);
 });
 
-test("nothing that was asked before the folder list was closed counts after that", async ({
+test("nothing that was asked before the folder list or the form was closed counts after that", async ({
   page,
   own,
 }) => {
@@ -1549,6 +1571,7 @@ test("nothing that was asked before the folder list was closed counts after that
   await begin(own, page);
   const folder = join(own.media, "films");
   mkdirSync(folder, { recursive: true });
+  await page.route("**/v1/live", (route) => route.abort());
   await page.goto("/libraries");
   await button(page, "Add a library").click();
   const picker = page.getByRole("dialog", { name: "Choose a folder" });
@@ -1571,6 +1594,19 @@ test("nothing that was asked before the folder list was closed counts after that
     await expect(page.getByText(folder)).toHaveCount(0);
     await page.unroute("**/v1/server-folders?path=*");
   }
+
+  // The library is saved, and the page is still asking for the list with it. Only for that: nobody tells it more.
+  await field(page, "Name").fill("Films");
+  await addFolder(page, folder);
+  const free = await hold(page, "**/v1/libraries/details");
+  const asked = page.waitForRequest("**/v1/libraries/details");
+  await button(page, "Add").click();
+  await asked;
+  await button(page, "Cancel").click();
+  await button(page, "Add a library").click();
+  await field(page, "Name").fill("The next one");
+  await dealtWith(page, "/v1/libraries/details", free);
+  await expect(field(page, "Name")).toHaveValue("The next one");
 });
 
 test("the form of a library brings up no keyboard, and its folders fit in a low window", async ({
@@ -1584,8 +1620,13 @@ test("the form of a library brings up no keyboard, and its folders fit in a low 
   });
   await begin(own, page);
   await page.goto("/libraries");
+  await page.evaluate(() => {
+    // Not for a moment either.
+    addEventListener("focusin", ({ target }) => target instanceof HTMLInputElement && (document.title = "keyboard"));
+  });
   await button(page, "Add a library").click();
   await expect(page.getByRole("heading", { name: "Add a library" })).toBeFocused();
+  await expect(page).toHaveTitle("Libraries - Rustfin");
   await button(page, "Choose a folder").click();
   const picker = page.getByRole("dialog", { name: "Choose a folder" });
   await expect(picker).toBeVisible();
@@ -1608,6 +1649,27 @@ test("the form of a library brings up no keyboard, and its folders fit in a low 
     });
     expect(Math.abs((rows % 1) - 0.5)).toBeLessThan(0.1);
   }
+
+  // Nothing is below the buttons where they stay in sight, and they don't when they would cover the rest.
+  const path = picker.getByRole("textbox");
+  const isSeen = (what: typeof list) =>
+    what.evaluate((node) => {
+      const { left, top, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    });
+  for (const [width, height, size] of [[640, 360, "100%"], [320, 568, "200%"]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate((size) => document.documentElement.style.setProperty("font-size", size), size);
+    await list.locator("button").first().focus();
+    await expect.poll(() => isSeen(list.locator("button").first())).toBe(true);
+    await path.focus();
+    await expect.poll(() => isSeen(path)).toBe(true);
+    await path.fill("no path");
+    await path.press("Enter");
+    await expect.poll(() => isSeen(problem(picker))).toBe(true);
+  }
+  await picker.evaluate((node) => node.scrollTo(0, 0));
+  await expect.poll(() => isSeen(list)).toBe(true);
 });
 
 test("the page of the libraries only says what an owner doesn't know yet", async ({ page, own }) => {
@@ -1747,7 +1809,7 @@ for (const [size, layout] of [
     await page.goto(`/?layout=${layout}`);
     await expect(films(page)).toHaveCount(3);
     await check();
-    await page.getByRole("button", { name: "Menu" }).click();
+    await menu(page).click();
     await check();
     for (const address of [`/film/${ids[long]}`, `/film/${ids["w".repeat(60)]}`, "/about"]) {
       await page.goto(address);
@@ -1777,18 +1839,32 @@ test("with text twice as large everything still fits on the smallest phone", asy
     await expect(title(page)).toBeVisible();
     await fits();
   }
-  // Its button is there too.
-  await page.getByRole("button", { name: "Menu" }).click();
-  const menu = page.locator("nav");
-  await expect(menu).toBeVisible();
-  for (const row of await menu.locator("a, button").all()) {
-    await row.focus();
-    const { x, y, width, height } = (await row.boundingBox())!;
-    expect(x).toBeGreaterThanOrEqual(0);
-    expect(x + width).toBeLessThanOrEqual(size.width);
-    expect(y + height).toBeLessThanOrEqual(size.height);
-    expect(await row.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+  // Its button is there too, and on a wider phone further from the edge than the menu is wide.
+  const rows = page.locator("nav");
+  for (const { width: right, height: bottom } of [size, PHONE]) {
+    if (right === PHONE.width) {
+      await page.setViewportSize(PHONE);
+      await page.goto("/");
+      await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+    }
+    await menu(page).click();
+    await expect(rows).toBeVisible();
+    for (const row of await rows.locator("a, button").all()) {
+      await row.focus();
+      const { x, y, width, height } = (await row.boundingBox())!;
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x + width).toBeLessThanOrEqual(right);
+      expect(y + height).toBeLessThanOrEqual(bottom);
+      expect(await row.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    await page.keyboard.press("Escape");
   }
+  // Where the poster stands beside the words.
+  size.width = 768;
+  await page.setViewportSize(size);
+  await films(page).click();
+  await expect(link(page, "Play")).toBeVisible();
+  await fits();
 });
 
 test("the wall and its bar keep their shape at every width, and when the page is scrolled", async ({
@@ -1799,7 +1875,7 @@ test("the wall and its bar keep their shape at every width, and when the page is
   await addMany(own, app, 300);
   own.change((db) => db.run("UPDATE titles SET name = 'A long name that takes more than two lines on a tile' WHERE id LIKE '%2'"));
   const search = page.getByRole("searchbox");
-  const menu = page.getByRole("button", { name: "Menu" });
+  const button = menu(page);
   const boxOf = async (what: typeof search) => (await what.boundingBox())!;
   await page.goto("/");
   for (const [width, columns] of [[320, 2], [390, 3], [640, 0], [663, 0], [1280, 0], [1920, 8]] as const) {
@@ -1812,21 +1888,30 @@ test("the wall and its bar keep their shape at every width, and when the page is
     const { columns: now, heights } = await shape();
     if (columns) expect(now).toBe(columns);
     expect(new Set(heights).size).toBe(1);
-    for (const words of [page.locator("header .name"), menu]) {
+    for (const words of [page.locator("header .name"), button]) {
       expect((await boxOf(words)).height).toBe(48);
       expect(await words.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     }
     await page.evaluate(() => scrollTo(0, 2_000));
-    for (const part of [search, menu]) {
+    for (const part of [search, button]) {
       await expect(part).toBeInViewport({ ratio: 1 });
       await expect.poll(async () => (await boxOf(part)).y).toBe(8);
     }
     // Below its button, wherever that is.
-    await menu.click();
+    await button.click();
     expect((await boxOf(page.locator("nav"))).y).toBe(56);
     await page.keyboard.press("Escape");
     await page.evaluate(() => scrollTo(0, 0));
   }
+
+  // When a phone is turned the button is somewhere else. Its keyboard, and the bars of its browser, change the height.
+  await page.evaluate(() => addEventListener("resize", () => (document.title = String(innerHeight))));
+  await button.click();
+  await page.setViewportSize({ width: 1920, height: 600 });
+  await expect(page).toHaveTitle("600");
+  await expect(page.locator("nav")).toBeVisible();
+  await page.setViewportSize({ width: 600, height: 1920 });
+  await expect(page.locator("nav")).toBeHidden();
 });
 
 test("in a low window the name of a film is in sight", async ({ page, own }) => {
@@ -1847,7 +1932,7 @@ test("with a remote a film is a few presses away", async ({ page, own }) => {
   expect((await reachedByArrows(page)).size).toBe(await page.locator("a, button, input").count());
 
   // The menu, and out of it again.
-  await page.getByRole("button", { name: "Menu" }).focus();
+  await menu(page).focus();
   await page.keyboard.press("Enter");
   await page.keyboard.press("ArrowDown");
   await expect(page.locator("nav").getByRole("link", { name: "Films" })).toBeFocused();

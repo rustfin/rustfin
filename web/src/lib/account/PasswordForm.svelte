@@ -4,6 +4,7 @@
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
+  import { ifStillOpen } from "../form.ts";
   import { ask, reload } from "../session.svelte.ts";
   import { list } from "../words.ts";
 
@@ -11,6 +12,7 @@
 
   let current = $state("");
   let fresh = $state("");
+  const closeSaved = ifStillOpen((said: string) => close(said));
 
   async function send() {
     await ask((client) => client.changeMyPassword({ current, new: fresh }));
@@ -19,7 +21,9 @@
     // Not before: the server wants the password for this list, and has just seen it.
     const keys = await ask((client) => client.listMyApiKeys()).catch(() => []);
     const names = list(keys.map((key) => key.name));
-    close(names ? `${m.password_changed()} ${m.password_keys({ names })}` : m.password_changed());
+    await closeSaved(
+      names ? `${m.password_changed()} ${m.password_keys({ names })}` : m.password_changed(),
+    );
   }
 </script>
 

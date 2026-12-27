@@ -3,6 +3,7 @@
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
+  import { ifStillOpen } from "../form.ts";
   import { ask } from "../session.svelte.ts";
 
   type Props = { onadded: () => Promise<void>; close: (said?: string) => void };
@@ -12,12 +13,13 @@
   let name = $state("");
   let password = $state("");
   let isAdmin = $state(false);
+  const closeSaved = ifStillOpen((said: string) => close(said));
 
   async function send() {
     const role = isAdmin ? "admin" : "regular";
     const added = await ask((client) => client.addAccount({ name, password, role }));
     await onadded();
-    close(m.people_added({ name: added.name }));
+    await closeSaved(m.people_added({ name: added.name }));
   }
 </script>
 

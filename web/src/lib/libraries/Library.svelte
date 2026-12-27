@@ -162,10 +162,7 @@
 >
   <LibraryForm
     {library}
-    onsaved={async () => {
-      await onchanged();
-      isChanging = false;
-    }}
+    onsaved={onchanged}
     close={() => (isChanging = false)}
   />
 </Dialog>

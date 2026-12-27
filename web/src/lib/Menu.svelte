@@ -1,6 +1,7 @@
 <!-- A button, and the rows that open beside it: the menu of every page, and what can be done with one thing. -->
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { afterNavigate } from "$app/navigation";
 
   type Props = {
     /** What the rows are about. Also the name of the button, unless that has words. */
@@ -20,12 +21,16 @@
   /** From the edges of the window, in pixels. */
   let spot = $state.raw<{ right: number; room: number; top?: number; bottom?: number }>();
 
+  /** Of the window, when it was opened. */
+  let width = 0;
+
   /** Below the button, wherever the page is scrolled to, or above it when there is little room below. */
   function place(event: ToggleEvent) {
     isOpen = event.newState === "open";
     if (!isOpen) return;
     const { top, bottom, right } = opener.getBoundingClientRect();
-    const { clientWidth: width, clientHeight: height } = document.documentElement;
+    const { clientWidth, clientHeight: height } = document.documentElement;
+    width = clientWidth;
     const below = height - bottom;
     const isAbove = below < 200 && top > below;
     spot = {
@@ -35,6 +40,17 @@
     };
   }
 
+  // Its page can be the one that is there already. Not for a search that was typed a moment ago.
+  afterNavigate(({ type }) => type !== "goto" && rows.hidePopover());
+
+  /**
+   * Its button is somewhere else when a phone is turned. Only then: the height also changes when the browser's own
+   * bars hide, or the keyboard comes.
+   */
+  function follow() {
+    if (document.documentElement.clientWidth !== width) rows.hidePopover();
+  }
+
   /** For the keyboard and a remote: going on past the last one closes it, as a press beside it does. */
   function closeBehind({ relatedTarget }: FocusEvent) {
     // Its own button closes it by itself.
@@ -42,6 +58,8 @@
     if (!rows.contains(relatedTarget as Node)) rows.hidePopover();
   }
 </script>
+
+<svelte:window onresize={follow} />
 
 <button
   class="second"
@@ -98,11 +116,16 @@
   [popover] {
     position: fixed;
     inset: auto;
-    right: max(var(--right), var(--rf-edge-x));
+    /* At its button, but not so far from the edge that it would begin beside the screen. */
+    --from-right: max(
+      min(var(--right), 100vw - 14rem - var(--rf-edge-x)),
+      var(--rf-edge-x)
+    );
+    right: var(--from-right);
     width: max-content;
     /* With large text neither fits on a small phone: it is never wider than the screen, and scrolls. */
     min-width: min(14rem, 100vw - 2 * var(--rf-edge-x));
-    max-width: calc(100vw - 2 * var(--rf-edge-x));
+    max-width: calc(100vw - var(--from-right) - var(--rf-edge-x));
     max-height: calc(var(--room) - var(--rf-space-s));
     padding: var(--rf-space-s);
     margin: 0;
