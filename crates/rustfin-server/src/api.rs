@@ -19,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
 use sqlx::SqlitePool;
 use tokio::sync::{RwLock, watch};
 use utoipa::{
@@ -494,22 +495,30 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Input<T> {
     type Rejection = Response;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let problem = match Json::from_request(request, state).await {
-            Ok(Json(input)) => return Ok(Self(input)),
-            Err(problem) => problem,
-        };
         // Never the problem's own text: it repeats what was sent, which can be a password.
-        let message = match problem {
-            JsonRejection::JsonSyntaxError(_) => Some("This is not valid JSON."),
-            JsonRejection::JsonDataError(_) => {
-                Some("A field is missing, unknown or has the wrong kind of value.")
+        let (status, message) = match Json::<Box<RawValue>>::from_request(request, state).await {
+            Ok(Json(sent)) => {
+                // serde also takes a list for a struct, with its fields in order. Nobody means that.
+                if sent.get().starts_with('{')
+                    && let Ok(input) = serde_json::from_str(sent.get())
+                {
+                    return Ok(Self(input));
+                }
+                let message = "A field is missing, unknown or has the wrong kind of value.";
+                (StatusCode::UNPROCESSABLE_ENTITY, Some(message))
             }
-            JsonRejection::MissingJsonContentType(_) => {
-                Some("Send JSON, with the header Content-Type: application/json.")
+            Err(problem) => {
+                let message = match problem {
+                    JsonRejection::JsonSyntaxError(_) => Some("This is not valid JSON."),
+                    JsonRejection::MissingJsonContentType(_) => {
+                        Some("Send JSON, with the header Content-Type: application/json.")
+                    }
+                    _ => None,
+                };
+                (problem.status(), message)
             }
-            _ => None,
         };
-        Err(ApiError::new(problem.status(), message).into_response())
+        Err(ApiError::new(status, message).into_response())
     }
 }
 
@@ -643,6 +652,7 @@ mod tests {
                 422,
                 "unprocessable_entity",
             ),
+            (json, 0, "[1]", 422, "unprocessable_entity"),
             (json, 0, "MARKED", 400, "bad_request"),
             (
                 "text/MARKED",
