@@ -1,23 +1,21 @@
 <!-- The form for the key for TMDb. What was typed goes with the form. -->
 <script lang="ts">
-  import { onDestroy } from "svelte";
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
+  import { ifStillOpen } from "../form.ts";
   import { ask } from "../session.svelte.ts";
 
   type Props = { onsaved: () => Promise<void>; close: (said?: string) => unknown };
   let { onsaved, close }: Props = $props();
 
   let key = $state("");
-  let isGone = false;
-  onDestroy(() => (isGone = true));
+  const closeSaved = ifStillOpen((said: string) => close(said));
 
   async function send() {
     await ask((client) => client.setTmdbKey({ key }));
     await onsaved();
-    // It was closed in the meantime, and may be open again for another key.
-    if (!isGone) close(m.tmdb_saved());
+    await closeSaved(m.tmdb_saved());
   }
 </script>
 

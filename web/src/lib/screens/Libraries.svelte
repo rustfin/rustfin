@@ -56,12 +56,11 @@
 
 <Dialog isOpen={isAdding} title={m.library_add()} isCalm onclose={() => (isAdding = false)}>
   <LibraryForm
-    onsaved={async (name) => {
-      await libraries.load();
+    onsaved={() => libraries.load()}
+    close={(name) => {
       isAdding = false;
-      said = m.library_added({ name });
+      if (name) said = m.library_added({ name });
     }}
-    close={() => (isAdding = false)}
   />
 </Dialog>
 

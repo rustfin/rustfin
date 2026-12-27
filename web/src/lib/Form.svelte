@@ -1,6 +1,6 @@
 <!-- A form that sends once at a time, and says what went wrong and how long to wait: under the field it is about, or else above the button. -->
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { type Snippet, tick } from "svelte";
   import { m } from "#messages";
   import { setForm } from "./form.ts";
   import { type Code, refusalOf } from "./problem.ts";
@@ -46,13 +46,20 @@
     const at = form.querySelector<HTMLInputElement>(`[name="${field}"]`)!;
     at.focus();
     at.select();
+    // What is said below it can be out of sight, or below buttons that stay in sight.
+    void tick().then(() => at.parentElement?.scrollIntoView({ block: "nearest" }));
+  }
+
+  /** Takes back what it said: for when what that was about has changed in another way than by typing. */
+  export function clear() {
+    error = "";
+    wrong = undefined;
+    until = 0;
   }
 
   async function say(work: () => unknown) {
     // Emptied, so the same message is read out again when it comes back.
-    error = "";
-    wrong = undefined;
-    until = 0;
+    clear();
     const problem = await refusalOf(async () => work());
     if (!problem) return;
     if (problem.wait) until = Date.now() + problem.wait * 1000;

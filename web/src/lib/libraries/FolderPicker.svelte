@@ -17,6 +17,7 @@
   /** Goes up with everything that is asked, and when the dialog closes: only an answer to the last thing counts. */
   let turn = 0;
   let list = $state<HTMLElement>();
+  let form = $state<Form>();
 
   const look = (path?: string) =>
     ask((client) => client.listServerFolders(path === undefined ? {} : { path }));
@@ -24,6 +25,7 @@
   function show(folder: ServerFolder) {
     shown = folder;
     path = folder.path;
+    form?.clear();
   }
 
   /** Throws what kept it from opening: the server may want the password first. */
@@ -56,6 +58,7 @@
   }
 
   async function use() {
+    problem = "";
     const mine = ++turn;
     const folder = await look(path.trim());
     if (mine !== turn) return;
@@ -69,6 +72,7 @@
   {#if shown}
     <div class="form">
       <Form
+        bind:this={form}
         button={m.folder_use()}
         busy={m.library_busy()}
         missing={m.folder_missing()}
@@ -170,13 +174,22 @@
     }
   }
 
-  /* In sight however long the rest is, for which all of it is in the form. Over the space at its end too. */
+  /*
+   * In sight however long the rest is, for which all of it is in the form. Over the space at its end too. In a window
+   * that is small for its text they would cover the rest: there they are far below their place, and so stay in it.
+   * Not a media query, which knows nothing of the size of the text here.
+   */
   .form :global(.buttons) {
     position: sticky;
-    bottom: calc(-1 * var(--rf-space-l));
+    bottom: min(-1 * var(--rf-space-l), (100vh - 19rem) * 100, (100vw - 18rem) * 100);
     padding-block: var(--rf-space-s) var(--rf-space-l);
     margin-block: calc(-1 * var(--rf-space-s)) calc(-1 * var(--rf-space-l));
     background: var(--rf-raised);
+  }
+
+  /* What gets the focus is never below them. */
+  :global(dialog):has(> .form) {
+    scroll-padding-bottom: calc(var(--rf-target) + var(--rf-space-s) + var(--rf-space-l));
   }
 
   .error:not(:empty) {
