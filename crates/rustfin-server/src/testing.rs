@@ -484,8 +484,8 @@ impl TestServer {
         .unwrap();
         sqlx::query(
             "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint,
-                 container, duration_ms, tracks, broken)
-             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?1, ?7, ?8, ?9, ?10)",
+                 container, duration_ms, tracks, broken, name, key, known_key)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?1, ?7, ?8, ?9, ?10, ?1, ?11, ?11)",
         )
         .bind(name)
         .bind(library)
@@ -497,6 +497,7 @@ impl TestServer {
         .bind(film.duration_ms)
         .bind(serde_json::to_string(&film.tracks).unwrap())
         .bind(film.broken)
+        .bind(titles::fold(name))
         .execute(&self.app.db)
         .await
         .unwrap();

@@ -9,11 +9,12 @@ use std::{
 };
 
 use regex::{Captures, Regex};
+use sqlx::FromRow;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::titles::fold;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, FromRow, PartialEq)]
 pub struct Name {
     /// Never empty.
     pub name: String,

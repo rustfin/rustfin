@@ -1,7 +1,7 @@
 //! Libraries: adding, changing and removing them, their folders, and choosing a folder on the server.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -25,10 +25,10 @@ use crate::{
         ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors,
         QueryErrors,
     },
-    db, jobs,
+    db, jobs, pictures,
     scan::{self, Look},
     sessions::{Admin, ConfirmedAdmin, OrKey, SignedIn},
-    titles,
+    tmdb,
 };
 
 const MOST_FOLDERS: usize = 20;
@@ -302,14 +302,16 @@ async fn change(
         .bind(&id)
         .execute(&mut **change)
         .await?;
-        titles::follow_files(&mut change, &id, now).await?;
+        scan::group(&mut change, &id, &HashMap::new(), now).await?;
         jobs::want(&mut **change, scan::JOB).await?;
     }
     change
         .save(What::LibraryChanged, (&id, &library.name))
         .await?;
     if folders.is_some() {
-        app.jobs.start_wanted(scan::JOB);
+        for job in [scan::JOB, tmdb::JOB, pictures::JOB] {
+            app.jobs.start_wanted(job);
+        }
         app.live.titles_changed();
     }
     app.live.libraries_changed();
@@ -523,8 +525,11 @@ async fn empty_folder(
     .bind(&folder.path)
     .execute(&mut **change)
     .await?;
-    titles::follow_files(&mut change, &id, now).await?;
+    scan::group(&mut change, &id, &HashMap::new(), now).await?;
     change.save(What::LibraryChanged, (&id, &name)).await?;
+    for job in [tmdb::JOB, pictures::JOB] {
+        app.jobs.start_wanted(job);
+    }
     app.live.libraries_changed();
     app.live.titles_changed();
     Ok(StatusCode::NO_CONTENT)

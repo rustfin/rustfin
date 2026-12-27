@@ -30,16 +30,19 @@ CREATE TABLE titles (
     age_rating INTEGER CHECK (age_rating BETWEEN 0 AND 18), -- none: hidden from everyone with a rating cap
     description TEXT,
     runtime_ms INTEGER,
-    key TEXT NOT NULL,           -- a file with this key is one of this film. The part is in it
+    key TEXT NOT NULL,           -- of the file that gave it its name
     -- none: not found or not asked yet. unsure: found something, but it may be another film
     match TEXT NOT NULL DEFAULT 'none' CHECK (match IN ('none', 'unsure', 'matched')),
-    tmdb_id INTEGER,
+    -- As long as `match` isn't `matched` it is the ID in the names of its files
+    tmdb_id INTEGER CHECK (tmdb_id > 0),
     tmdb_at INTEGER,             -- when TMDb was last asked. None: ask now, whatever `match` says
     tmdb_got_at INTEGER,         -- since when the oldest of what is here from TMDb is here: it has to go in time
     rated_for TEXT,              -- the country whose age ratings counted then
     -- The version of each picture, which is part of its address. Letters, digits, - and _. None: no picture
     poster TEXT,
     backdrop TEXT,
+    poster_from TEXT,            -- the ID of the file it was taken from. None: it is from TMDb
+    backdrop_from TEXT,
     added_at INTEGER NOT NULL,
     missing_since INTEGER,       -- none: at least one of its files is there. Otherwise nobody sees it
     UNIQUE (id, library_id)      -- for `files`
@@ -47,16 +50,24 @@ CREATE TABLE titles (
 
 -- For lists.
 CREATE INDEX titles_by_name ON titles (sort_name, id);
-CREATE INDEX titles_by_key ON titles (library_id, key);
 
 CREATE TABLE files (
     id TEXT PRIMARY KEY,
-    title_id TEXT NOT NULL,
+    title_id TEXT,               -- none only for a moment, until `group` in `scan.rs` finds or makes it
     library_id TEXT NOT NULL REFERENCES libraries ON DELETE CASCADE,
     folder TEXT NOT NULL,        -- the path of the library folder it was found in
     path TEXT NOT NULL,          -- the full path. Never open it: `open_path` in `titles.rs` does
     size INTEGER NOT NULL,       -- in bytes
     modified_at INTEGER NOT NULL,
+    -- What its name says, read with what was beside it (`names.rs`). `group` in `scan.rs` works with it.
+    name TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    part INTEGER CHECK (part BETWEEN 1 AND 99),
+    tmdb_id INTEGER CHECK (tmdb_id > 0),
+    key TEXT NOT NULL DEFAULT '', -- the same for copies of one film. The name, year and part are in it
+    -- The key and the ID that what is known about its title is about. None: nothing there is about this file
+    known_key TEXT,
+    known_id INTEGER,
     fingerprint TEXT,            -- the same after it was moved or renamed. None: the file can't be read
     container TEXT,              -- as ffprobe names it, such as `mov,mp4,m4a,3gp,3g2,mj2` or `matroska,webm`
     duration_ms INTEGER,
