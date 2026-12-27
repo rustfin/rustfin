@@ -1184,6 +1184,8 @@ test("a film that has to be converted plays, and lands on the right second after
 
   await button(page, "Why is it converted?").click();
   await expect(page.locator(".why li")).toHaveText([/HEVC/, /Dolby Digital/, /MKV/]);
+  // The bar comes back in a moment, and until then the check takes the words for faint.
+  await expect(page.locator(".bar")).toHaveCSS("opacity", "1");
   await expectAccessible(page);
 });
 

@@ -228,6 +228,7 @@
     if (step) video.currentTime = Math.max(video.currentTime + step, 0);
     else if (!event.repeat) act?.();
   }
+
   function leaveBar(event: KeyboardEvent) {
     if (!isTv() || event.key !== "ArrowDown") return;
     event.preventDefault();
@@ -276,6 +277,7 @@
       aria-label={name}
       hidden={!!stopped}
       onfocus={() => (isAtButton = false)}
+      onpointerdown={() => (isAtButton = false)}
       onloadedmetadata={ready}
       ontimeupdate={remember}
       onseeking={remember}
