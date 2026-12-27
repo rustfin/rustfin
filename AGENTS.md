@@ -46,7 +46,7 @@ bun run dev             # shows changes while you type; start the server too (`c
 bunx --bun playwright install --with-deps   # once, the browsers for e2e
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`, `scripts/check-https.sh`, `scripts/made-up-home.sh`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `web` (everything for the web app above), `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`, `scripts/check-https.sh`, `scripts/made-up-home.sh`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `browser` (everything for the web app above, once for each browser), `web` (passes when all three did), `audit` and `deny`.
 
 `.github/workflows/build.yml` builds the web app, then the Linux program with it inside and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
 

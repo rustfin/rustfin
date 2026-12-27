@@ -70,9 +70,14 @@ jobs:
           tool: uv
       - run: scripts/check-api.sh
 
-  web:
+  # Each browser on a machine of its own: one after the other they take a quarter of an hour.
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [chromium, firefox, webkit]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -97,12 +102,21 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package.json') }}
+          key: playwright-${{ matrix.name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package.json') }}
       # Downloads only what the cache didn't have. The system packages are never cached.
-      - run: bunx --bun playwright install --with-deps chromium firefox webkit
+      - run: bunx --bun playwright install --with-deps ${{ matrix.name }}
         working-directory: web
-      - run: bun run e2e
+      - run: bun run e2e --project=${{ matrix.name }}
         working-directory: web
+
+  # The check that `main` asks for. Without `always()` it is skipped when a browser fails, and that counts as passed.
+  web:
+    needs: browser
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.browser.result }}" = success
 
   audit:
     runs-on: ubuntu-latest
