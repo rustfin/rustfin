@@ -341,16 +341,15 @@ mod tests {
     #[test]
     fn a_name_nobody_has_takes_as_long_as_a_wrong_password() {
         let stored = hash("purple tractor eats soup");
-        // The fastest of a few: a busy computer only makes one slower.
         let time = |stored| {
-            let once = || {
-                let start = std::time::Instant::now();
-                assert!(check("wrong", stored, "").is_none());
-                start.elapsed()
-            };
-            (0..5).map(|_| once()).min().unwrap()
+            let start = std::time::Instant::now();
+            assert!(check("wrong", stored, "").is_none());
+            start.elapsed()
         };
-        assert!(time(None) > time(Some(&stored)) / 2);
+        // The fastest of a few, by turns: a busy computer makes one slower, or all for a while.
+        let times = (0..5).map(|_| (time(None), time(Some(&stored))));
+        let (nobody, wrong): (Vec<_>, Vec<_>) = times.unzip();
+        assert!(nobody.iter().min() > wrong.iter().min().map(|time| *time / 2).as_ref());
     }
 
     #[tokio::test]
