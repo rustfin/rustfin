@@ -473,7 +473,7 @@ pub struct Plan {
 struct Undecided {
     folder: PathBuf,
     is_decided: bool,
-    _lock: File,
+    lock: File,
 }
 
 impl Drop for Undecided {
@@ -483,6 +483,10 @@ impl Drop for Undecided {
             && let Err(error) = backup::remove_folder(&self.folder)
         {
             tracing::warn!(%error, "can't remove a restore that was given up");
+        }
+        // Closing the file is not enough: a program that starts right now, such as FFmpeg, has it open too for a moment.
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(%error, "can't free the lock of a restore");
         }
     }
 }
@@ -668,7 +672,7 @@ impl Restores {
         let work = Undecided {
             folder: self.work(),
             is_decided: false,
-            _lock: lock,
+            lock,
         };
         backup::new_folder(&work.folder)?;
         let prepared = self.prepare_in(work, live, name, clock).await;
@@ -2916,8 +2920,14 @@ mod tests {
         assert!(slow.prepare_as(&old, 0).await.body["plan"].is_object());
         slow.server.app.clock.move_on(Duration::from_secs(15 * 60));
         assert!(slow.prepare_as(&new, 0).await.body["plan"].is_object());
+        // A program that the server starts right now has all its open files for a moment, and so the lock too.
+        let program = match &slow.server.app.restores.progress.lock().await.stage {
+            Some(Stage::Waits { pending, .. }) => pending.work.lock.try_clone().unwrap(),
+            _ => panic!("nothing waits"),
+        };
         assert_eq!(slow.cancel_as(&new).await, 204);
-        assert!(!slow.is_restoring().await);
+        assert!(!slow.is_restoring().await && !slow.is_locked());
+        drop(program);
     }
 
     #[tokio::test]
