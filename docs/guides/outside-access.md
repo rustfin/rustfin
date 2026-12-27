@@ -136,4 +136,6 @@ While it is on, or by hand, the server asks `https://1.1.1.1/cdn-cgi/trace` (Clo
 
 `scripts/made-up-home.sh` runs the real server in made-up home networks on Linux, with miniupnpd, the program many real routers use: an address of its own, a shared one with and without IPv6, routers that refuse, are silent, slow or unclear, restart, lose answers, only open ports without an end, open them for longer than asked or don't say whose port it is, a DNS host that is silent, the outside check, a stop at a bad moment, and a server that is killed.
 
-**On real routers little is proven.** The IPv4 port has only run in the made-up network. An early prototype opened a port over IPv6 in one real home, see [trial 8](../trials/08-outside-access.md). If yours works or doesn't, tell us.
+**In one real home** (2026-12-26), where the provider shares the IPv4 address with other homes, the router opened the port over IPv6 (PCP) at the first try. `check` passed on an iPhone on mobile data, and signing in worked there. From a server elsewhere ports 22, 443 and 8420 stayed closed, and after `off` and a restart 8421 was closed too.
+
+**On other routers nothing is proven.** The IPv4 port has only run in the made-up network. If yours works or doesn't, tell us.
