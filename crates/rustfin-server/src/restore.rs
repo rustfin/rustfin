@@ -102,6 +102,9 @@ pub fn step(_name: &str) {
 pub async fn hold(_config: &Path, _file: &str) {
     #[cfg(debug_assertions)]
     while _config.join(_file).exists() {
+        // That tells them that it does. Never makes the file again: they can have removed it by now.
+        let file = File::options().write(true).open(_config.join(_file));
+        let _ = file.and_then(|mut file| io::Write::write_all(&mut file, b"here"));
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -2646,6 +2649,14 @@ mod tests {
             fs::write(self.server.config().join("hold-check"), "").unwrap();
         }
 
+        /// Until the check has unpacked everything and stands still. A test that hangs here has failed.
+        async fn until_it_stands_still(&self) {
+            let hold = self.server.config().join("hold-check");
+            while fs::metadata(&hold).unwrap().len() == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+
         fn go_on(&self) {
             fs::remove_file(self.server.config().join("hold-check")).unwrap();
         }
@@ -3131,6 +3142,8 @@ mod tests {
             },
             async {
                 slow.until_asked_by(1).await;
+                // A stop before that ends the unpacking, and with it the check.
+                slow.until_it_stands_still().await;
                 // From here on the clock only goes on when there is nothing left to do.
                 tokio::time::pause();
                 let paused = Instant::now();

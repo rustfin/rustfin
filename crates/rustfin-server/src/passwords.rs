@@ -156,7 +156,10 @@ fn normal(password: &str) -> String {
 }
 
 fn hash(password: &str) -> String {
-    let hash = Argon2::default().hash_password(normal(password).as_bytes());
+    let argon2 = Argon2::default();
+    #[cfg(test)]
+    tests::count(argon2.params());
+    let hash = argon2.hash_password(normal(password).as_bytes());
     hash.expect("the system has random numbers for the salt")
         .to_string()
 }
@@ -176,6 +179,8 @@ fn check(typed: &str, stored: Option<&str>, name: &str) -> Option<Right> {
             tracing::error!("a saved password isn't hashed like ours, so it needs a new one");
             return false;
         }
+        #[cfg(test)]
+        tests::count(&Params::try_from(&PasswordHash::new(stored).unwrap()).unwrap());
         match Argon2::default().verify_password(normal(typed).as_bytes(), stored) {
             Err(error) if error != argon2::password_hash::Error::PasswordInvalid => {
                 tracing::error!(%error, "a saved password can't be read, so it needs a new one");
@@ -282,7 +287,19 @@ fn too_weak(password: &str, role: Role) -> Failure {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// How many KiB this thread has filled for hashes. That is what they cost, on every machine.
+        static FILLED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub fn count(cost: &Params) {
+        let more = u64::from(cost.m_cost()) * u64::from(cost.t_cost());
+        FILLED.set(FILLED.get() + more);
+    }
 
     // Made with Python's hashlib and checked with OpenSSL, for the password "Zoë's old password"
     // with an "ë" of one character. The form is the one in docs/trials/06-jellyfin-backups.md.
@@ -341,16 +358,15 @@ mod tests {
     #[test]
     fn a_name_nobody_has_takes_as_long_as_a_wrong_password() {
         let stored = hash("purple tractor eats soup");
-        // The fastest of a few: a busy computer only makes one slower.
-        let time = |stored| {
-            let once = || {
-                let start = std::time::Instant::now();
-                assert!(check("wrong", stored, "").is_none());
-                start.elapsed()
-            };
-            (0..5).map(|_| once()).min().unwrap()
+        // Not by the clock: how fast the same work goes changes all the time on a busy machine.
+        let cost = |stored| {
+            let before = FILLED.get();
+            assert!(check("wrong", stored, "").is_none());
+            FILLED.get() - before
         };
-        assert!(time(None) > time(Some(&stored)) / 2);
+        assert_eq!(cost(None), cost(Some(&stored)));
+        let default = u64::from(Params::DEFAULT_M_COST * Params::DEFAULT_T_COST);
+        assert_eq!(cost(None), default);
     }
 
     #[tokio::test]
