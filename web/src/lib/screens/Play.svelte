@@ -160,7 +160,7 @@
     if (!problem) return;
     // The server forgets a playback session after a week.
     if (problem.code === "not_found") await over();
-    else await stop(problem.message, m.try_again(), goOn);
+    else await stop(problem.message, m.try_again(), tryAgain);
   }
 
   /** The server can't convert the next part right now. The pass still works. */
@@ -174,7 +174,7 @@
 
   function over(ended?: PlaybackEnding) {
     if (ended === "access_lost") return stop(m.play_access_lost());
-    if (ended === "film_gone") return stop(m.play_film_gone(), m.try_again(), goOn);
+    if (ended === "film_gone") return stop(m.play_film_gone(), m.try_again(), tryAgain);
     if (ended === "disk_full") return stop(m.play_disk_full(), m.try_again(), start);
     if (ended === "conversion_failed")
       return stop(m.play_conversion_failed(), m.try_again(), start);
@@ -205,7 +205,10 @@
     else void video.requestFullscreen?.().catch(() => {});
   }
 
-  /** Someone went on to the player's own buttons, which have their own keys. The page can't see which one it is. */
+  /**
+   * Someone went on to the player's own buttons, which have their own keys. To the page the film has the focus
+   * then too, but only the film itself is shown with it.
+   */
   let isAtButton = false;
 
   /**
@@ -216,6 +219,7 @@
     if (event.target !== video || event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === "tab") isAtButton = true;
+    else if (video.matches(":focus-visible")) isAtButton = false;
     if (isAtButton && !"fm".includes(key)) return;
     const step = { arrowleft: -10, arrowright: 10 }[key];
     const act = {
@@ -247,7 +251,7 @@
 <svelte:window
   onpointermove={wake}
   onpointerdown={wake}
-  onkeydown={wake}
+  onkeydowncapture={wake}
   onpagehide={() => end()}
   onpageshow={({ persisted }) => persisted && void start()}
 />
