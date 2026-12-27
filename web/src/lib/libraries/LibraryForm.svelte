@@ -42,10 +42,16 @@
 
   async function send() {
     if (folders.length === 0) throw new Problem("unprocessable_entity", m.library_no_folder());
-    const saved = library
-      ? await ask((client) => client.changeLibrary(library.id, { name, folders }))
-      : await ask((client) => client.addLibrary({ name, folders, kind: "films" }));
-    await onsaved(saved.name);
+    const refusal = await refusalOf(async () => {
+      const saved = library
+        ? await ask((client) => client.changeLibrary(library.id, { name, folders }))
+        : await ask((client) => client.addLibrary({ name, folders, kind: "films" }));
+      await onsaved(saved.name);
+    });
+    if (!refusal) return;
+    // Which of the folders it is about.
+    const about = refusal.names.map((path) => ` \`${path}\``).join("");
+    throw new Problem(refusal.code, refusal.message + about);
   }
 </script>
 

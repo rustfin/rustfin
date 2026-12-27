@@ -114,6 +114,18 @@ test("a new server says what to do first, and an admin adds a folder with films"
   await expect(page.getByText("Films is added.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Films", exact: true })).toBeVisible();
   await expect(page.getByText(join(own.media, "one & two"))).toBeVisible();
+
+  // The answer says which folder it is about.
+  await page.unroute("**/v1/server-folders");
+  await button(page, "Add a library").click();
+  await field(page, "Name").fill("More films");
+  await button(page, "Choose a folder").click();
+  await path.fill(inside);
+  await path.press("Enter");
+  await button(page, "Add").click();
+  await expect(problem(page)).toHaveText(
+    `This folder is inside or around a folder of another library. ${inside}`,
+  );
 });
 
 test("a folder that can't be read says so", async ({ page, own }) => {
