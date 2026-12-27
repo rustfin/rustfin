@@ -139,8 +139,12 @@
     position: fixed;
     inset: var(--height) var(--rf-edge-x) auto auto;
     width: max-content;
-    min-width: 14rem;
+    /* With large text neither fits on a small phone: it is never wider than the screen, and scrolls. */
+    min-width: min(14rem, 100vw - 2 * var(--rf-edge-x));
     max-width: calc(100vw - 2 * var(--rf-edge-x));
+    max-height: calc(100vh - var(--height) - var(--rf-space-s));
+    max-height: calc(100svh - var(--height) - var(--rf-space-s));
+    overflow-y: auto;
     padding: var(--rf-space-s);
     margin: 0;
     color: inherit;
