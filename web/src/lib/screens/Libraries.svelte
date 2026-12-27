@@ -15,6 +15,7 @@
     (options) => ask((client) => client.listLibraryDetails(options)),
     "libraries_changed",
   );
+  const tmdb = new Loaded((options) => ask((client) => client.getTmdb(options)), "titles_changed");
   let add = $state<HTMLElement>();
 </script>
 
@@ -38,6 +39,7 @@
     {#each libraries.data as library (library.id)}
       <Library
         {library}
+        hasKey={tmdb.data?.has_key}
         onchanged={() => libraries.load()}
         onremoved={async () => {
           await tick();
@@ -45,7 +47,7 @@
         }}
       />
     {/each}
-    <TmdbKey />
+    <TmdbKey {tmdb} />
   {:else if libraries.problem}
     <TryAgain message={libraries.problem.message} again={() => libraries.load()} />
   {/if}
