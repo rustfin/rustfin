@@ -31,6 +31,7 @@ use crate::{
     names::{self, Name},
     pictures,
     probe::{self, Broken, Inside, look_into},
+    progress,
     titles::{self, fold, sort_name},
     tmdb,
 };
@@ -1165,11 +1166,12 @@ async fn name_title(
     .map(drop)
 }
 
-/// Whoever watches a file goes on in its new title, and the title before loses a picture that was from it.
+/// Whoever watches a file goes on in its new title, also later when it was the last one of the title before. That loses a picture that was from it.
 async fn leave(db: &mut SqliteConnection, file: &str, from: &str, to: &str) -> sqlx::Result<()> {
     let watch = "UPDATE playbacks SET title_id = ? WHERE file_id = ?";
     let watch = sqlx::query(watch).bind(to).bind(file);
     watch.execute(&mut *db).await?;
+    progress::bring_along(db, from, to).await?;
     for picture in [
         "UPDATE titles SET poster = NULL, poster_from = NULL WHERE id = ? AND poster_from = ?",
         "UPDATE titles SET backdrop = NULL, backdrop_from = NULL WHERE id = ? AND backdrop_from = ?",
@@ -1652,6 +1654,38 @@ mod tests {
         home.sql("UPDATE files SET name = 'one'").await;
         home.look().await;
         assert_eq!(home.list(about).await, ["Orbit none"]);
+    }
+
+    /// The place belongs to the film, whatever its file is called.
+    #[tokio::test]
+    async fn people_carry_on_after_a_file_got_another_name_or_became_a_copy_of_another() {
+        let home = Home::new().await;
+        const PLACES: &str = "SELECT name || ' ' || position_ms FROM progress JOIN titles ON id = title_id ORDER BY 1";
+        home.add("Alien (1979).mkv", b"alien");
+        home.look().await;
+        home.sql("INSERT INTO progress SELECT a.id, t.id, 60000, 0, 1 FROM accounts a, titles t")
+            .await;
+        fs::rename(
+            home.path("Alien (1979).mkv"),
+            home.path("Aliens (1986).mkv"),
+        )
+        .unwrap();
+        home.look().await;
+        assert_eq!(home.list(PLACES).await, ["Aliens 60000"]);
+        // It becomes a copy of one that is there already.
+        home.add("The Thing (1982).mkv", b"thing");
+        home.look().await;
+        let to = home.path("The.Thing.1982.720p.mkv");
+        fs::rename(home.path("Aliens (1986).mkv"), to).unwrap();
+        home.look().await;
+        assert_eq!(home.films().await, ["The Thing 1982"]);
+        assert_eq!(home.list(PLACES).await, ["The Thing 60000"]);
+        // One of two gets another name: whoever watched the film stays in it.
+        let from = home.path("The.Thing.1982.720p.mkv");
+        fs::rename(from, home.path("Comet (2005).mkv")).unwrap();
+        home.look().await;
+        assert_eq!(home.films().await, ["Comet 2005", "The Thing 1982"]);
+        assert_eq!(home.list(PLACES).await, ["The Thing 60000"]);
     }
 
     /// Two files were one film, and the name of one of them says now that it is another.

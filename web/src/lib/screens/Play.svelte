@@ -89,7 +89,7 @@
 
   /** So the server stops converting. */
   function giveBack({ id }: PlaybackPass) {
-    void refusalOf(() => ask((client) => client.stopPlayback(id, { keepalive: true })));
+    void refusalOf(() => ask((client) => client.stopPlayback(id, {}, { keepalive: true })));
   }
 
   /** Shows this in place of the film. */

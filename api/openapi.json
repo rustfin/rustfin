@@ -4132,6 +4132,78 @@
         }
       }
     },
+    "/v1/me/continue": {
+      "get": {
+        "summary": "The films you started and didn't finish, for a row \"Continue watching\".",
+        "description": "The first minute of a film doesn't count as started, and in its last twentieth it counts as watched: see\n`savePosition`. A film you may not see any more isn't in it, and neither is one whose files are all gone right now.",
+        "operationId": "listStarted",
+        "responses": {
+          "200": {
+            "description": "At most 20, and the last one you watched first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StartedTitle"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/me/device/abilities": {
       "get": {
         "summary": "What this device can play, as it saved it.",
@@ -4697,7 +4769,7 @@
     "/v1/me/playback": {
       "post": {
         "summary": "Start playing a title: makes a playback session, and an address with a video pass in it.",
-        "description": "Put the server's address in front of `address`, and give it to a player. With `kind` `file` that is the\ntitle's file, and with `hls` a playlist whose parts are beside it. It opens this one title, with `GET` and\n`HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and `Authorization`, and any website\nmay read its answers. So don't show it or write it to a log. A player can ask for a part of the file with\n`Range`, but only for one part at a time: more than one gets a 416.\n\nThe pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key\ndoes, when someone else is picked on this device or its profile closes, when the person is switched\noff or may not watch the title any more, when they or an admin stop it, after 2 hours without a\nrequest or an answer under way that is being read (at most a minute sooner), and 24 hours after it\nwas made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a\nwrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.\n\nThe same happens while all files of the film are gone, as when their disk is off. Once they are back, the\naddress works again.\n\nPlaying keeps the person's profile open on a household's device.\n\nWith `hls`, the playlist has every part of the film from the start, so a player can go anywhere at once. A part\nis made when a player asks for it, or a little before: the answer takes a moment then, at most 20 seconds. After\nthat, and when the player has asked for another place in the meantime, it is a 503: ask again. Let only one player\nat a time use the address, because each place that is asked for moves the conversion there.\n\nAfter about 90 seconds without a request the conversion ends, and the next request for a part starts it again. That\ncan be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`\nwhen its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once\nthere is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.\n\nWith `on_chromecast`, the film goes on when someone else is picked on this device or its profile\ncloses, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast\nsend a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second\nfilm doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.",
+        "description": "Put the server's address in front of `address`, and give it to a player. With `kind` `file` that is the\ntitle's file, and with `hls` a playlist whose parts are beside it. It opens this one title, with `GET` and\n`HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and `Authorization`, and any website\nmay read its answers. So don't show it or write it to a log. A player can ask for a part of the file with\n`Range`, but only for one part at a time: more than one gets a 416.\n\nThe pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key\ndoes, when someone else is picked on this device or its profile closes, when the person is switched\noff or may not watch the title any more, when they or an admin stop it, after 2 hours without a\nrequest or an answer under way that is being read (at most a minute sooner), and 24 hours after it\nwas made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a\nwrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.\n\nThe same happens while all files of the film are gone, as when their disk is off. Once they are back, the\naddress works again.\n\nPlaying keeps the person's profile open on a household's device.\n\nWith `hls`, the playlist has every part of the film from the start, so a player can go anywhere at once. A part\nis made when a player asks for it, or a little before: the answer takes a moment then, at most 20 seconds. After\nthat, and when the player has asked for another place in the meantime, it is a 503: ask again. Let only one player\nat a time use the address, because each place that is asked for moves the conversion there.\n\nAfter about 90 seconds without a request the conversion ends, and the next request for a part starts it again. That\ncan be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`\nwhen its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once\nthere is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.\n\nWith `on_chromecast`, the film goes on when someone else is picked on this device or its profile\ncloses, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast\nsend a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second\nfilm doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.\n\n**Carrying on.** Begin at `start_ms`, and send with `savePosition` where the person is.\n\n**Sound.** Without `sound`, the server picks one: the first in the person's language that is no commentary, and of\nthose one that the file itself prefers. When there is none in that language, the one that the file prefers, or else\nthe first, but a commentary only when there is nothing else. To change it while the film plays, start another\nplayback session with the `sound` that was picked, go on in it at your own place and not at `start_ms`, and stop\nthe first.\n\n**Subtitles.** Those with the ID `3` are at `/s/{pass}/subtitles/3.vtt`, with the pass from `address`, for every\n`kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a\nplace in milliseconds it begins there. The times always count from the start of the film. `subtitle` is the one to\nshow at first: one in the person's language, a full one before one for the hard of hearing. When there is none,\na forced one in the language of the sound. A forced one is never picked because of the person's language.\n\nThe person's languages are two of their own settings: `playback.sound_language` and\n`playback.subtitle_language`, each a language such as `en`. When someone picks a sound or subtitles, save its\nlanguage there with `changeMySettings`. When they switch subtitles off, take the second away with `null`.",
         "operationId": "startPlayback",
         "requestBody": {
           "content": {
@@ -4922,11 +4994,32 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "position_ms",
+            "in": "query",
+            "description": "Where the person is in the film, as with `savePosition`: a page that closes can't wait for one call before\nthe other.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
           "204": {
             "description": "Stopped, or it had ended already"
+          },
+          "400": {
+            "description": "Something after the ? is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "401": {
             "description": "Not signed in",
@@ -5059,6 +5152,128 @@
           },
           "413": {
             "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/playback/{id}/position": {
+      "put": {
+        "summary": "Save where the person is in the film of one of your playback sessions, so that they can carry on there on any\ndevice.",
+        "description": "Send it about every 10 seconds while the film plays, when it is paused, after a jump and at the end. When the\nplayer closes, send the place with `stopPlayback`. Send one after the other.\n\n- Only a place that is another than the last one from this playback session counts, or than its `start_ms`. So a\n  film that was left paused doesn't take the place of what was watched on another device since.\n- In the first minute, or the first twentieth of a film under 20 minutes, the film isn't started: nothing is saved.\n  But for someone who was further on in it, it begins at the start the next time. One that is watched stays so.\n- In the last twentieth it is watched, and begins at the start the next time. Never when the server doesn't know\n  how long the film is. Any place before that means that it isn't watched.\n- A place behind the end is the end.\n- Once the playback session is over for good, nothing counts any more. After `silence`, `time_limit` and\n  `film_gone` it still does.\n\nIt is no use of the person's profile: playing is.",
+        "operationId": "savePosition",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved, or it doesn't count"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
             "content": {
               "application/json": {
                 "schema": {
@@ -8587,6 +8802,128 @@
         }
       }
     },
+    "/v1/titles/{id}/watched": {
+      "put": {
+        "summary": "Mark a title as watched or not watched, for yourself.",
+        "description": "Either way it starts from the beginning the next time, and isn't in `listStarted` any more. A player that is still\ngoing on with it changes that again with its next `savePosition`.",
+        "operationId": "setWatched",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Watched"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such title, or you may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tmdb": {
       "get": {
         "summary": "Whether there is a key for TMDb, and whether it works. The key itself is in no answer. For admins.",
@@ -10772,12 +11109,40 @@
           "title_id"
         ],
         "properties": {
+          "from_start": {
+            "type": "boolean",
+            "description": "Begin at the start, and not where the person was the last time."
+          },
           "on_chromecast": {
             "type": "boolean",
             "description": "The film goes to a Chromecast, and not to this device."
           },
+          "sound": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The `index` of one of the `sounds`. Left out: the server picks one.",
+            "minimum": 0
+          },
           "title_id": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewPosition": {
+        "type": "object",
+        "required": [
+          "position_ms"
+        ],
+        "properties": {
+          "position_ms": {
+            "type": "integer",
+            "format": "int32",
+            "description": "In milliseconds from the start of the film.",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -11322,7 +11687,11 @@
           "address",
           "kind",
           "way",
-          "reasons"
+          "reasons",
+          "start_ms",
+          "sounds",
+          "subtitles",
+          "has_picture_subtitles"
         ],
         "properties": {
           "address": {
@@ -11337,6 +11706,10 @@
             "format": "int64",
             "description": "How long the film is, in milliseconds. None: its file doesn't say."
           },
+          "has_picture_subtitles": {
+            "type": "boolean",
+            "description": "The film also has subtitles that are pictures, as on discs. The server can't send those."
+          },
           "id": {
             "type": "string",
             "description": "Of the playback session, for `getPlayback`, `stopPlayback` and `renewPass`."
@@ -11350,6 +11723,41 @@
               "$ref": "#/components/schemas/ConversionReason"
             },
             "description": "Why it is converted. Empty for `as_is`."
+          },
+          "sound": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The `index` of the one that is heard. None: the film has no sound.",
+            "minimum": 0
+          },
+          "sounds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Sound"
+            },
+            "description": "All that are in the file."
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where to begin, in milliseconds. After `renewPass` the last place that was reported."
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `id` of the ones to show without asking. None: show none until the person picks some."
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Subtitle"
+            },
+            "description": "Those that can be shown."
           },
           "way": {
             "$ref": "#/components/schemas/PlaybackWay"
@@ -11379,6 +11787,31 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "Progress": {
+        "type": "object",
+        "description": "How far you are in a film.",
+        "required": [
+          "position_ms",
+          "is_watched",
+          "changed_at"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since 1970."
+          },
+          "is_watched": {
+            "type": "boolean",
+            "description": "You saw it to the end, or marked it as watched."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where to carry on, in milliseconds. 0: from the start."
           }
         }
       },
@@ -11855,6 +12288,79 @@
           }
         }
       },
+      "Sound": {
+        "type": "object",
+        "description": "A sound track of a film.",
+        "required": [
+          "index",
+          "channels",
+          "is_commentary"
+        ],
+        "properties": {
+          "channels": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many channels it has, such as 2 for stereo or 6 for 5.1.",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its number in the file, for `sound` in `startPlayback`.",
+            "minimum": 0
+          },
+          "is_commentary": {
+            "type": "boolean",
+            "description": "People talk about the film in it."
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As `Intl.DisplayNames` takes it, such as `en` or `pt-BR`. None: unknown."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the file calls it."
+          }
+        }
+      },
+      "StartedTitle": {
+        "type": "object",
+        "description": "A film you can carry on with.",
+        "required": [
+          "title",
+          "position_ms",
+          "changed_at"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When you were there, in milliseconds since 1970."
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long the film is, in milliseconds. None: its file doesn't say."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where you are, in milliseconds."
+          },
+          "title": {
+            "$ref": "#/components/schemas/TitleInList"
+          }
+        }
+      },
       "StillIn": {
         "type": "object",
         "description": "Who can still open the profile of someone who was switched off or removed.",
@@ -11869,6 +12375,43 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "Subtitle": {
+        "type": "object",
+        "description": "Subtitles that can be shown.",
+        "required": [
+          "id",
+          "is_forced",
+          "is_for_deaf"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "For their address, which the description of `startPlayback` explains."
+          },
+          "is_for_deaf": {
+            "type": "boolean",
+            "description": "They also say what else is to be heard, for the hard of hearing."
+          },
+          "is_forced": {
+            "type": "boolean",
+            "description": "Only for what someone who understands the sound can't: signs, or a few words in another language."
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As `Intl.DisplayNames` takes it, such as `en` or `pt-BR`. None: unknown."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the file calls them."
           }
         }
       },
@@ -11966,6 +12509,17 @@
               "null"
             ],
             "description": "What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no\npicture."
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Progress",
+                "description": "How far you are. None: you never started it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "runtime_ms": {
             "type": [
@@ -12563,6 +13117,18 @@
           }
         ],
         "description": "What is wrong. Times are milliseconds since 1970."
+      },
+      "Watched": {
+        "type": "object",
+        "required": [
+          "is_watched"
+        ],
+        "properties": {
+          "is_watched": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

@@ -27,6 +27,7 @@ use crate::{
     backup::open_plain,
     decide::{Device, Reason, Way, decide},
     probe::Tracks,
+    progress::{self, Progress},
     sessions::{OrKey, SignedIn, Viewer},
 };
 
@@ -60,6 +61,7 @@ macro_rules! select_titles {
         )
     };
 }
+pub(crate) use select_titles;
 
 #[derive(FromRow)]
 pub struct Title {
@@ -168,10 +170,7 @@ impl TitleFile {
     }
 
     pub fn tracks(&self) -> Tracks {
-        let tracks = self.tracks.as_deref();
-        tracks
-            .and_then(|tracks| serde_json::from_str(tracks).ok())
-            .unwrap_or_default()
+        Tracks::read(self.tracks.as_deref())
     }
 
     fn can_play(&self, has_ffmpeg: bool) -> CanPlay {
@@ -228,6 +227,12 @@ pub fn choose(files: Vec<TitleFile>, has_ffmpeg: bool) -> Result<Choice, CanPlay
     });
     let best = choices.min_by_key(|(order, _)| *order);
     best.map(|(_, choice)| choice).ok_or(found)
+}
+
+/// How long the film is that `choose` takes, or the longest when none can be played right now.
+pub fn length(files: Vec<TitleFile>, has_ffmpeg: bool) -> Option<i64> {
+    let longest = files.iter().filter_map(|file| file.duration_ms).max();
+    choose(files, has_ffmpeg).map_or(longest, |choice| choice.file.duration_ms)
 }
 
 /// A title is there as long as one of its files is. After files came or went, call `group` in `scan.rs` and not this.
@@ -435,7 +440,7 @@ fn page() -> u32 {
 /// A title in a list.
 #[derive(Serialize, ToSchema)]
 #[schema(as = TitleInList)]
-struct Listed {
+pub struct Listed {
     id: String,
     name: String,
     /// The film comes in parts, and this is the title of one of them. Show it beside the name.
@@ -445,6 +450,20 @@ struct Listed {
     /// picture.
     poster: Option<String>,
     can_play: CanPlay,
+}
+
+impl Listed {
+    /// `files`: those of this title.
+    pub fn new(title: Title, files: &[TitleFile], has_ffmpeg: bool) -> Self {
+        Self {
+            can_play: can_play(files.iter(), has_ffmpeg),
+            poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
+            id: title.id,
+            name: title.name,
+            part: title.part,
+            year: title.year,
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -510,16 +529,8 @@ async fn list(
     let has_ffmpeg = app.ffmpeg.is_found();
     let titles = titles.into_iter().map(|title| {
         let start = files.partition_point(|file| file.title_id < title.id);
-        let files = files[start..].iter();
-        let files = files.take_while(|file| file.title_id == title.id);
-        Listed {
-            can_play: can_play(files, has_ffmpeg),
-            poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
-            id: title.id,
-            name: title.name,
-            part: title.part,
-            year: title.year,
-        }
+        let end = files.partition_point(|file| file.title_id <= title.id);
+        Listed::new(title, &files[start..end], has_ffmpeg)
     });
     let titles = titles.collect();
     Ok(Json(TitlePage { titles, next }))
@@ -558,6 +569,8 @@ struct TitleDetails {
     backdrop: Option<String>,
     can_play: CanPlay,
     r#match: Match,
+    /// How far you are. None: you never started it.
+    progress: Option<Progress>,
     /// For admins: the names of its files, without their folders. None for everyone else.
     file_names: Option<Vec<String>>,
 }
@@ -590,6 +603,7 @@ async fn one(
     };
     let names = || files.iter().map(name).collect();
     let longest = files.iter().filter_map(|file| file.duration_ms).max();
+    let progress = progress::find(&mut db, &by.account.id, &title.id).await?;
     Ok(Json(TitleDetails {
         can_play: can_play(files.iter(), app.ffmpeg.is_found()),
         file_names: by.account.is_admin().then(names),
@@ -604,6 +618,7 @@ async fn one(
         age_rating: title.age_rating,
         runtime_ms: title.runtime_ms.or(longest),
         r#match: title.is_match,
+        progress,
     }))
 }
 
@@ -726,24 +741,28 @@ mod tests {
     }
 
     fn names(page: &Value) -> Vec<&str> {
-        let titles = page["titles"].as_array().unwrap().iter();
+        let is_started = page.as_array();
+        let titles = is_started.or(page["titles"].as_array()).unwrap().iter();
         titles
+            .map(|title| title.get("title").unwrap_or(title))
             .map(|title| title["name"].as_str().unwrap())
             .collect()
     }
 
     /// A new route with a title in it goes in here.
-    const ROUTES: [&str; 4] = [
+    const ROUTES: [&str; 5] = [
         "GET /v1/titles/{id}",
         "GET /v1/titles/{id}/poster/v1?width=342",
         "GET /v1/titles/{id}/backdrop/v1?width=1280",
         "POST /v1/me/playback",
+        "PUT /v1/titles/{id}/watched",
     ];
     /// And a new list here.
-    const LISTS: [&str; 3] = [
+    const LISTS: [&str; 4] = [
         "GET /v1/titles",
         "GET /v1/titles?search=film",
         "GET /v1/titles?library={library}",
+        "GET /v1/me/continue",
     ];
 
     #[tokio::test]
@@ -811,6 +830,7 @@ mod tests {
                     let ask = async |id: &str| {
                         let body = match route {
                             "POST /v1/me/playback" => json!({"title_id": id}),
+                            "PUT /v1/titles/{id}/watched" => json!({"is_watched": true}),
                             _ => Value::Null,
                         };
                         let answer = server.ask(&token, &route.replace("{id}", id), body).await;
@@ -825,6 +845,9 @@ mod tests {
                     }
                 }
             }
+            // Everyone is in every film, also from before they lost it.
+            let started = "INSERT OR REPLACE INTO progress SELECT a.id, t.id, 60000, 0, 1 FROM accounts a, titles t";
+            sqlx::query(started).execute(&server.app.db).await.unwrap();
             for route in LISTS {
                 let in_one = route.contains("{library}");
                 let what = route.replace("{library}", &films);

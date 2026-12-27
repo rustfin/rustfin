@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1
  */
 import type { CanPlay } from './canPlay';
+import type { Progress } from './progress';
 import type { TitleMatch } from './titleMatch';
 
 /**
@@ -48,6 +49,7 @@ export interface TitleDetails {
      * @nullable
      */
   poster?: string | null;
+  progress?: Progress | null;
   /**
      * How long it is, in milliseconds.
      * @nullable

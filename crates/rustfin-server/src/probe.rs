@@ -5,7 +5,10 @@ use std::{fs::File, process::Stdio, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, time::timeout};
 
-use crate::ffmpeg::{Ffmpeg, Program};
+use crate::{
+    ffmpeg::{Ffmpeg, Program},
+    languages,
+};
 
 /// How long one file may take. Then it is broken, and the next one gets its turn.
 pub const LONGEST: Duration = Duration::from_secs(30);
@@ -239,6 +242,12 @@ pub struct Tracks {
 }
 
 impl Tracks {
+    /// From `files.tracks`. Without any when that has nothing, or something else.
+    pub fn read(tracks: Option<&str>) -> Self {
+        let tracks = tracks.and_then(|tracks| serde_json::from_str(tracks).ok());
+        tracks.unwrap_or_default()
+    }
+
     /// The one that people hear: the first that the file itself prefers, or else the first.
     pub fn sound(&self) -> Option<&Audio> {
         let preferred = self.audio.iter().find(|sound| sound.is_default);
@@ -290,6 +299,18 @@ pub struct Audio {
     pub is_default: bool,
 }
 
+impl Audio {
+    /// As `Intl.DisplayNames` in a browser takes it. None: unknown.
+    pub fn language(&self) -> Option<String> {
+        self.language.as_deref().and_then(languages::read)
+    }
+
+    /// People talk about the film in it.
+    pub fn is_commentary(&self) -> bool {
+        says(self.title.as_deref(), "commentary")
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Subtitles {
@@ -301,6 +322,17 @@ pub struct Subtitles {
     pub title: Option<String>,
     pub is_default: bool,
     pub is_forced: bool,
+}
+
+impl Subtitles {
+    /// They also say what else is to be heard, for the hard of hearing.
+    pub fn is_for_deaf(&self) -> bool {
+        says(self.title.as_deref(), "sdh")
+    }
+}
+
+fn says(title: Option<&str>, word: &str) -> bool {
+    title.is_some_and(|title| title.to_lowercase().contains(word))
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio", "ipv6"] }
 instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "rcgen", "time", "x509-parser"] }
+isolang = "2.4"
 ipnet = { version = "2", features = ["serde"] }
 libc = "0.2"
 pbkdf2 = { version = "0.13", default-features = false, features = ["sha2"] }

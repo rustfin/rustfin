@@ -47,7 +47,7 @@ use crate::{
     outside::{self, Outside},
     outside_check,
     passwords::Passwords,
-    playback,
+    playback, progress,
     record::Keeper,
     restore::{self, Restores},
     review,
@@ -188,6 +188,7 @@ fn routes() -> OpenApiRouter<App> {
         .merge(api_keys::routes())
         .merge(account_settings::routes())
         .merge(playback::routes())
+        .merge(progress::routes())
         .merge(abilities::routes())
         .merge(activity::routes())
         .merge(jobs::routes())
