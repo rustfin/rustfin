@@ -175,7 +175,7 @@ struct Found {
 
 /// Libraries in which `group` has nothing to do until a file changes. Not in the database, so that it is called once
 /// after each start: a stop can have cut off a look, and a new version can have another rule.
-static GROUPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub static GROUPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Looks through one library, and saves what is new, changed and gone. Only `look_through_all` calls it, so
 /// there are never two at once. Returns whether some file may still change, so that another look is needed soon.

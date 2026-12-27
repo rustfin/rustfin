@@ -3448,9 +3448,32 @@ mod tests {
                     .execute(db)
                     .await
                     .unwrap();
+                if dice.below(4) == 0 {
+                    // As after a start of the server.
+                    let mut grouped = scan::GROUPED.lock().unwrap();
+                    grouped.retain(|library| *library != films.library);
+                }
                 films.look().await;
                 let looked = films.shown(&films.library).await;
                 let first = films.shown("fresh").await;
+                // What the names say, worked out in another way than `group` does.
+                let says: Vec<(String, Option<i64>)> = sqlx::query_as(
+                    "SELECT key, tmdb_id FROM files WHERE library_id = 'fresh' AND missing_since IS NULL
+                     ORDER BY substr(path, length(folder) + 2)",
+                )
+                .fetch_all(db)
+                .await
+                .unwrap();
+                for (a, (key, id)) in says.iter().enumerate() {
+                    let alike = says.iter().filter(|other| other.0 == *key);
+                    let ids: HashSet<i64> = alike.filter_map(|other| other.1).collect();
+                    for (b, other) in says.iter().enumerate() {
+                        let is_clear = ids.len() < 2 || (id.is_some() && *id == other.1);
+                        let is_one = a == b || (*key == other.0 && is_clear);
+                        let (a, b) = (&first[a], &first[b]);
+                        assert_eq!(a.title == b.title, is_one, "{} and {}", a.path, b.path);
+                    }
+                }
                 // The second time for those that came apart in the first.
                 for _ in 0..2 {
                     films.run().await;
