@@ -2,12 +2,15 @@
 import type { ApiError, PlaybackPass } from "@rustfin/toolkit";
 import type Hls from "hls.js";
 
+/** Its player has buttons in the upper corners of the film. */
+export const isApple = navigator.vendor.startsWith("Apple");
+
 /**
  * Safari, and every browser on an iPhone, plays HLS by itself, with less battery and in the player people know.
  * Chrome also says that it can, so its answer alone isn't enough.
  */
 const playsHls = (video: HTMLVideoElement) =>
-  navigator.vendor.startsWith("Apple") && !!video.canPlayType("application/vnd.apple.mpegurl");
+  isApple && !!video.canPlayType("application/vnd.apple.mpegurl");
 
 /** The code in the server's refusal of a part, which hls.js only has as bytes. */
 function codeIn(answer: unknown) {

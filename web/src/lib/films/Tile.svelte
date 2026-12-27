@@ -39,8 +39,10 @@
     {:else}
       <span class="plain" aria-hidden="true"><span>{title.name}</span></span>
     {/if}
-    <span class="name">{title.name}</span>
-    <span class="about">{about || "\u00a0"}</span>
+    <span class="words">
+      <span class="name">{title.name}</span>
+      <span class="about">{about}</span>
+    </span>
   </a>
 </li>
 
@@ -89,28 +91,40 @@
     line-clamp: 6;
   }
 
-  /* One line each, so that every row is as high as the others. */
-  .name,
-  .about {
+  /* Room for two lines of the name and one more, so that every row is as high as the others. In whole pixels, or
+     the way back to a place far down would miss it by a few. */
+  .words {
     display: block;
-    overflow: hidden;
+    min-height: calc(4.5 * var(--rf-size-small));
+    margin-top: var(--rf-space-s);
     font-size: var(--rf-size-small);
-    line-height: 1.4;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.5;
   }
 
   .name {
-    margin-top: var(--rf-space-s);
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .about {
+    display: block;
+    overflow: hidden;
     color: var(--rf-quiet);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* Not a plain one: its name has to stay readable. */
   .isAway img {
     opacity: 0.4;
+  }
+
+  a:active :is(img, .plain) {
+    filter: brightness(0.7);
   }
 
   @media (hover: hover) {
@@ -119,8 +133,7 @@
       transition: filter 0.15s;
     }
 
-    a:hover img,
-    a:hover .plain {
+    a:hover:not(:active) :is(img, .plain) {
       filter: brightness(1.15);
     }
   }

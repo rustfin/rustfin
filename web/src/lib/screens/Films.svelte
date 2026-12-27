@@ -304,7 +304,7 @@
 
   .still::after {
     display: block;
-    height: calc(2.8 * var(--rf-size-small) + var(--rf-space-s));
+    height: calc(4.5 * var(--rf-size-small) + var(--rf-space-s));
     content: "";
   }
 

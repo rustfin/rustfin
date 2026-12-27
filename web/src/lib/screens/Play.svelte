@@ -5,7 +5,8 @@
   import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
-  import { Player } from "../films/player.ts";
+  import { goBack } from "../films/back.ts";
+  import { isApple, Player } from "../films/player.ts";
   import { wall } from "../films/wall.svelte.ts";
   import { isTv } from "../layout.ts";
   import { refusalOf } from "../problem.ts";
@@ -26,6 +27,7 @@
   /** Why it doesn't play, and what the button does about it. */
   let stopped = $state.raw<{ message: string; button?: string; again?: () => unknown }>();
   let panel = $state<HTMLElement>();
+  let bar: HTMLElement;
   /** Someone did something a moment ago, so the way back is in sight, as the controls are. */
   let isAwake = $state(true);
   let sleep: ReturnType<typeof setTimeout> | undefined;
@@ -60,11 +62,7 @@
     isFromFilm = come.from?.url.pathname === `/film/${id}` && !isBackwards;
   });
 
-  function leave(event: MouseEvent) {
-    if (!isFromFilm || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.preventDefault();
-    history.back();
-  }
+  const leave = (event: MouseEvent) => isFromFilm && goBack(event);
 
   function wake() {
     isAwake = true;
@@ -195,22 +193,46 @@
     else video.pause();
   }
 
-  let wasPaused = false;
-  /** Chrome does this by itself, also when it is told not to, and Safari doesn't. */
-  function letGo({ key }: KeyboardEvent) {
-    if (key === " ") setTimeout(() => video.paused === wasPaused && flip());
+  function switchFullscreen() {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    // Not every browser has it, and one can refuse.
+    else void video.requestFullscreen?.().catch(() => {});
   }
 
-  /** The same keys in every browser. */
+  /** Someone went on to the player's own buttons, which have their own keys. The page can't see which one it is. */
+  let isAtButton = false;
+
+  /**
+   * The same keys in every browser, before the player sees them: Chrome's own would do its part too, and jump
+   * twice.
+   */
   function press(event: KeyboardEvent) {
-    const step = { ArrowLeft: -10, ArrowRight: 10 }[event.key];
-    if (step) video.currentTime = Math.max(video.currentTime + step, 0);
-    else if (event.key === "Enter") flip();
-    else if (event.key === " ") wasPaused = video.paused;
-    else return;
+    if (event.target !== video || event.ctrlKey || event.metaKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "tab") isAtButton = true;
+    if (isAtButton && !"fm".includes(key)) return;
+    const step = { arrowleft: -10, arrowright: 10 }[key];
+    const act = {
+      enter: flip,
+      " ": flip,
+      f: switchFullscreen,
+      m: () => (video.muted = !video.muted),
+      // The bar is over the film, so nothing is above it for the arrow keys. Elsewhere this is for the sound.
+      ...(isTv() && { arrowup: () => bar.querySelector("a")?.focus() }),
+    }[key];
+    if (!step && !act) return;
     event.preventDefault();
-    // The arrow keys of the TV layout would go on to the next button.
+    // Nor the arrow keys of the TV layout, which would go on to the next button.
     event.stopPropagation();
+    if (event.type === "keyup") return;
+    if (step) video.currentTime = Math.max(video.currentTime + step, 0);
+    else if (!event.repeat) act?.();
+  }
+  function leaveBar(event: KeyboardEvent) {
+    if (!isTv() || event.key !== "ArrowDown") return;
+    event.preventDefault();
+    event.stopPropagation();
+    video.focus();
   }
 </script>
 
@@ -223,12 +245,18 @@
   onpageshow={({ persisted }) => persisted && void start()}
 />
 
-<main class={{ isAsleep: !isAwake && !isPaused && !stopped }}>
+<main class={{ isAsleep: !isAwake && !isPaused && !stopped, isApple }}>
   <h1 class="unseen">{name}</h1>
-  <div class="bar" onfocusin={wake}>
-    <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>
-      {m.play_back()}
-    </a>
+  <!-- When it can't play, the way back is with what is said about that. -->
+  <div
+    class="bar"
+    role="presentation"
+    bind:this={bar}
+    hidden={!!stopped}
+    onfocusin={wake}
+    onkeydown={leaveBar}
+  >
+    {@render back()}
     {#if playback?.reasons.length}
       <button class="quiet" type="button" popovertarget={why}>{m.play_why()}</button>
       <div class="why" id={why} popover="auto">
@@ -239,7 +267,7 @@
       </div>
     {/if}
   </div>
-  <div class="screen">
+  <div class="screen" role="presentation" onkeydowncapture={press} onkeyupcapture={press}>
     <!-- svelte-ignore a11y_media_has_caption (subtitles come with the next piece) -->
     <video
       bind:this={video}
@@ -247,6 +275,7 @@
       playsinline
       aria-label={name}
       hidden={!!stopped}
+      onfocus={() => (isAtButton = false)}
       onloadedmetadata={ready}
       ontimeupdate={remember}
       onseeking={remember}
@@ -254,8 +283,6 @@
       onplay={() => (isPaused = false)}
       onpause={() => (isPaused = true)}
       onerror={() => void goOn()}
-      onkeydown={press}
-      onkeyup={letGo}
     ></video>
     {#if stopped}
       <div class="panel" bind:this={panel}>
@@ -263,9 +290,7 @@
         {#if stopped.again}
           <button type="button" onclick={stopped.again}>{stopped.button}</button>
         {/if}
-        <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>
-          {m.play_leave()}
-        </a>
+        {@render back()}
       </div>
     {:else if !isReady}
       <div class="panel isWaiting">
@@ -275,22 +300,43 @@
   </div>
 </main>
 
+{#snippet back()}
+  <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>{m.play_back()}</a>
+{/snippet}
+
 <style>
   main {
     position: fixed;
     inset: 0;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
     background: var(--rf-player);
   }
 
-  /* A line of its own, because Safari has buttons in the corners of the film. */
-  .bar {
+  /* Over the film, which has the whole window. Beside its buttons a press is still one on the film. */
+  .bar:not([hidden]) {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 1;
     display: flex;
-    gap: var(--rf-space-m);
+    flex-wrap: wrap;
+    gap: var(--rf-space-s) var(--rf-space-m);
     justify-content: space-between;
-    padding: var(--rf-space-xs) var(--rf-edge-x);
+    padding: var(--rf-space-s) var(--rf-edge-x);
+    pointer-events: none;
     transition: opacity 0.2s;
+  }
+
+  .isApple .bar {
+    justify-content: center;
+  }
+
+  /* Dark behind the words, or they would be lost on a bright film. */
+  .bar .quiet {
+    padding-inline: var(--rf-space-m);
+    margin-inline: 0;
+    pointer-events: auto;
+    background: var(--rf-backdrop);
+    border-radius: var(--rf-radius-button);
   }
 
   .isAsleep {
@@ -298,8 +344,11 @@
   }
 
   .isAsleep .bar:not(:focus-within, :has(:popover-open)) {
-    pointer-events: none;
     opacity: 0;
+
+    .quiet {
+      pointer-events: none;
+    }
   }
 
   .screen {
@@ -338,18 +387,19 @@
 
   .why {
     position: fixed;
-    inset: calc(var(--rf-target) + var(--rf-space-s)) var(--rf-edge-x) auto auto;
+    inset: calc(var(--rf-target) + 2 * var(--rf-space-s)) var(--rf-edge-x) auto auto;
     width: min(100% - 2 * var(--rf-edge-x), var(--rf-form-width));
     padding: var(--rf-space-m);
     margin: 0;
     color: inherit;
+    pointer-events: auto;
     background: var(--rf-raised);
     border: 1px solid var(--rf-field-edge);
     border-radius: var(--rf-radius);
   }
 
   .why li {
-    text-wrap: balance;
+    text-wrap: pretty;
     margin-top: var(--rf-space-s);
     color: var(--rf-quiet);
   }

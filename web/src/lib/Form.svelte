@@ -126,7 +126,8 @@
 
   .buttons {
     display: flex;
-    gap: var(--rf-space-l);
+    flex-wrap: wrap;
+    gap: 0 var(--rf-space-l);
   }
 
   [type="submit"] {

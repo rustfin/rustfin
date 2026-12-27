@@ -1,7 +1,9 @@
 <!-- One film: its pictures, what it is about, and Play, or why it can't be played. -->
 <script lang="ts">
+  import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
+  import { goBack } from "../films/back.ts";
   import { wall } from "../films/wall.svelte.ts";
   import { lengthOf, partOf } from "../films/words.ts";
   import Frame from "../Frame.svelte";
@@ -26,6 +28,20 @@
         (film.data.age_rating ? m.film_age({ age: film.data.age_rating }) : m.film_all_ages()),
     ].filter(Boolean),
   );
+  /** Where the focus was before the film played. */
+  let play = $state<HTMLElement>();
+  let isBackFromPlaying = $state(false);
+  afterNavigate((come) => {
+    const isBackwards = come.type === "popstate" && come.delta < 0;
+    const from = come.from?.url.pathname;
+    if (from === "/" && !isBackwards) wall.opened = id;
+    isBackFromPlaying = from === `/play/${id}`;
+  });
+  $effect(() => {
+    if (!isBackFromPlaying || !play) return;
+    isBackFromPlaying = false;
+    play.focus({ preventScroll: true });
+  });
   let isMissing = $derived(film.problem?.code === "not_found");
 
   const WHY = {
@@ -37,7 +53,11 @@
 
 <Frame title={shown?.name ?? (isMissing ? m.film_missing() : m.films_title())} isFull>
   {#snippet bar()}
-    <TopBar><a class="quiet" href="/">{m.film_back()}</a></TopBar>
+    <TopBar>
+      <a class="quiet" href="/" onclick={(event) => wall.opened === id && goBack(event)}>
+        {m.film_back()}
+      </a>
+    </TopBar>
   {/snippet}
   {#if shown}
     <article class={{ hasBackdrop: film.data?.backdrop }}>
@@ -64,7 +84,7 @@
           </ul>
         {/if}
         {#if shown.can_play === "yes"}
-          <a class="button play" href="/play/{id}">
+          <a class="button play" href="/play/{id}" bind:this={play}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
             {m.film_play()}
           </a>
@@ -112,8 +132,9 @@
   }
 
   .hasBackdrop {
-    /* Below most of the picture. What is over the rest of it stands where it has faded away. */
-    padding-top: min(46vw, 24rem);
+    /* Below most of the picture. What is over the rest of it stands where it has faded away. In a low window, or
+       with large text, the picture is lower too, so that the name is in sight. */
+    padding-top: min(46vw, 24rem, 35vh);
   }
 
   .backdrop {
@@ -122,7 +143,7 @@
     left: 50%;
     z-index: -1;
     width: 100vw;
-    height: min(56.25vw, 34rem);
+    height: min(56.25vw, 34rem, 43vh);
     object-fit: cover;
     object-position: 50% 25%;
     translate: -50%;
@@ -228,7 +249,11 @@
     }
 
     .hasBackdrop {
-      padding-top: min(30vw, 19rem);
+      padding-top: min(30vw, 19rem, 35vh);
+    }
+
+    .backdrop {
+      height: min(56.25vw, 34rem, 63vh);
     }
 
     .hasBackdrop .poster {
@@ -237,7 +262,7 @@
 
     .hasBackdrop .words {
       /* The name stands lower than the poster, where the picture has faded. */
-      padding-top: min(9vw, 7rem);
+      padding-top: min(9vw, 7rem, 12vh);
     }
 
     .play {
