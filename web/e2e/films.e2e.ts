@@ -824,10 +824,13 @@ test("what someone may not see any more goes at once, also when the server is sl
   }
   await allow({ libraries });
 
-  // While it plays, and the browser has all of it already.
+  // While it plays, and the browser has all of it already. The first question about the film gets no answer.
   await page.goto(`/play/${ids["Harbour"]}`);
   await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await page.route("**/v1/titles/*", (route) => route.abort());
   await allow({ rating_cap: 6 });
+  await expect(page).toHaveTitle("Films - Rustfin");
+  await page.unroute("**/v1/titles/*");
   await expect(problem(page)).toContainText("You can't watch this film any more.", {
     timeout: 15_000,
   });

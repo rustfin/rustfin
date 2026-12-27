@@ -1,6 +1,6 @@
 <!-- A film while it plays, over the whole window, with the browser's own controls. -->
 <script lang="ts">
-  import type { PlaybackEnding, PlaybackPass } from "@rustfin/toolkit";
+  import { background, type PlaybackEnding, type PlaybackPass } from "@rustfin/toolkit";
   import { onMount, tick, untrack } from "svelte";
   import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
@@ -72,7 +72,11 @@
 
   // They may not see it any more. The browser can have the rest of a small film already, and would go on.
   $effect(() => {
-    if (film.problem?.code === "not_found") untrack(() => !stopped && void goOn());
+    if (!film.problem) return;
+    if (film.problem.code === "not_found") return untrack(() => void (stopped || goOn()));
+    // Until that is known.
+    const again = setTimeout(() => void film.load(background), 5_000);
+    return () => clearTimeout(again);
   });
 
   /** Lets go of the playback session. Also while the tab closes. */
