@@ -450,9 +450,12 @@ test("signing out a device that is signed out already is no error", async ({ pag
   const devices = page.getByRole("button", { name: "Sign out Bun" });
   await expect(devices).toHaveCount(2);
   await app.signOut();
+  const signedOut = page.getByText("Signed out", { exact: true });
   await devices.first().click();
+  // Until then the first one is still the same one.
+  await expect(signedOut).toHaveCount(1);
   await devices.first().click();
-  await expect(page.getByText("Signed out", { exact: true })).toHaveCount(2);
+  await expect(signedOut).toHaveCount(2);
   await expect(problem(page.getByRole("listitem"))).toHaveCount(0);
 });
 
