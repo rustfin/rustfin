@@ -342,7 +342,8 @@ impl Plan {
         }
 
         let mut after: Vec<OsString> = Vec::new();
-        let is_over = |ends: i64| ends < start + SECOND;
+        // Up to the last moment, also when only a few pieces are left: whatever is missing after them gets filled up.
+        let is_over = |ends: i64| ends <= start;
         let is_silent =
             matches!(self.sound, Sound::Convert { ends: Some(ends), .. } if is_over(ends));
         if is_silent {
@@ -1201,6 +1202,8 @@ mod tests {
         video: &'a str,
         /// From when to when it has sound. None: never.
         sound: Option<(f64, f64)>,
+        /// How long after every full second it beeps.
+        beep: f64,
         /// The codecs and what else the file needs.
         how: &'a [&'a str],
     }
@@ -1214,6 +1217,7 @@ mod tests {
                 seconds: 13.4,
                 video: "null",
                 sound: Some((0.0, f64::MAX)),
+                beep: 0.0,
                 how: &[],
             }
         }
@@ -1233,8 +1237,9 @@ mod tests {
             picture += &format!(",{}", self.video);
             let (from, to) = self.sound.unwrap_or_default();
             let (later, length) = (from.to_string(), to.min(seconds) - from);
+            let phase = from + 1.0 - self.beep;
             let sound = format!(
-                "aevalsrc=if(lt(mod(t+{from}\\,1)\\,0.05)\\,0.5*sin(2*PI*1000*t)):s=48000:d={length}"
+                "aevalsrc=if(lt(mod(t+{phase}\\,1)\\,0.05)\\,0.5*sin(2*PI*1000*t)):s=48000:d={length}"
             );
             let mut args = vec!["-f", "lavfi", "-i", &picture];
             if self.sound.is_some() {
@@ -1258,6 +1263,18 @@ mod tests {
         "-x265-params",
         "log-level=none",
     ];
+
+    /// Its sound ends less than a second after a part begins, and beeps once in that time.
+    const LAST_SOUND: Clip = Clip {
+        name: "last.mkv",
+        size: "320x180",
+        rate: "24",
+        seconds: 19.4,
+        video: "null",
+        sound: Some((0.0, 12.8)),
+        beep: 0.5,
+        how: &[],
+    };
 
     /// `robin`, who plays the film.
     struct Player {
@@ -1687,20 +1704,22 @@ mod tests {
             // Those at the edge can be cut in two.
             let (from, to) = self.clip.sound.unwrap_or_default();
             let (from, to) = (from.max(start), to.min(end));
-            let expected: Vec<i32> = (0..10_000)
-                .filter(|second| (from + 0.1..to - 0.1).contains(&f64::from(*second)))
+            let expected: Vec<f64> = (0..10_000)
+                .map(|second| f64::from(second) + self.clip.beep)
+                .filter(|time| (from + 0.1..to - 0.1).contains(time))
                 .collect();
             let most = 0.02 + self.apart.min(1.0) / rate;
-            for second in &expected {
-                let is_it = |beep: &&f64| (**beep - f64::from(*second)).abs() < most;
+            for time in &expected {
+                let is_it = |beep: &&f64| (**beep - time).abs() < most;
                 assert!(
                     seen.beeps.iter().any(|beep| is_it(&beep)),
-                    "{name}: no beep at {second}: {:?}",
+                    "{name}: no beep at {time}: {:?}",
                     seen.beeps
                 );
             }
             let is_extra = |beep: &&f64| {
-                (from + 0.1..to - 0.1).contains(*beep) && (**beep - beep.round()).abs() > most
+                let is_at_its_time = expected.iter().any(|time| (**beep - time).abs() <= most);
+                (from + 0.1..to - 0.1).contains(*beep) && !is_at_its_time
             };
             assert_eq!(seen.beeps.iter().find(is_extra), None, "{name}");
         }
@@ -1800,7 +1819,21 @@ mod tests {
         // Or FFmpeg moves it back to the start.
         let as_it_is = [&with_sound[..], &["-copyts"]].concat();
         late.clip.how = &as_it_is;
+        let how = [
+            &X264[..],
+            &["-g", "48", "-sc_threshold", "0", "-c:a", "ac3"],
+        ]
+        .concat();
+        let last_sound = Check {
+            clip: Clip {
+                how: &how,
+                ..LAST_SOUND
+            },
+            way: "sound",
+            ..Check::default()
+        };
         tokio::join!(mp4.run(), copied.run(), short.run(), silent.run());
+        last_sound.run().await;
         tokio::join!(held.run(), long_held.run(), ends.run(), late.run());
     }
 
@@ -1933,7 +1966,14 @@ mod tests {
         };
 
         tokio::join!(hevc.run(), old.run(), vp9.run(), av1.run());
-        tokio::join!(short.run(), ends.run());
+        let last_sound = Check {
+            clip: Clip {
+                how: &how,
+                ..LAST_SOUND
+            },
+            ..Check::default()
+        };
+        tokio::join!(short.run(), ends.run(), last_sound.run());
     }
 
     #[tokio::test]

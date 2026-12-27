@@ -122,7 +122,7 @@ async fn find(app: &App, file: &TitleFile) -> sqlx::Result<io::Result<Option<Vec
     }))
 }
 
-/// How long the first sound of a film goes on, in microseconds. As long as the film, if it stops only a little
+/// How long the first sound of a film goes on, in microseconds. As long as the film, if it stops less than a second
 /// sooner. Found the first time that someone plays it, and then kept in `files.sound_ms`.
 pub async fn sound_length(app: &App, file: &TitleFile, film_length: i64) -> sqlx::Result<i64> {
     let known: Option<Option<i64>> = sqlx::query_scalar("SELECT sound_ms FROM files WHERE id = ?")
@@ -175,8 +175,12 @@ async fn find_sound_length(app: &App, film: &File, sound: u32, length: i64) -> i
     let tail = (length - AT_THE_END).max(0);
     let found = last(tail, 2 * AT_THE_END).await?;
     // An MP4 also says the last piece it has when that is long before.
-    if found.is_some_and(|found| found >= tail - AT_THE_END) {
-        return Ok(length);
+    if let Some(found) = found.filter(|found| *found >= tail - AT_THE_END) {
+        return Ok(if length - found < SECOND {
+            length
+        } else {
+            found
+        });
     }
     let (mut heard, mut silent) = (0, tail);
     while silent - heard > AT_THE_END {
