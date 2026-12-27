@@ -1,18 +1,17 @@
 <!-- The owner's key for TMDb, where film information comes from. The server never shows it again. -->
 <script lang="ts">
+  import type { Tmdb } from "@rustfin/toolkit";
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
   import { refusalOf } from "../problem.ts";
   import Reveal from "../Reveal.svelte";
   import { once } from "../Row.svelte";
-  import { ask, Loaded } from "../session.svelte.ts";
+  import { ask, type Loaded } from "../session.svelte.ts";
   import TmdbNotice from "./TmdbNotice.svelte";
 
-  const tmdb = new Loaded(
-    (options) => ask((client) => client.getTmdb(options)),
-    "titles_changed",
-  );
+  let { tmdb }: { tmdb: Loaded<Tmdb> } = $props();
+
   let key = $state("");
   let problem = $state("");
   let heading: HTMLElement;

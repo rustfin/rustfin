@@ -21,6 +21,9 @@ let reloads = $state(0);
 /** How often the server said so since this page was opened. */
 const changes = $state({ titles_changed: 0, libraries_changed: 0 });
 let stopUpdates = () => {};
+/** Goes up when someone comes or goes. */
+let visit = 0;
+const forgets: (() => void)[] = [];
 let typing: Promise<void> | undefined;
 let endTyping: ((problem?: Problem) => void) | undefined;
 
@@ -46,6 +49,11 @@ export const session = {
   },
 };
 
+/** For what is kept about someone while the app is open: `forget` runs whenever someone comes or goes. */
+export function forgetWithThem(forget: () => void) {
+  forgets.push(forget);
+}
+
 type Reply = { status: number; data: unknown; headers: Headers };
 type Call<R> = (client: Client) => Promise<R>;
 type Good<R> = Extract<R, { status: 200 | 201 | 204 }> extends { data: infer Data } ? Data : never;
@@ -55,6 +63,7 @@ type Good<R> = Extract<R, { status: 200 | 201 | 204 }> extends { data: infer Dat
  * again, it asks for that and then sends the call once more. Not when `isQuiet`: for what loads by itself.
  */
 export async function ask<R extends Reply>(call: Call<R>, isQuiet = false): Promise<Good<R>> {
+  const during = visit;
   const reply = await call(client).catch(() => {
     throw new Problem("no_answer");
   });
@@ -64,7 +73,8 @@ export async function ask<R extends Reply>(call: Call<R>, isQuiet = false): Prom
     await typePassword();
     return ask(call);
   }
-  if (problem.code === "unauthorized" && me) void signedOut();
+  // Not what whoever was here before hears late: that says nothing about who is here now.
+  if (problem.code === "unauthorized" && me && during === visit) void signedOut();
   throw problem;
 }
 
@@ -100,6 +110,8 @@ export class Loaded<T> {
   data = $state.raw<T>();
   problem = $state.raw<Problem>();
   readonly #call: (options?: typeof background) => Promise<T>;
+  #turn = 0;
+  #answered = 0;
 
   /** `call` gets options when the page asks by itself: pass them on, or a profile that nobody uses never closes. */
   constructor(call: (options?: typeof background) => Promise<T>, follows?: keyof typeof changes) {
@@ -114,10 +126,15 @@ export class Loaded<T> {
   }
 
   async load(options?: typeof background) {
-    const problem = await refusalOf(async () => (this.data = await this.#call(options)));
+    const turn = ++this.#turn;
+    let data: T | undefined;
+    const problem = await refusalOf(async () => (data = await this.#call(options)));
+    // A slow answer from before a change must not bring back what is gone.
+    if (turn < this.#answered) return;
     // What is on the screen stays there while the server is away, or wants the password first.
     if (["no_answer", "password_needed"].includes(problem?.code ?? "") && this.data) return;
-    if (problem) this.data = undefined;
+    if (problem?.code !== "no_answer" && problem?.code !== "password_needed") this.#answered = turn;
+    this.data = data;
     this.problem = problem;
   }
 
@@ -148,9 +165,9 @@ export class Loaded<T> {
 }
 
 function begin(who: Me) {
+  end();
   me = who;
   wasSignedOut = false;
-  stopUpdates();
   // A household where nobody is picked gets no updates.
   if (!who.account) return;
   stopUpdates = subscribe(client, {
@@ -163,7 +180,13 @@ function begin(who: Me) {
       // Their role may have changed, or another tab signed in as someone else. A failure is dealt
       // with elsewhere: the updates notice it too.
       ask((client) => client.getMe()).then(
-        (who) => (me &&= who),
+        (who) => {
+          if (!me) return;
+          const isSame = who.account?.id === me.account?.id && who.switch_number === me.switch_number;
+          // As above: nothing on this screen is theirs.
+          if (!isSame) return location.reload();
+          me = who;
+        },
         () => {},
       );
     },
@@ -173,6 +196,8 @@ function begin(who: Me) {
 }
 
 function end() {
+  visit += 1;
+  for (const forget of forgets) forget();
   stopUpdates();
   me = undefined;
   isLost = false;

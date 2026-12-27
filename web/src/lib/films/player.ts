@@ -14,6 +14,8 @@ export class Player {
   readonly #onfailure: () => void;
   #hls: Hls | undefined;
   #turn = 0;
+  /** It plays as soon as it can. */
+  #willPlay = false;
 
   /** `onfailure` hears when it can't go on, also when that is the browser's `error`. */
   constructor(video: HTMLVideoElement, onfailure: () => void) {
@@ -21,16 +23,24 @@ export class Player {
     this.#onfailure = onfailure;
   }
 
+  /** Someone paused it, and not only that it hasn't started yet. */
+  get isPaused() {
+    return !this.#willPlay && this.#video.paused;
+  }
+
   /** Plays what this pass opens, from this second on. False: this browser can't. */
   async open({ kind, address }: PlaybackPass, at: number, isPaused = false) {
     const turn = ++this.#turn;
     this.close();
+    this.#willPlay = !isPaused;
     if (kind === "file" || playsHls(this.#video)) {
       // At once would be too early for Safari: it only knows its length after this.
       this.#video.addEventListener("loadedmetadata", () => at && (this.#video.currentTime = at), {
         once: true,
       });
       this.#video.src = address;
+      // At once, because an iPhone loads nothing more before that.
+      this.#play();
     } else {
       // Large, and only for this page.
       const [{ default: Hls }, { default: workerPath }] = await Promise.all([
@@ -54,13 +64,24 @@ export class Player {
           },
         },
       });
-      this.#hls.on(Hls.Events.ERROR, (_, { fatal }) => fatal && this.#onfailure());
+      this.#hls.on(Hls.Events.ERROR, (_, { fatal, response }) => {
+        // Its address has ended. hls.js would still ask for 15 seconds before it gives up.
+        if (fatal || response?.code === 404) this.#onfailure();
+      });
+      // Only once it can: before that WebKit often hangs.
+      this.#video.addEventListener("canplay", () => turn === this.#turn && this.#play(), {
+        once: true,
+      });
       this.#hls.loadSource(address);
       this.#hls.attachMedia(this.#video);
     }
-    // A browser may want a press first. Its own button is there for that.
-    if (!isPaused) this.#video.play().catch(() => {});
     return true;
+  }
+
+  #play() {
+    // A browser may want a press first. Its own button is there for that.
+    if (this.#willPlay) this.#video.play().catch(() => {});
+    this.#willPlay = false;
   }
 
   close() {

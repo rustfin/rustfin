@@ -13,23 +13,17 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, request as send, type Server as Proxy } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 
 const root = join(import.meta.dirname, "../..");
 const program = join(root, "target/debug/rustfin");
-const ffmpeg = join(root, "target/ffmpeg/ffmpeg");
-
-/** What is in the videos of `Server.addFilms`, as `files.tracks` has it. */
-const TRACKS = {
-  video: { codec: "h264", profile: "High", level: 13, width: 320, height: 180, pixel_format: "yuv420p" },
-  audio: [{ index: 1, codec: "aac", channels: 1 }],
-};
+export const ffmpeg = join(root, "target/ffmpeg/ffmpeg");
 
 /** The first admin. */
 export const ALEX = { name: "alex", password: "seven green lamps by the harbour" };
@@ -38,18 +32,24 @@ export const ROBIN = { name: "robin", password: "blue kettle sails" };
 
 /** A film for `Server.addFilms`. */
 export type Film = {
+  /** As the server reads it in the file's name, or `addFilms` never finds it. */
   name: string;
   year?: number;
   part?: number;
   seconds?: number;
   /** Not a video at all. */
   isBroken?: boolean;
+  /** This file, in place of a test pattern that every browser plays. */
+  file?: string;
   age?: number;
   description?: string;
   /** Pictures for it, as FFmpeg draws them or from a file. */
   poster?: string;
   backdrop?: string;
 };
+
+const HAVE_PICTURES = `SELECT count(*) AS count FROM titles
+  WHERE library_id = ? AND poster IS NOT NULL AND backdrop IS NOT NULL`;
 
 /** A picture that FFmpeg draws, for `Film`. */
 export const PICTURE = "gradients=c0=0x3a2030:c1=0x9a5a30:nb_colors=2:x0=0:y0=0:x1=800:y1=800";
@@ -151,63 +151,71 @@ export class Server {
 
   /** Adds a library for films with an empty folder of its own. */
   addLibrary(app: Client, name: string) {
+    return app.addLibrary({ name, kind: "films", folders: [this.#newFolder()] });
+  }
+
+  #newFolder() {
     const folder = join(this.media, crypto.randomUUID());
     mkdirSync(folder, { recursive: true });
-    return app.addLibrary({ name, kind: "films", folders: [folder] });
+    return folder;
+  }
+
+  /** Puts the files of these films in a new folder, called `Name (year).mp4`, and returns the folder. */
+  makeFilms(films: Film[]) {
+    const folder = this.#newFolder();
+    for (const film of films) {
+      const from = film.file ?? this.#video(film.seconds ?? 8);
+      const year = film.year ? ` (${film.year})` : "";
+      const part = film.part ? ` cd${film.part}` : "";
+      const path = join(folder, `${film.name}${year}${part}${extname(from)}`);
+      if (film.isBroken) writeFileSync(path, "not a video");
+      else copyFileSync(from, path);
+      // One that was written a moment ago may still be on its way, and the server waits with it.
+      utimesSync(path, 1_600_000_000, 1_600_000_000);
+    }
+    return folder;
   }
 
   /**
-   * Adds a library with real films in it: small test patterns that every browser plays, called
-   * `Name (year).mp4`. Returns the IDs of the films by name.
+   * Adds a library with these films, and waits until the server has looked through it and has taken a picture
+   * from each film. What would come from TMDb, which no test can ask, is written by hand after that. Returns
+   * the IDs of the films by name.
    */
   async addFilms(app: Client, library: string, films: Film[]) {
-    const folder = join(this.media, crypto.randomUUID());
-    mkdirSync(folder, { recursive: true });
-    const paths = films.map((film) => {
-      const year = film.year ? ` (${film.year})` : "";
-      const part = film.part ? ` cd${film.part}` : "";
-      const path = join(folder, `${film.name.replaceAll("/", " ")}${year}${part}.mp4`);
-      if (film.isBroken) writeFileSync(path, "not a video");
-      else copyFileSync(this.#video(film.seconds ?? 8), path);
-      return path;
+    const added = await app.addLibrary({
+      name: library,
+      kind: "films",
+      folders: [this.makeFilms(films)],
     });
-    const added = await app.addLibrary({ name: library, kind: "films", folders: [folder] });
     if (added.status !== 201) throw new Error(`refused: ${added.data.error}`);
-    // From here on it does what the server doesn't do yet: looking through the folder. Once it does, this only
-    // has to wait until `listLibraryDetails` has `looked_at`, take the IDs from `listTitles`, and write what
-    // comes from TMDb (`age`, `description` and pictures), which no test can ask.
+    const nameOf = ({ name, part }: { name: string; part?: number | null }) =>
+      part ? `${name} ${part}` : name;
     const ids: Record<string, string> = {};
-    const now = Date.now();
+    await expect
+      .poll(
+        async () => {
+          const listed = await app.listTitles({ library: added.data.id, limit: 200 });
+          if (listed.status !== 200) throw new Error(`refused: ${listed.data.error}`);
+          for (const film of listed.data.titles) ids[nameOf(film)] = film.id;
+          return Object.keys(ids).sort();
+        },
+        { timeout: 60_000 },
+      )
+      .toEqual(films.map(nameOf).sort());
+    // Or the picture that is on its way takes the place of the one below.
+    const withPictures = films.filter(({ isBroken }) => !isBroken).length;
+    await expect
+      .poll(() => this.change((db) => db.query(HAVE_PICTURES).get(added.data.id)), { timeout: 60_000 })
+      .toEqual({ count: withPictures });
     this.change((db) => {
-      const title = db.prepare(
-        `INSERT INTO titles (id, library_id, name, sort_name, search_name, part, year, age_rating, description,
-             key, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      const file = db.prepare(
-        `INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, container, duration_ms,
-             tracks, broken) VALUES (?, ?, ?, ?, ?, ?, ?, 'mov,mp4,m4a,3gp,3g2,mj2', ?, ?, ?)`,
-      );
-      films.forEach(({ name, part, year, age, description, seconds = 8, isBroken }, i) => {
-        const id = crypto.randomUUID();
-        ids[part ? `${name} ${part}` : name] = id;
-        const folded = name.toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu, " ").trim();
-        const sorted = folded.replace(/^(the|a|an) /, "") + (part ? `\t${part}` : "");
-        const key = `${folded} ${year} ${part} ${i}`;
-        const about = [part ?? null, year ?? null, age ?? null, description ?? null] as const;
-        title.run(id, added.data.id, name, sorted, folded, ...about, key, now);
-        const { size, mtimeMs } = statSync(paths[i]!);
-        const tracks = isBroken ? null : JSON.stringify(TRACKS);
-        const length = isBroken ? null : seconds * 1000;
-        const broken = isBroken ? "unreadable" : null;
-        const at = [added.data.id, folder, paths[i]!, size, Math.round(mtimeMs)] as const;
-        file.run(crypto.randomUUID(), id, ...at, length, tracks, broken);
-      });
+      const set = db.prepare("UPDATE titles SET age_rating = ?, description = ? WHERE id = ?");
+      for (const film of films) set.run(film.age ?? null, film.description ?? null, ids[nameOf(film)]!);
     });
-    films.forEach((film) => {
-      const id = ids[film.part ? `${film.name} ${film.part}` : film.name]!;
+    for (const film of films) {
+      const id = ids[nameOf(film)]!;
       if (film.poster) this.#addPicture(id, "poster", film.poster, [342, 780]);
       if (film.backdrop) this.#addPicture(id, "backdrop", film.backdrop, [1280]);
-    });
+    }
     return ids;
   }
 
@@ -323,11 +331,14 @@ export class Server {
   }
 
   /** Changes the database behind the server's back. */
-  change(work: (db: Database) => unknown) {
+  change<T>(work: (db: Database) => T): T {
     const db = new Database(join(this.#folder, "config/rustfin.db"));
     db.run("PRAGMA busy_timeout = 5000");
-    db.transaction(() => work(db))();
-    db.close();
+    try {
+      return db.transaction(() => work(db))();
+    } finally {
+      db.close();
+    }
   }
 
   /** As if everyone typed their password more than 15 minutes ago. */
@@ -361,7 +372,7 @@ export const test = base.extend<{ quiet: void }, { server: Server }>({
   baseURL: ({ server }, use) => use(server.url),
   /** Fails when a page complains: a script the page policy refuses only shows up in the console. */
   quiet: [
-    async ({ page }, use) => {
+    async ({ page, browserName }, use) => {
       const said: string[] = [];
       page.on("console", (line) => {
         // Browsers also write down every refusal of the server, which is a normal answer. So is the end of a pass.
@@ -372,7 +383,11 @@ export const test = base.extend<{ quiet: void }, { server: Server }>({
         const isLeft = line.text().includes("status=2152398850");
         if (line.type() === "error" && !isAnswer && !isPlain && !isLeft) said.push(line.text());
       });
-      page.on("pageerror", (error) => said.push(error.message));
+      page.on("pageerror", ({ message }) => {
+        // The same for a script. The other browsers still tell when a file is missing.
+        const isLeft = message.startsWith("error loading dynamically imported module");
+        if (browserName !== "firefox" || !isLeft) said.push(message);
+      });
       await use();
       expect(said).toEqual([]);
     },

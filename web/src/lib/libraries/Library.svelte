@@ -12,11 +12,13 @@
 
   type Props = {
     library: LibraryDetails;
+    /** The server can ask TMDb about its films. Without a key the part about that says what to do. */
+    hasKey: boolean | undefined;
     onchanged: () => Promise<unknown>;
     /** It is gone, and so is what had the focus. */
     onremoved: () => void;
   };
-  let { library, onchanged, onremoved }: Props = $props();
+  let { library, hasKey, onchanged, onremoved }: Props = $props();
 
   let heading: HTMLElement;
   let said = $state("");
@@ -26,19 +28,23 @@
   let isLeaving = $state(false);
   let emptying = $state<string>();
 
+  let isConfirmed = $derived(library.folders.some(({ state }) => state !== "not_confirmed"));
+  /** Not while films still come, which the server hasn't asked about yet. */
+  let unmatched = $derived(hasKey && !library.looking ? library.unmatched : 0);
+  // Nothing about what isn't known yet: a number there would only be a 0.
   let facts = $derived(
     [
-      m.library_films({ count: library.films }),
+      (library.looked_at || library.films > 0) && m.library_films({ count: library.films }),
       library.looked_at
         ? m.library_looked({ time: moment(library.looked_at) })
-        : !library.looking && m.library_not_looked(),
-      library.unmatched && m.library_unmatched({ count: library.unmatched }),
+        : !library.looking && isConfirmed && m.library_not_looked(),
+      unmatched && m.library_unmatched({ count: unmatched }),
       library.broken && m.library_broken({ count: library.broken }),
     ].filter(Boolean),
   );
 
   const ABOUT: Record<LibraryFolder["state"], (count: number) => string> = {
-    ready: (count) => m.folder_ready({ count }),
+    ready: (count) => (library.looked_at || count ? m.folder_ready({ count }) : ""),
     offline: () => m.folder_offline(),
     not_confirmed: () => m.folder_not_confirmed(),
   };
@@ -81,6 +87,7 @@
   <ul class="facts">
     {#each facts as fact (fact)}<li>{fact}</li>{/each}
   </ul>
+  {#if unmatched}<p class="hint">{m.library_unmatched_help()}</p>{/if}
   {#if library.looking}
     <div>
       <p class="hint">{m.library_looking(library.looking)}</p>
