@@ -5,10 +5,21 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  // What screens share comes in one piece. On a slow phone, thirty files of a kilobyte take half a second more.
+  // What most screens share comes in one file: many of a kilobyte take a third of a second more on a slow phone.
+  // Nothing that imports SvelteKit, which comes along then, and its page for errors loads itself over and over.
   build: {
     rolldownOptions: {
-      output: { codeSplitting: { groups: [{ name: "shared", test: /\/web\/src\//, minShareCount: 2 }] } },
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "shared",
+              test: /\/web\/src\/(paraglide|lib\/(problem|words|form|Words|Field|Form|Dialog|Moving|Notice|TryAgain|Reveal|Row)\b)/,
+              minShareCount: 2,
+            },
+          ],
+        },
+      },
     },
   },
   // For `bun run dev`: the pages ask the server for everything.

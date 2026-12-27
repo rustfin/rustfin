@@ -237,8 +237,8 @@ test("a machine that kept its own list asks nothing, and keeps everyone on", asy
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
   await signInAs(page, ALEX);
-  await expect(page).toHaveURL("/");
-  await page.goto("/account");
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("link", { name: "Your account" }).click();
   await expect(page.getByText("You are signed in as alex, an admin")).toBeVisible();
 });
 
