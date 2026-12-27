@@ -1009,7 +1009,9 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
                 dns_records = dns::all(&mut old).await?;
                 let confirmed = "SELECT library_id, path FROM library_folders WHERE confirmed";
                 folders = sqlx::query_as(confirmed).fetch_all(&mut *old).await?;
-                let all = "SELECT json_group_array(json_array(id, library_id, key, age_rating)) FROM titles";
+                let all = "SELECT json_group_array(json_array(id, library_id, key, age_rating,
+                     (SELECT iif(count(DISTINCT tmdb_id) = 1, max(tmdb_id), NULL) FROM files WHERE title_id = titles.id)))
+                     FROM titles";
                 ratings = sqlx::query_scalar(all).fetch_one(&mut *old).await?;
                 old.rollback().await?;
                 db.close().await;
@@ -1032,9 +1034,11 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     confirm_folders(&mut change, &folders).await?;
     narrow_ratings(&mut change, &ratings).await?;
     // No backup has the pictures, and a rating can be missing now. The jobs have to get them again.
-    sqlx::query("UPDATE titles SET poster = NULL, backdrop = NULL, tmdb_at = NULL")
-        .execute(&mut *change)
-        .await?;
+    sqlx::query(
+        "UPDATE titles SET poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL, tmdb_at = NULL",
+    )
+    .execute(&mut *change)
+    .await?;
     // Once, also when this is done again after a crash.
     sqlx::query(
         "INSERT INTO activity (at, what, by_id, by_name, address) SELECT ?1, ?2, ?3, ?4, ?5
@@ -1074,18 +1078,23 @@ async fn confirm_folders(
 
 /// Gives each title that this machine had only the age rating that both sides allow: none, so that nobody with a
 /// rating cap sees it, if either has none, or else the higher one. `before` has the ID, library, key and rating of
-/// every title here, as JSON.
+/// every title here, and the ID at TMDb if the names of its files say one, as JSON.
 async fn narrow_ratings(db: &mut SqliteConnection, before: &str) -> sqlx::Result<()> {
     for query in [
         "UPDATE titles SET age_rating = max(age_rating, was.rating)
          FROM (SELECT value ->> 0 AS id, value ->> 3 AS rating FROM json_each(?)) AS was
          WHERE titles.id = was.id",
-        // The same film, found again under another ID. `max` leaves out what is none, so they are counted.
-        "UPDATE titles SET age_rating = max(age_rating, was.rating)
-         FROM (SELECT value ->> 1 AS library, value ->> 2 AS key,
-                   iif(count(*) = count(value ->> 3), max(value ->> 3), NULL) AS rating
-               FROM json_each(?) GROUP BY 1, 2) AS was
-         WHERE titles.library_id = was.library AND titles.key = was.key",
+        // The same film, found again under another ID, so not one that is here as it was. Nor do two films with
+        // one name count, whose files say which is which. `max` leaves out what is none, so they are counted.
+        "WITH was AS (SELECT value ->> 0 AS id, value ->> 1 AS library, value ->> 2 AS key, value ->> 3 AS rating,
+                 value ->> 4 AS told FROM json_each(?)),
+             again AS (SELECT t.id, iif(count(*) = count(was.rating), max(was.rating), NULL) AS rating
+                 FROM titles t JOIN was ON was.library = t.library_id AND was.key = t.key
+                 WHERE (t.id, t.key) NOT IN (SELECT id, key FROM was)
+                     AND (was.told <> (SELECT iif(count(DISTINCT tmdb_id) = 1, max(tmdb_id), NULL) FROM files
+                         WHERE title_id = t.id)) IS NOT TRUE
+                 GROUP BY t.id)
+         UPDATE titles SET age_rating = max(age_rating, again.rating) FROM again WHERE titles.id = again.id",
     ] {
         sqlx::query(query).bind(before).execute(&mut *db).await?;
     }
@@ -2376,13 +2385,21 @@ mod tests {
             ("again-twice", Some(6), Some(6), None),
             ("elsewhere", Some(6), Some(18), Some(6)),
             ("gone-here", Some(6), Some(18), Some(6)),
+            // Films with one name, and nothing about them has changed.
+            ("twin-1", Some(6), Some(6), Some(6)),
+            ("twin-2", Some(18), Some(18), Some(18)),
+            ("twin", Some(12), Some(12), Some(12)),
+            // The one here says that it is another film.
+            ("again-other", Some(6), Some(18), Some(6)),
         ];
         for (id, there, ..) in cases {
             full.server.add_title(&films, id, there, b"film").await;
         }
         let db = &full.server.app.db;
-        let set = "UPDATE titles SET tmdb_at = 1";
-        sqlx::query(set).execute(db).await.unwrap();
+        let set = "UPDATE titles SET tmdb_at = 1, key = iif(key LIKE 'twin%', 'twin', key);
+             UPDATE files SET tmdb_id = 101 WHERE id IN ('twin-1', 'again-other');
+             UPDATE files SET tmdb_id = 202 WHERE id = 'twin-2'";
+        sqlx::raw_sql(set).execute(db).await.unwrap();
         let backup = full.server.back_up().await;
         for (id, _, here, _) in cases {
             let set = sqlx::query("UPDATE titles SET age_rating = ? WHERE id = ?");
@@ -2398,13 +2415,15 @@ mod tests {
             ("new-3", "again twice", &films, Some(6)),
             ("new-4", "again twice", &films, None),
             ("new-5", "elsewhere", &shows, Some(18)),
+            ("new-6", "again other", &films, Some(18)),
         ] {
             full.server.add_title(library, id, rating, b"film").await;
             let set = sqlx::query("UPDATE titles SET key = ? WHERE id = ?");
             set.bind(key).bind(id).execute(db).await.unwrap();
         }
-        let gone = "DELETE FROM titles WHERE id IN ('again', 'again-none', 'again-twice', 'elsewhere', 'gone-here')";
-        sqlx::query(gone).execute(db).await.unwrap();
+        let gone = "UPDATE files SET tmdb_id = 202 WHERE id = 'new-6';
+             DELETE FROM titles WHERE id LIKE 'again%' OR id IN ('elsewhere', 'gone-here')";
+        sqlx::raw_sql(gone).execute(db).await.unwrap();
         full.restore(&backup, Value::Null).await;
         let found: Vec<(String, Option<u8>, Option<i64>)> =
             sqlx::query_as("SELECT id, age_rating, tmdb_at FROM titles ORDER BY id")

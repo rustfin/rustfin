@@ -230,7 +230,7 @@ pub fn choose(files: Vec<TitleFile>, has_ffmpeg: bool) -> Result<Choice, CanPlay
     best.map(|(_, choice)| choice).ok_or(found)
 }
 
-/// After files of a library came or went: a title is there as long as one of its files is.
+/// A title is there as long as one of its files is. After files came or went, call `group` in `scan.rs` and not this.
 pub async fn follow_files(db: &mut SqliteConnection, library: &str, now: i64) -> sqlx::Result<()> {
     sqlx::query(
         "WITH here AS (SELECT title_id FROM files WHERE library_id = ?1 AND missing_since IS NULL)

@@ -1,6 +1,7 @@
 //! Looking through the libraries for films: what is new, changed, moved and gone.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     future::Future,
@@ -41,8 +42,7 @@ pub const JOB: &str = "look through the libraries";
 const KEPT_FOR: i64 = 90 * DAY;
 /// How many files are looked into at once.
 const AT_ONCE: usize = 4;
-/// What was found is saved, and shown, when it is this much or this old.
-const MOST_UNSAVED: usize = 200;
+/// What was found is saved, and shown, when it is this old.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// A disk that takes longer isn't there. One that sleeps needs some seconds to wake up.
 pub const LONGEST_READ: Duration = Duration::from_secs(60);
@@ -156,9 +156,10 @@ struct Known {
     /// By this FFmpeg, or by any that could read it.
     is_looked_into: bool,
     is_missing: bool,
-    /// Of its title.
+    /// What its name said until now.
+    #[sqlx(flatten)]
+    name: Name,
     key: String,
-    is_matched: bool,
 }
 
 /// A film's file as it is in the folder.
@@ -171,6 +172,10 @@ struct Found {
     name: Name,
     key: String,
 }
+
+/// Libraries in which `group` has nothing to do until a file changes. Not in the database, so that it is called once
+/// after each start: a stop can have cut off a look, and a new version can have another rule.
+static GROUPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Looks through one library, and saves what is new, changed and gone. Only `look_through_all` calls it, so
 /// there are never two at once. Returns whether some file may still change, so that another look is needed soon.
@@ -191,8 +196,8 @@ async fn look(app: &App, library: &str) -> Result<bool> {
     let known: Vec<Known> = sqlx::query_as(
         "SELECT f.id, f.folder, f.path, f.size, f.modified_at, f.fingerprint,
              f.broken, f.tracks IS NOT NULL OR ifnull(f.broken_by = ?, 0) AS is_looked_into,
-             f.missing_since IS NOT NULL AS is_missing, t.key, t.match = 'matched' AS is_matched
-         FROM files f JOIN titles t ON t.id = f.title_id WHERE f.library_id = ?",
+             f.missing_since IS NOT NULL AS is_missing, f.name, f.year, f.part, f.tmdb_id, f.key
+         FROM files f WHERE f.library_id = ?",
     )
     .bind(app.ffmpeg.id())
     .bind(library)
@@ -201,16 +206,20 @@ async fn look(app: &App, library: &str) -> Result<bool> {
     let has_ffmpeg = app.ffmpeg.is_found();
     let (plan, known) =
         spawn_blocking(move || (Plan::new(walks, &known, has_ffmpeg), known)).await?;
-    let mut leaving = save_plan(app, library, &plan).await?;
+    let grouped = || GROUPED.lock().expect("no panic while locked");
+    let is_grouped = grouped().iter().any(|is| is == library);
+    // Until the end, because an error can come first.
+    grouped().retain(|is| is != library);
+    let mut has_news = save_plan(app, library, &plan, is_grouped).await?;
     progress.change(|look| {
         look.done = plan.settled as u64;
         look.found = look.done + plan.new.len() as u64;
     });
     app.live.libraries_changed();
 
-    let (is_unsettled, has_news) =
-        look_into_new(app, library, &progress, &plan, &known, &mut leaving).await?;
-    finish(app, library, &plan, has_news || !plan.renamed.is_empty()).await?;
+    let is_unsettled = look_into_new(app, library, &progress, &plan, &known, &mut has_news).await?;
+    finish(app, library, &plan, has_news).await?;
+    grouped().push(library.to_owned());
     Ok(is_unsettled)
 }
 
@@ -219,15 +228,17 @@ struct Plan {
     folders: Vec<Folder>,
     /// Files that are as they were but for this: they were missing, or in another folder of the library.
     back: Vec<(String, String)>,
-    /// Files that are as they were, of films without information, and what they are called now. That changes
-    /// with what is beside them, and with a new version of the server.
+    /// Files that are as they were, and whose names say something else now. That changes with what is beside them,
+    /// and with a new version of the server.
     renamed: Vec<(String, Found)>,
     /// Files to look into, and the ID of each that is known.
     new: Vec<(Found, Option<usize>)>,
-    /// Files that aren't where they were: the ID and the path of each. Some have moved.
-    gone: Vec<(String, String)>,
+    /// Files that aren't where they were: the path of each, by its ID. Some have moved.
+    gone: Gone,
     settled: usize,
 }
+
+type Gone = HashMap<String, String>;
 
 struct Folder {
     path: String,
@@ -257,7 +268,7 @@ impl Plan {
             back: Vec::new(),
             renamed: Vec::new(),
             new: Vec::new(),
-            gone: Vec::new(),
+            gone: Gone::new(),
             settled: 0,
         };
         let mut seen = HashSet::new();
@@ -308,7 +319,7 @@ impl Plan {
                 if known.is_missing || known.folder != found.folder {
                     plan.back.push((known.id.clone(), found.folder.clone()));
                 }
-                if known.key != found.key && !known.is_matched {
+                if (&known.name, &known.key) != (&found.name, &found.key) {
                     plan.renamed.push((known.id.clone(), found));
                 }
             }
@@ -533,19 +544,11 @@ where
     None
 }
 
-/// Files that are about to get another name, so their title may get it too.
-type Leaving = HashSet<String>;
-
-/// Saves what is known without looking into any file.
-async fn save_plan(app: &App, library: &str, plan: &Plan) -> Result<Leaving> {
-    let renamed = plan.renamed.iter().map(|(id, _)| id);
-    let mut leaving: Leaving = renamed
-        .chain(plan.gone.iter().map(|(id, _)| id))
-        .cloned()
-        .collect();
+/// Saves what is known without looking into any file. Returns whether films changed.
+async fn save_plan(app: &App, library: &str, plan: &Plan, is_grouped: bool) -> Result<bool> {
     let now = app.clock.now();
     let mut db = db::change(&app.db).await?;
-    let mut has_changed = !plan.back.is_empty() || !plan.renamed.is_empty();
+    let mut has_changed = !plan.back.is_empty();
     for Folder { path, state, .. } in &plan.folders {
         has_changed |= set_state(&mut db, library, path, *state, now).await?;
     }
@@ -557,23 +560,20 @@ async fn save_plan(app: &App, library: &str, plan: &Plan) -> Result<Leaving> {
             .await?;
     }
     for (file, found) in &plan.renamed {
-        // Only what is beside it has changed.
-        let before = own_name(&found.folder, &found.path);
-        follow_name(&mut db, library, file, found, before, &mut leaving, now).await?;
+        name_file(&mut db, file, found).await?;
     }
-    titles::follow_files(&mut db, library, now).await?;
-    if !plan.renamed.is_empty() {
-        jobs::want(&mut *db, tmdb::JOB).await?;
-    }
+    // What is gone waits for `finish`.
+    let is_as_before = is_grouped && plan.back.is_empty() && plan.renamed.is_empty();
+    let has_news = !is_as_before && group(&mut db, library, &plan.gone, now).await?;
     db.commit().await?;
-    if !plan.renamed.is_empty() {
+    if has_news {
         app.jobs.start_wanted(tmdb::JOB);
     }
-    if has_changed {
+    if has_changed || has_news {
         app.live.titles_changed();
         app.self_check.look(app).await;
     }
-    Ok(leaving)
+    Ok(has_news)
 }
 
 /// Returns whether the folder came or went.
@@ -624,17 +624,15 @@ enum What {
 type Moving = Arc<Mutex<HashMap<String, Vec<String>>>>;
 
 /// Looks into the files that are new or changed, and saves them as it goes. Returns whether one may still
-/// change, and whether anything was saved.
+/// change.
 async fn look_into_new(
     app: &App,
     library: &str,
     progress: &Progress,
     plan: &Plan,
     known: &[Known],
-    leaving: &mut Leaving,
-) -> Result<(bool, bool)> {
-    let gone = plan.gone.iter().map(|(id, _)| &**id);
-    let gone: HashSet<&str> = gone.collect();
+    has_news: &mut bool,
+) -> Result<bool> {
     let back = plan.back.iter().map(|(id, _)| &**id);
     // One whose place has another file now is that file.
     let new = plan
@@ -644,7 +642,8 @@ async fn look_into_new(
     let here: HashSet<&str> = back.chain(new).collect();
     let mut moving = HashMap::<_, Vec<_>>::new();
     for known in known {
-        let is_free = gone.contains(&*known.id) || (known.is_missing && !here.contains(&*known.id));
+        let is_free =
+            plan.gone.contains_key(&known.id) || (known.is_missing && !here.contains(&*known.id));
         if let Some(fingerprint) = known.fingerprint.clone().filter(|_| is_free) {
             moving
                 .entry(fingerprint)
@@ -656,7 +655,7 @@ async fn look_into_new(
     let mut waiting = plan.new.iter().enumerate();
     // Beside the saving, so that neither waits for the other.
     let mut looks = JoinSet::new();
-    let (mut is_unsettled, mut has_news) = (false, false);
+    let mut is_unsettled = false;
     let mut unsaved = Vec::new();
     let mut save_at = Instant::now() + SAVE_EVERY;
     loop {
@@ -680,13 +679,13 @@ async fn look_into_new(
                 Looked::CantTell => {}
             }
         }
-        let is_due = Instant::now() >= save_at || unsaved.len() >= MOST_UNSAVED;
+        let is_due = Instant::now() >= save_at;
         if (is_due || is_over) && !unsaved.is_empty() {
-            has_news |= save_seen(app, library, plan, known, unsaved, leaving).await?;
+            *has_news |= save_seen(app, library, plan, known, unsaved).await?;
             unsaved = Vec::new();
         }
         if is_over {
-            return Ok((is_unsettled, has_news));
+            return Ok(is_unsettled);
         }
         if is_due {
             app.live.libraries_changed();
@@ -798,7 +797,6 @@ async fn save_seen(
     plan: &Plan,
     known: &[Known],
     seen: Vec<Seen>,
-    leaving: &mut Leaving,
 ) -> Result<bool> {
     let now = app.clock.now();
     let mut db = db::change(&app.db).await?;
@@ -821,28 +819,20 @@ async fn save_seen(
             is_same && matches!(seen.inside, What::Read(Err(why)) if known.broken == Some(why))
         });
         has_news |= !is_as_before;
-        // The same place, so the same name.
-        let mut before = known.and_then(|_| own_name(&found.folder, &found.path));
         let file = match (&seen.inside, known) {
-            (What::Moved(id), _) => {
-                let place = "SELECT folder, path FROM files WHERE id = ?";
-                let place: Option<(String, String)> = sqlx::query_as(place)
-                    .bind(id)
-                    .fetch_optional(&mut *db)
-                    .await?;
-                before = place.and_then(|(folder, path)| own_name(&folder, &path));
-                id.clone()
-            }
+            (What::Moved(id), _) => id.clone(),
             (_, Some(known)) => known.id.clone(),
             (_, None) => {
-                let title = title_for(&mut db, library, found, now).await?;
                 let id = db::random_id();
-                let add = sqlx::query(
-                    "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at)
-                     VALUES (?, ?, ?, '', ?, 0, 0)",
-                );
-                let add = add.bind(&id).bind(title).bind(library).bind(&found.path);
-                add.execute(&mut *db).await?;
+                sqlx::query(
+                    "INSERT INTO files (id, library_id, folder, path, size, modified_at, name, key)
+                     VALUES (?, ?, '', ?, 0, 0, '', '')",
+                )
+                .bind(&id)
+                .bind(library)
+                .bind(&found.path)
+                .execute(&mut *db)
+                .await?;
                 id
             }
         };
@@ -880,10 +870,9 @@ async fn save_seen(
             .execute(&mut *db)
             .await?;
         }
-        // Another file at the same place is most often a better copy.
-        follow_name(&mut db, library, &file, found, before, leaving, now).await?;
+        name_file(&mut db, &file, found).await?;
     }
-    titles::follow_files(&mut db, library, now).await?;
+    has_news |= group(&mut db, library, &plan.gone, now).await?;
     if has_news {
         jobs::want(&mut *db, tmdb::JOB).await?;
     }
@@ -895,41 +884,247 @@ async fn save_seen(
     Ok(has_news)
 }
 
-/// The title that a file with this name belongs to. Makes it if there is none. Never one that is another film by the
-/// ID in the name.
-async fn title_for(
-    db: &mut SqliteConnection,
-    library: &str,
-    found: &Found,
-    now: i64,
-) -> sqlx::Result<String> {
-    if let Some(title) = title_with_name(db, library, found).await? {
-        if let Some(id) = found.name.tmdb_id {
-            // The files before this one didn't say it.
-            sqlx::query(
-                "UPDATE titles SET tmdb_id = ?, tmdb_at = NULL
-                 WHERE id = ? AND match <> 'matched' AND tmdb_id IS NULL",
-            )
-            .bind(id)
-            .bind(&title)
-            .execute(&mut *db)
-            .await?;
-        }
-        return Ok(title);
-    }
-    let id = add_title(db, library, found, now).await?;
-    if found.name.tmdb_id.is_some() {
-        set_apart(db, library, &found.key, now).await?;
-    }
-    Ok(id)
+/// Writes down what the name of a file says now. What is known about its title stays only when it still says what it
+/// said, or what TMDb calls that film: otherwise it can be another film.
+async fn name_file(db: &mut SqliteConnection, file: &str, found: &Found) -> sqlx::Result<()> {
+    let Name {
+        name,
+        year,
+        part,
+        tmdb_id,
+    } = &found.name;
+    let names: Vec<(String, Option<i32>, Option<u8>)> = sqlx::query_as(
+        "SELECT name, year, part FROM files WHERE id = ?1
+         UNION ALL SELECT t.name, t.year, t.part FROM titles t JOIN files f ON f.title_id = t.id
+         WHERE f.id = ?1 AND t.match = 'matched'",
+    )
+    .bind(file)
+    .fetch_all(&mut *db)
+    .await?;
+    let is_same = names
+        .iter()
+        .any(|(is, in_year, of)| fold(is) == fold(name) && (in_year, of) == (year, part));
+    sqlx::query(
+        "UPDATE files SET name = ?, year = ?, part = ?, tmdb_id = ?, key = ?, known_key = iif(?, known_key, NULL)
+         WHERE id = ?",
+    )
+    .bind(name)
+    .bind(year)
+    .bind(part)
+    .bind(tmdb_id)
+    .bind(&found.key)
+    .bind(is_same)
+    .bind(file)
+    .execute(db)
+    .await
+    .map(drop)
 }
 
-async fn add_title(
+/// A file, and the title it is of until now.
+#[derive(FromRow)]
+struct Filed {
+    id: String,
+    path: String,
+    #[sqlx(flatten)]
+    name: Name,
+    key: String,
+    known_key: Option<String>,
+    known_id: Option<i64>,
+    is_missing: bool,
+    #[sqlx(default)]
+    is_here: bool,
+    /// None: it is new.
+    title_id: Option<String>,
+    added_at: Option<i64>,
+    is_shown: bool,
+    is_matched: bool,
+    title_tmdb_id: Option<i64>,
+    title_part: Option<u8>,
+    title_name: Option<String>,
+    title_key: Option<String>,
+}
+
+impl Filed {
+    /// Of several titles the first counts: one that people see, and then the oldest.
+    fn order(&self) -> impl Ord {
+        let title = (self.added_at, self.title_id.clone());
+        (!self.is_here, !self.is_shown, title)
+    }
+
+    /// Whether what is known about its title is about this film.
+    fn is_known_as(&self, (key, id): &Film) -> bool {
+        self.known_key.as_deref() == Some(key) && self.known_id == *id
+    }
+}
+
+/// What files have in common that are one film: the key, and the ID in their names.
+type Film<'a> = (Cow<'a, str>, Option<i64>);
+
+/// Says which files are one title. The one place that does, so call it after any file of the library came, went,
+/// returned or got another name, and after what TMDb said about a title is gone. Nothing else puts a file in a title,
+/// but for `merge` in `tmdb.rs`. The rule:
+///
+/// 1. Files with the same key are one film, and an ID in the name of one counts for all. But if their names say two IDs
+///    or more, each ID is a film of its own, and so is each file without one: nobody knows which of them it is. Only
+///    files that are there count.
+/// 2. A film stays in the title that is known by its key and ID, or that TMDb says has this ID. A film with a new
+///    name also stays in its title if all its files come from there, their names say what TMDb calls it or what they
+///    said before, and the ID is the same.
+/// 3. Otherwise nothing is known about it. It takes over the title that its files come from, if no other film is left
+///    in there, and else gets a new one. What was known about a title that is taken over goes, the age rating too, and
+///    is asked for again. A missing file of it then has no place any more, and is new when it returns.
+///
+/// Two films are in one title only when TMDb says that both are the same. All others are as a first look at the same
+/// files would find them, whatever happened before: the test `films_are_the_same_whatever_happened_before` compares.
+///
+/// `gone`: files that aren't at these paths any more, but can have moved. Their IDs still count until that is known,
+/// but they keep no title from being taken over. Returns whether anything changed, and then asks for what is missing.
+// ponytail: it reads all files of the library each time. That takes about a second for 100,000. Read only those with
+// the same keys and titles if a look gets slow because of it.
+pub async fn group(
     db: &mut SqliteConnection,
     library: &str,
-    found: &Found,
+    gone: &Gone,
     now: i64,
-) -> sqlx::Result<String> {
+) -> sqlx::Result<bool> {
+    let mut files: Vec<Filed> = sqlx::query_as(
+        "SELECT f.id, f.path, f.name, f.year, f.part, f.tmdb_id, f.key, f.known_key, f.known_id,
+             f.missing_since IS NOT NULL AS is_missing, f.title_id, t.added_at, t.missing_since IS NULL AS is_shown,
+             t.match IS 'matched' AS is_matched, t.tmdb_id AS title_tmdb_id, t.part AS title_part,
+             t.name AS title_name, t.key AS title_key
+         FROM files f LEFT JOIN titles t ON t.id = f.title_id WHERE f.library_id = ? ORDER BY f.path",
+    )
+    .bind(library)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut ids: HashMap<String, HashSet<i64>> = HashMap::new();
+    for file in &mut files {
+        file.is_here = !file.is_missing && gone.get(&file.id) != Some(&file.path);
+        if let Some(id) = file.name.tmdb_id.filter(|_| !file.is_missing) {
+            ids.entry(file.key.clone()).or_default().insert(id);
+        }
+    }
+
+    let mut films: Vec<(Film, Vec<&Filed>)> = Vec::new();
+    let mut places = HashMap::new();
+    for file in files.iter().filter(|file| file.is_here) {
+        let told = file.name.tmdb_id;
+        let ids = ids.get(&file.key);
+        let film: Film = if told.is_none() && ids.is_some_and(|ids| ids.len() > 1) {
+            (format!("{}|{}", file.key, file.id).into(), None)
+        } else {
+            let id = ids.and_then(|ids| ids.iter().next().copied());
+            ((&*file.key).into(), told.or(id))
+        };
+        let at = *places.entry(film.clone()).or_insert(films.len());
+        if at == films.len() {
+            films.push((film, Vec::new()));
+        }
+        films[at].1.push(file);
+    }
+    // The first can take over a title, and an ID says for sure which film it is.
+    films.sort_by_key(|((_, id), _)| id.is_none());
+
+    let mut titled: Vec<&Filed> = files.iter().filter(|is| is.title_id.is_some()).collect();
+    titled.sort_by_cached_key(|file| file.order());
+    let (mut by_film, mut by_id) = (HashMap::new(), HashMap::new());
+    for file in titled {
+        if let Some(key) = &file.known_key {
+            let film: Film = ((&**key).into(), file.known_id);
+            by_film.entry(film).or_insert(file);
+        }
+        if file.is_matched {
+            let film = (file.title_tmdb_id, file.title_part);
+            by_id.entry(film).or_insert(file);
+        }
+    }
+
+    // For each film the file whose title it stays in, and whether what is known about that is about its own name.
+    let mut stays: Vec<Option<(&Filed, bool)>> = Vec::new();
+    let mut kept: HashSet<Option<&str>> = HashSet::from([None]);
+    for (film, files) in &films {
+        let first = files[0];
+        let known = by_film.get(film).filter(|file| file.is_here);
+        let told = || by_id.get(&(Some(film.1?), first.name.part));
+        let is_still = |file: &&Filed| {
+            let is_about_it = file.known_key.is_some() && file.known_id == film.1;
+            is_about_it && file.is_matched && file.title_id == first.title_id
+        };
+        let known = known.or_else(told).map(|file| (*file, true));
+        let stay = known.or_else(|| files.iter().all(is_still).then_some((first, false)));
+        kept.extend(stay.map(|(file, _)| file.title_id.as_deref()));
+        stays.push(stay);
+    }
+    let mut taken = HashSet::new();
+    let mut has_changed = false;
+    for ((film, files), mut stay) in films.iter().zip(stays) {
+        let first = files[0];
+        let is_free = |file: &&&Filed| !kept.contains(&file.title_id.as_deref());
+        let free = files.iter().filter(is_free).min_by_key(|file| file.order());
+        let free = free.filter(|_| stay.is_none());
+        if let Some(title) = free.and_then(|file| file.title_id.as_deref()) {
+            forget(db, title).await?;
+            taken.insert(title);
+        } else if stay.is_none() {
+            // A copy of a film whose files are all missing.
+            let missing = by_film.get(film).map(|file| (*file, true));
+            let is_taken = |file: &Filed| {
+                file.title_id
+                    .as_deref()
+                    .is_some_and(|is| taken.contains(is))
+            };
+            stay = missing.filter(|(file, _)| !is_taken(file));
+        }
+        let of = free.copied().or(stay.map(|(file, _)| file));
+        let title = match of.and_then(|file| file.title_id.clone()) {
+            Some(title) => title,
+            None => add_title(db, library, now).await?,
+        };
+        kept.extend(of.map(|file| file.title_id.as_deref()));
+        // One that is matched has its name from TMDb.
+        let is_named = stay.is_some_and(|(of, _)| {
+            of.is_matched
+                || (of.title_name.as_ref() == Some(&first.name.name)
+                    && of.title_key.as_ref() == Some(&first.key)
+                    && of.title_tmdb_id == film.1)
+        });
+        if !is_named {
+            name_title(db, &title, first, film.1).await?;
+            has_changed = true;
+        }
+        for file in files {
+            let has_moved = file.title_id.as_ref() != Some(&title);
+            let is_right = stay.is_some_and(|(_, is_own)| !is_own || file.is_known_as(film));
+            if is_right && !has_moved {
+                continue;
+            }
+            has_changed |= has_moved;
+            sqlx::query("UPDATE files SET title_id = ?, known_key = ?, known_id = ? WHERE id = ?")
+                .bind(&title)
+                .bind(&*film.0)
+                .bind(film.1)
+                .bind(&file.id)
+                .execute(&mut *db)
+                .await?;
+            if let Some(before) = file.title_id.as_ref().filter(|_| has_moved) {
+                leave(db, &file.id, before, &title).await?;
+            }
+        }
+    }
+    // Nothing brings them back.
+    let empty = "DELETE FROM titles WHERE library_id = ?1
+         AND id NOT IN (SELECT title_id FROM files WHERE library_id = ?1)";
+    sqlx::query(empty).bind(library).execute(&mut *db).await?;
+    titles::follow_files(db, library, now).await?;
+    if has_changed {
+        for job in [tmdb::JOB, pictures::JOB] {
+            jobs::want(&mut *db, job).await?;
+        }
+    }
+    Ok(has_changed)
+}
+
+async fn add_title(db: &mut SqliteConnection, library: &str, now: i64) -> sqlx::Result<String> {
     let id = db::random_id();
     sqlx::query(
         "INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
@@ -938,139 +1133,23 @@ async fn add_title(
     .bind(&id)
     .bind(library)
     .bind(now)
-    .execute(&mut *db)
+    .execute(db)
     .await?;
-    name_title(db, &id, found).await?;
     Ok(id)
 }
 
-/// The title with the key of this file, and with the ID that is in its name, if one is. When only one of the two has
-/// an ID they are the same film, but not when several titles have that key: nobody knows which of them it is then.
-async fn title_with_name(
+/// Gives a title that nothing is known about the name of its file.
+async fn name_title(
     db: &mut SqliteConnection,
-    library: &str,
-    found: &Found,
-) -> sqlx::Result<Option<String>> {
-    let titles: Vec<(String, Option<i64>)> = sqlx::query_as(
-        "SELECT id, tmdb_id FROM titles WHERE library_id = ? AND key = ? ORDER BY added_at, id",
-    )
-    .bind(library)
-    .bind(&found.key)
-    .fetch_all(db)
-    .await?;
-    let told = found.name.tmdb_id;
-    let same = titles.iter().find(|(_, id)| *id == told);
-    let only = match &titles[..] {
-        [only] if told.is_none() || only.1.is_none() => Some(only),
-        _ => None,
-    };
-    Ok(same.or(only).map(|(title, _)| title.clone()))
-}
-
-/// Now there are two films with this key, told apart by the IDs in the names of their files. A file without one was
-/// put with the first only because of its name, and can be either: it gets a title of its own, or it could have the
-/// age rating of the wrong film. So it doesn't matter which file is found first.
-async fn set_apart(
-    db: &mut SqliteConnection,
-    library: &str,
-    key: &str,
-    now: i64,
+    id: &str,
+    file: &Filed,
+    told: Option<i64>,
 ) -> sqlx::Result<()> {
-    let files: Vec<(String, String, Option<i64>, String, String)> = sqlx::query_as(
-        "SELECT f.id, t.id, t.tmdb_id, f.folder, f.path FROM titles t JOIN files f ON f.title_id = t.id
-         WHERE t.library_id = ? AND t.key = ? ORDER BY f.path",
-    )
-    .bind(library)
-    .bind(key)
-    .fetch_all(&mut *db)
-    .await?;
-    let (mut told, mut untold) = (HashSet::new(), Vec::new());
-    for (file, title, title_id, folder, path) in files {
-        let Some(found) = by_own_name(folder, path) else {
-            continue;
-        };
-        if found.name.tmdb_id.is_none() {
-            // With another key it isn't here by its name: TMDb said that it is this film.
-            if found.key == key {
-                untold.push((file, title, found));
-            }
-        } else if found.name.tmdb_id == title_id {
-            told.insert(title);
-        }
-    }
-    // A title that has its ID from a search has it by the name alone, and that was sure.
-    untold.retain(|(_, title, _)| told.contains(title));
-    for (file, _, found) in untold {
-        let title = match title_with_name(db, library, &found).await? {
-            Some(title) => title,
-            None => add_title(db, library, &found, now).await?,
-        };
-        move_file(db, &file, &title).await?;
-    }
-    Ok(())
-}
-
-/// Puts a file in another title. Whoever is watching it goes on.
-async fn move_file(db: &mut SqliteConnection, file: &str, to: &str) -> sqlx::Result<()> {
-    for query in [
-        // What isn't from TMDb can be a picture from this file.
-        "UPDATE titles SET poster = NULL, backdrop = NULL
-         WHERE id <> ?1 AND id = (SELECT title_id FROM files WHERE id = ?2) AND match <> 'matched'",
-        "UPDATE files SET title_id = ?1 WHERE id = ?2",
-        "UPDATE playbacks SET title_id = ?1 WHERE file_id = ?2",
-    ] {
-        sqlx::query(query)
-            .bind(to)
-            .bind(file)
-            .execute(&mut *db)
-            .await?;
-    }
-    Ok(())
-}
-
-/// Gives a title the name of its file back, when it isn't the film any more that TMDb said. Files of it whose names
-/// say something else were only in it because of that, and go.
-pub async fn name_by_files(db: &mut SqliteConnection, title: &str, now: i64) -> sqlx::Result<()> {
-    let files: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT id, library_id, folder, path FROM files WHERE title_id = ?
-         ORDER BY missing_since IS NOT NULL, path",
-    )
-    .bind(title)
-    .fetch_all(&mut *db)
-    .await?;
-    let mut first: Option<Found> = None;
-    for (file, library, folder, path) in files {
-        let Some(found) = by_own_name(folder, path) else {
-            continue;
-        };
-        let Some(first) = &first else {
-            name_title(db, title, &found).await?;
-            first = Some(found);
-            continue;
-        };
-        let told = found.name.tmdb_id;
-        if found.key != first.key || (told.is_some() && told != first.name.tmdb_id) {
-            let to = title_for(db, &library, &found, now).await?;
-            move_file(db, &file, &to).await?;
-            titles::follow_files(db, &library, now).await?;
-        }
-    }
-    Ok(())
-}
-
-/// Gives a title its name from the file. What it had from TMDb was about another name, so maybe about another
-/// film: none of that may stay, and an age rating least of all.
-async fn name_title(db: &mut SqliteConnection, id: &str, found: &Found) -> sqlx::Result<()> {
     let Name {
-        name,
-        year,
-        part,
-        tmdb_id,
-    } = &found.name;
+        name, year, part, ..
+    } = &file.name;
     sqlx::query(
-        "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = ?, part = ?, tmdb_id = ?, key = ?,
-             match = 'none', tmdb_at = NULL, tmdb_got_at = NULL, age_rating = NULL, description = NULL, runtime_ms = NULL,
-             poster = NULL, backdrop = NULL
+        "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = ?, part = ?, tmdb_id = ?, key = ?
          WHERE id = ?",
     )
     .bind(name)
@@ -1078,125 +1157,46 @@ async fn name_title(db: &mut SqliteConnection, id: &str, found: &Found) -> sqlx:
     .bind(fold(name))
     .bind(year)
     .bind(part)
-    .bind(tmdb_id)
-    .bind(&found.key)
+    .bind(told)
+    .bind(&file.key)
     .bind(id)
     .execute(db)
     .await
     .map(drop)
 }
 
-/// What the name of a file and its folder say, whatever else is there.
-fn own_name(folder: &str, path: &str) -> Option<Name> {
-    let path = Path::new(path);
-    let below = path.strip_prefix(folder).unwrap_or(path);
-    names::read(&[below], OffsetDateTime::now_utc().year()).remove(0)
+/// Whoever watches a file goes on in its new title, and the title before loses a picture that was from it.
+async fn leave(db: &mut SqliteConnection, file: &str, from: &str, to: &str) -> sqlx::Result<()> {
+    let watch = "UPDATE playbacks SET title_id = ? WHERE file_id = ?";
+    let watch = sqlx::query(watch).bind(to).bind(file);
+    watch.execute(&mut *db).await?;
+    for picture in [
+        "UPDATE titles SET poster = NULL, poster_from = NULL WHERE id = ? AND poster_from = ?",
+        "UPDATE titles SET backdrop = NULL, backdrop_from = NULL WHERE id = ? AND backdrop_from = ?",
+    ] {
+        let forget = sqlx::query(picture).bind(from).bind(file);
+        forget.execute(&mut *db).await?;
+    }
+    Ok(())
 }
 
-/// A file as a look finds it that sees nothing else.
-fn by_own_name(folder: String, path: String) -> Option<Found> {
-    let name = own_name(&folder, &path)?;
-    Some(Found {
-        key: key(&name, &path),
-        folder,
-        path,
-        size: 0,
-        modified_at: 0,
-        name,
-    })
-}
-
-#[derive(FromRow)]
-struct TitleOfFile {
-    id: String,
-    name: String,
-    year: Option<i32>,
-    part: Option<u8>,
-    tmdb_id: Option<i64>,
-    key: String,
-    is_matched: bool,
-}
-
-/// After a file got another name: its title gets that name too, or the file goes to the title that has it.
-/// `before`: what its own name said until now, if it isn't new. If it still says that, and only its folder or what is
-/// beside it changed, it is still the film that TMDb knows, also when that is one with another name.
-async fn follow_name(
-    db: &mut SqliteConnection,
-    library: &str,
-    file: &str,
-    found: &Found,
-    before: Option<Name>,
-    leaving: &mut Leaving,
-    now: i64,
-) -> sqlx::Result<()> {
-    leaving.remove(file);
-    let title: Option<TitleOfFile> = sqlx::query_as(
-        "SELECT t.id, t.name, t.year, t.part, t.tmdb_id, t.key, t.match = 'matched' AS is_matched
-         FROM files f JOIN titles t ON t.id = f.title_id WHERE f.id = ?",
-    )
-    .bind(file)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some(title) = title else { return Ok(()) };
-    let name = &found.name;
-    // Asked now, and not when the look began: TMDb can have answered since.
-    let stays = title.is_matched && before == own_name(&found.folder, &found.path);
-    // Someone wrote it in the name to say which film it is. If they did before, TMDb has no such film.
-    let is_told = !stays && name.tmdb_id.is_some() && name.tmdb_id != title.tmdb_id;
-    let mut others: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT id, folder, path FROM files WHERE title_id = ? AND missing_since IS NULL",
-    )
-    .bind(&title.id)
-    .fetch_all(&mut *db)
-    .await?;
-    others.retain(|(other, ..)| other != file && !leaving.contains(other));
-    // They took out the ID that the title has from it: it was a mistake, unless a copy still says it.
-    let told_before = before.and_then(|before| before.tmdb_id);
-    let is_untold = name.tmdb_id.is_none()
-        && told_before.is_some()
-        && told_before == title.tmdb_id
-        && !others.iter().any(|(_, folder, path)| {
-            own_name(folder, path).is_some_and(|name| name.tmdb_id == told_before)
-        });
-    let other = title_with_name(db, library, found).await?;
-    let has_other_title = other.is_some_and(|other| other != title.id);
-    let is_same_key = title.key == found.key;
-    if (is_told || is_untold || !is_same_key)
-        && (has_other_title || !(is_untold || others.is_empty()))
-    {
-        if stays {
-            return Ok(());
-        }
-        let other = title_for(db, library, found, now).await?;
-        return move_file(db, file, &other).await;
+/// Forgets everything that is known about a title, because it is or can be another film. Its files keep it only until
+/// `group` is called, which then also gives it a name.
+pub async fn forget(db: &mut SqliteConnection, title: &str) -> sqlx::Result<()> {
+    for query in [
+        "UPDATE titles SET match = 'none', tmdb_id = NULL, tmdb_at = NULL, tmdb_got_at = NULL, rated_for = NULL,
+             age_rating = NULL, description = NULL, runtime_ms = NULL,
+             poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL
+         WHERE id = ?",
+        "UPDATE files SET known_key = NULL, known_id = NULL WHERE title_id = ?",
+    ] {
+        sqlx::query(query).bind(title).execute(&mut *db).await?;
     }
-    if is_untold {
-        return name_by_files(db, &title.id, now).await;
-    }
-    // Often it now has the name that TMDb gave it, or only its folder has another one, or its letters.
-    let is_same =
-        fold(&title.name) == fold(&name.name) && (title.year, title.part) == (name.year, name.part);
-    if is_told || !(is_same || is_same_key || stays) {
-        return name_title(db, &title.id, found).await;
-    }
-    sqlx::query(
-        "UPDATE titles SET key = ?1, name = iif(match = 'matched', name, ?2),
-             sort_name = iif(match = 'matched', sort_name, ?3),
-             search_name = iif(match = 'matched', search_name, ?4)
-         WHERE id = ?5",
-    )
-    .bind(&found.key)
-    .bind(&name.name)
-    .bind(sort_name(&name.name, name.part))
-    .bind(fold(&name.name))
-    .bind(&title.id)
-    .execute(db)
-    .await
-    .map(drop)
+    Ok(())
 }
 
 /// Saves what is gone, and forgets what was gone for long.
-async fn finish(app: &App, library: &str, plan: &Plan, has_news: bool) -> Result<()> {
+async fn finish(app: &App, library: &str, plan: &Plan, mut has_news: bool) -> Result<()> {
     // Looking into films takes a while, and only what a folder that is still there doesn't have is gone.
     let mut away = Vec::new();
     for folder in plan.folders.iter().filter(|is| is.state != State::Away) {
@@ -1212,7 +1212,7 @@ async fn finish(app: &App, library: &str, plan: &Plan, has_news: bool) -> Result
     // One that has moved has another path by now.
     let gone = sqlx::query(
         "UPDATE files SET missing_since = ?1 WHERE library_id = ?2 AND missing_since IS NULL
-             AND (id, path) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?3))
+             AND (id, path) IN (SELECT key, value FROM json_each(?3))
              AND folder NOT IN (SELECT value FROM json_each(?4))",
     )
     .bind(now)
@@ -1221,7 +1221,10 @@ async fn finish(app: &App, library: &str, plan: &Plan, has_news: bool) -> Result
     .bind(types::Json(&away))
     .execute(&mut *db)
     .await?;
-    titles::follow_files(&mut db, library, now).await?;
+    // Now it is known what is really gone.
+    if !plan.gone.is_empty() {
+        has_news |= group(&mut db, library, &Gone::new(), now).await?;
+    }
     let mut forgotten = 0;
     for query in [
         "DELETE FROM titles WHERE library_id = ? AND missing_since < ?",
@@ -1240,9 +1243,10 @@ async fn finish(app: &App, library: &str, plan: &Plan, has_news: bool) -> Result
     }
     db.commit().await?;
     if has_news {
+        app.jobs.start_wanted(tmdb::JOB);
         app.jobs.start_wanted(pictures::JOB);
     }
-    if gone.rows_affected() > 0 || !away.is_empty() {
+    if has_news || gone.rows_affected() > 0 || !away.is_empty() {
         app.live.titles_changed();
     }
     if !away.is_empty() {
@@ -1522,10 +1526,13 @@ mod tests {
             ["The Matrix 1999 matched 1 1 6 x v1"]
         );
 
-        // A better copy with another name, beside it and then in its place.
+        // A better copy with another name, beside it and then in its place. TMDb was only asked about another name, so
+        // it can be another film with this one, and that isn't known yet.
         home.add("films/The.Matrix.1999.2160p.mkv", b"the matrix, larger");
         home.look().await;
         assert_eq!(home.one().await.0, id);
+        assert_eq!(home.list(about).await, ["The Matrix 1999 none"]);
+        home.sql(known).await;
         fs::remove_file(home.path("films/The Matrix (1999).mkv")).unwrap();
         home.look().await;
         assert_eq!(home.one().await.0, id);
@@ -1575,6 +1582,78 @@ mod tests {
         assert_eq!(home.list(about).await, ["The Matrixx 1999 none 603"]);
     }
 
+    /// A look of a large library saves what it finds in between, and until its end some files are nowhere.
+    #[tokio::test]
+    async fn a_film_with_two_files_that_move_one_after_the_other_stays_the_same() {
+        let home = Home::new().await;
+        for file in ["Orbit (2001) {tmdb-101}.mkv", "Orbit (2001).mkv"] {
+            home.add(file, file.as_bytes());
+        }
+        home.look().await;
+        let (id, _) = home.one().await;
+        let files: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, path FROM files ORDER BY path")
+                .fetch_all(&home.server.app.db)
+                .await
+                .unwrap();
+        let gone = |all: &[(String, String)]| all.iter().cloned().collect::<Gone>();
+        let group = async |gone| {
+            let mut db = db::change(&home.server.app.db).await.unwrap();
+            super::group(&mut db, &home.library, &gone, 1)
+                .await
+                .unwrap();
+            db.commit().await.unwrap();
+        };
+        // What its ID said is still true, wherever that file is by now.
+        home.sql("UPDATE titles SET match = 'matched', age_rating = 6")
+            .await;
+        group(gone(&files[..1])).await;
+        let about = "SELECT concat_ws(' ', id, name, tmdb_id, age_rating) FROM titles";
+        assert_eq!(home.list(about).await, [format!("{id} Orbit 101 6")]);
+
+        // Both get the name of another film.
+        for (at, (file, _)) in files.iter().enumerate() {
+            let name = Name {
+                name: "Comet".to_owned(),
+                year: Some(2005),
+                ..Name::default()
+            };
+            let found = Found {
+                folder: String::new(),
+                path: String::new(),
+                size: 0,
+                modified_at: 0,
+                key: key(&name, ""),
+                name,
+            };
+            let mut db = home.server.app.db.acquire().await.unwrap();
+            name_file(&mut db, file, &found).await.unwrap();
+            drop(db);
+            group(gone(&files[at + 1..])).await;
+        }
+        assert_eq!(home.list(about).await, [format!("{id} Comet")]);
+    }
+
+    /// A stop can cut off a look in the middle, and then files can be back as if nothing had happened.
+    #[tokio::test]
+    async fn the_first_look_after_a_start_says_again_which_film_a_file_is() {
+        let home = Home::new().await;
+        home.add("Orbit (2001).mkv", b"orbit");
+        home.look().await;
+        let known = "UPDATE titles SET name = 'Comet', match = 'matched', age_rating = 6";
+        let about = "SELECT concat_ws(' ', name, match, age_rating) FROM titles";
+        home.sql(known).await;
+        home.sql("UPDATE files SET known_key = NULL").await;
+        GROUPED.lock().unwrap().retain(|is| *is != home.library);
+        home.look().await;
+        assert_eq!(home.list(about).await, ["Orbit none"]);
+        // Later only when there is a reason. Here its name says something else than the last time.
+        home.sql(known).await;
+        home.sql("UPDATE files SET name = 'one'").await;
+        home.look().await;
+        assert_eq!(home.list(about).await, ["Orbit none"]);
+    }
+
     /// Two files were one film, and the name of one of them says now that it is another.
     #[tokio::test]
     async fn a_file_that_gets_the_name_of_another_film_goes_there_with_who_is_watching_it() {
@@ -1607,36 +1686,6 @@ mod tests {
         assert_eq!(titles[0]["id"], json!(id));
         let watched = home.list("SELECT title_id FROM playbacks").await;
         assert_eq!(json!(watched[0]), titles[1]["id"]);
-
-        // What is beside a file can change its name too, as long as nothing is known about the film.
-        for folder in ["Best (1999)", "Known (2001)"] {
-            home.add(&format!("{folder}/one.mkv"), folder.as_bytes());
-        }
-        home.look().await;
-        for name in ["Best 1999", "Known 2001"] {
-            assert!(home.films().await.contains(&name.to_owned()));
-        }
-        home.sql(
-            "UPDATE titles SET match = 'matched', tmdb_id = 1, age_rating = 6 WHERE year = 2001",
-        )
-        .await;
-        for folder in ["Best (1999)", "Known (2001)"] {
-            home.add(&format!("{folder}/two.mkv"), b"two");
-        }
-        // Also when there is another copy in its place.
-        home.add("Known (2001)/one.mkv", b"a better one");
-        home.look().await;
-        let expected = [
-            "Alien 1979",
-            "Aliens 1986",
-            "Known 2001",
-            "one",
-            "two",
-            "two",
-        ];
-        assert_eq!(home.films().await, expected);
-        let known = "SELECT name FROM titles WHERE match = 'matched' AND age_rating = 6";
-        assert_eq!(home.list(known).await, ["Known"]);
     }
 
     /// Two films can have the same name and year. Whichever is found first, neither may get what is known about the
@@ -1645,7 +1694,7 @@ mod tests {
     async fn files_with_different_ids_in_their_names_are_never_one_film() {
         let home = Home::new().await;
         const FILMS: &str = "SELECT group_concat(name, ' + ') FROM (
-                 SELECT title_id, replace(path, folder || '/', '') || ifnull(' = ' || tmdb_id, '') AS name
+                 SELECT title_id, replace(path, folder || '/', '') || ifnull(' = ' || titles.tmdb_id, '') AS name
                  FROM files JOIN titles ON titles.id = title_id WHERE files.missing_since IS NULL ORDER BY path)
              GROUP BY title_id ORDER BY 1";
         let (one, two, untold) = (
@@ -1721,7 +1770,8 @@ mod tests {
                 true,
             ),
             (
-                "UPDATE titles SET match = 'none', age_rating = NULL, poster = 'v1'",
+                "UPDATE titles SET match = 'none', age_rating = NULL, poster = 'v1',
+                     poster_from = (SELECT id FROM files WHERE path LIKE '%1080p%')",
                 false,
             ),
         ] {
@@ -1820,7 +1870,14 @@ mod tests {
         symlink(outside, home.path("link")).unwrap();
         let path = home.path("link/Film.mkv").to_str().unwrap().to_owned();
         let folder = home.folder.to_str().unwrap().to_owned();
-        let found = by_own_name(folder, path).unwrap();
+        let found = Found {
+            folder,
+            path,
+            size: 6,
+            modified_at: 0,
+            name: Name::default(),
+            key: String::new(),
+        };
         let looked = look_at(&home.server.app, &home.library, 0, found, None).await;
         assert!(matches!(looked, Looked::CantTell));
     }

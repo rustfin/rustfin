@@ -348,12 +348,12 @@ pub async fn keep(
     let (file, fingerprint) = file.unzip();
     let query = match picture {
         Picture::Poster => {
-            "UPDATE titles SET poster = ?1 WHERE id = ?2
+            "UPDATE titles SET poster = ?1, poster_from = ?4 WHERE id = ?2
                  AND iif(?3 IS NULL, poster IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)
                  AND (?4 IS NULL OR (?4, id, ?5) IN (SELECT id, title_id, fingerprint FROM files))"
         }
         Picture::Backdrop => {
-            "UPDATE titles SET backdrop = ?1 WHERE id = ?2
+            "UPDATE titles SET backdrop = ?1, backdrop_from = ?4 WHERE id = ?2
                  AND iif(?3 IS NULL, backdrop IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)
                  AND (?4 IS NULL OR (?4, id, ?5) IN (SELECT id, title_id, fingerprint FROM files))"
         }

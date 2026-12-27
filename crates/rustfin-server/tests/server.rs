@@ -373,9 +373,14 @@ async fn age_ratings_of_another_country_are_gone_before_the_server_answers() {
     Server::start(dir.path()).stop("-TERM");
     let db = database(dir.path()).await;
     let add = "INSERT INTO libraries (id, name) VALUES ('films', 'Films');
-        INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at, match, age_rating, rated_for)
-        VALUES ('here', 'films', '', '', '', '', 0, 'matched', 6, 'DE'),
-            ('there', 'films', '', '', '', '', 0, 'matched', 6, 'US')";
+        INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at, match, age_rating, rated_for,
+            tmdb_got_at)
+        VALUES ('here', 'films', '', '', '', '', 0, 'matched', 6, 'DE', unixepoch() * 1000),
+            ('there', 'films', '', '', '', '', 0, 'matched', 6, 'US', unixepoch() * 1000),
+            -- Nobody knows from where or since when, so these would never go.
+            ('from-nowhere', 'films', '', '', '', '', 0, 'matched', 0, NULL, unixepoch() * 1000),
+            ('since-never', 'films', '', '', '', '', 0, 'matched', 0, 'DE', NULL),
+            ('of-no-film', 'films', '', '', '', '', 0, 'none', 0, 'DE', unixepoch() * 1000)";
     sqlx::raw_sql(add).execute(&db).await.unwrap();
     db.close().await;
     let port = free_port();
@@ -388,7 +393,17 @@ async fn age_ratings_of_another_country_are_gone_before_the_server_answers() {
             .fetch_all(&db)
             .await
             .unwrap();
-    assert_eq!(ratings, [("here".into(), Some(6)), ("there".into(), None)]);
+    let expected = [
+        ("from-nowhere", None),
+        ("here", Some(6)),
+        ("of-no-film", None),
+        ("since-never", None),
+        ("there", None),
+    ];
+    assert_eq!(
+        ratings,
+        expected.map(|(id, rating)| (id.to_owned(), rating))
+    );
     db.close().await;
     server.stop("-TERM");
 }
