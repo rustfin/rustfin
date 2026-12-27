@@ -14,7 +14,7 @@
   const send = () =>
     enter(
       ask((client) => client.signIn({ name, password })),
-      page.url.searchParams.get("next"),
+      page.url.searchParams,
     );
 </script>
 

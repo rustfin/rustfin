@@ -1,6 +1,6 @@
 // The one connection to the server: every call, who is signed in, and live updates.
 import { goto } from "$app/navigation";
-import { background, type Client, createClient, type Me, subscribe } from "@rustfin/toolkit";
+import { type Account, background, type Client, createClient, type Me, subscribe } from "@rustfin/toolkit";
 import { redirect } from "@sveltejs/kit";
 import { Problem, problemIn, refusalOf } from "./problem.ts";
 
@@ -9,8 +9,7 @@ const START = "/";
 
 const client = createClient({
   baseUrl: "",
-  // Another tab signed in as someone else: nothing on this screen is theirs.
-  onProfileChanged: () => location.reload(),
+  onProfileChanged: startOver,
 });
 
 let me = $state.raw<Me>();
@@ -23,7 +22,9 @@ const changes = $state({ titles_changed: 0, libraries_changed: 0 });
 let stopUpdates = () => {};
 /** Goes up when someone comes or goes. */
 let visit = 0;
-const forgets: (() => void)[] = [];
+/** Who was here last, while nobody is. */
+let last: string | undefined;
+const forgets = new Set<() => void>();
 let typing: Promise<void> | undefined;
 let endTyping: ((problem?: Problem) => void) | undefined;
 
@@ -49,9 +50,17 @@ export const session = {
   },
 };
 
-/** For what is kept about someone while the app is open: `forget` runs whenever someone comes or goes. */
+/**
+ * For what is kept about someone: `forget` runs when they go, and when they may see less than before. Returns
+ * what ends that.
+ */
 export function forgetWithThem(forget: () => void) {
-  forgets.push(forget);
+  forgets.add(forget);
+  return () => void forgets.delete(forget);
+}
+
+function forgetAll() {
+  for (const forget of forgets) forget();
 }
 
 type Reply = { status: number; data: unknown; headers: Headers };
@@ -63,17 +72,20 @@ type Good<R> = Extract<R, { status: 200 | 201 | 204 }> extends { data: infer Dat
  * again, it asks for that and then sends the call once more. Not when `isQuiet`: for what loads by itself.
  */
 export async function ask<R extends Reply>(call: Call<R>, isQuiet = false): Promise<Good<R>> {
-  const during = visit;
+  const [asker, during] = [me, visit];
   const reply = await call(client).catch(() => {
     throw new Problem("no_answer");
   });
+  // Whoever asked is gone. A yes to them, or a question for their password, isn't for whoever is here now.
+  if (asker && during !== visit) throw new Problem("cancelled");
   if (reply.status < 300) return reply.data as Good<R>;
   const problem = problemIn(reply);
   if (problem.code === "password_needed" && !isQuiet) {
     await typePassword();
+    if (during !== visit) throw new Problem("cancelled");
     return ask(call);
   }
-  // Not what whoever was here before hears late: that says nothing about who is here now.
+  // Not what was asked before someone signed in: that says nothing about who is here now.
   if (problem.code === "unauthorized" && me && during === visit) void signedOut();
   throw problem;
 }
@@ -123,6 +135,13 @@ export class Loaded<T> {
       void this.load(options);
       options = background;
     });
+    $effect(() =>
+      forgetWithThem(() => {
+        // Also the answers that are on their way.
+        this.#answered = ++this.#turn;
+        this.data = this.problem = undefined;
+      }),
+    );
   }
 
   async load(options?: typeof background) {
@@ -177,27 +196,52 @@ function begin(who: Me) {
     },
     onReload() {
       reload();
-      // Their role may have changed, or another tab signed in as someone else. A failure is dealt
-      // with elsewhere: the updates notice it too.
-      ask((client) => client.getMe()).then(
-        (who) => {
-          if (!me) return;
-          const isSame = who.account?.id === me.account?.id && who.switch_number === me.switch_number;
-          // As above: nothing on this screen is theirs.
-          if (!isSame) return location.reload();
-          me = who;
-        },
-        () => {},
-      );
+      void lookWhoIsHere();
     },
     onLost: () => (isLost = true),
     onSignedOut: () => void signedOut(),
   });
 }
 
+/** After missed updates: their rights may have changed, or another tab signed in as someone else. */
+async function lookWhoIsHere() {
+  const during = visit;
+  const problem = await refusalOf(async () => {
+    const who = await ask((client) => client.getMe(background));
+    const [before, now] = [me?.account, who.account];
+    if (!before || before.id !== now?.id || who.switch_number !== me?.switch_number) return startOver();
+    me = who;
+    if (!seesLess(before, now)) return;
+    // At once: the answers without what is hidden now can take long, or never come.
+    forgetAll();
+    reload();
+  });
+  // Until this is known, the screen may show what they may not see any more.
+  if (problem) setTimeout(() => during === visit && void lookWhoIsHere(), 5_000);
+}
+
+/** Something may be hidden now that wasn't before. */
+const seesLess = (before: Account, now: Account) =>
+  now.role !== "admin" &&
+  (before.role !== now.role ||
+    (now.rating_cap ?? Infinity) < (before.rating_cap ?? Infinity) ||
+    before.libraries.some((id) => !now.libraries.includes(id)));
+
+/**
+ * Someone else is here: nothing on this screen is theirs. Nor is an address with more than the name of a page
+ * in it: that is the film or the search of whoever was here before, and a film would start by itself.
+ */
+function startOver() {
+  if (/^\/[\w-]*$/.test(location.pathname) && !location.search) location.reload();
+  else location.replace(START);
+}
+
 function end() {
   visit += 1;
-  for (const forget of forgets) forget();
+  if (me) {
+    last = idOf(me);
+    forgetAll();
+  }
   stopUpdates();
   me = undefined;
   isLost = false;
@@ -211,11 +255,15 @@ async function signedOut() {
   await goto(signInAddress(location.pathname + location.search + location.hash));
 }
 
-/** Takes in who just signed in, and goes to the page that was asked for before. */
-export async function enter(who: Promise<Me>, next: string | null = null) {
-  begin(await who);
+/** What comes after `?` in the address of the sign-in page. */
+type Asked = Pick<URLSearchParams, "get">;
+
+/** Takes in who just signed in, and goes to the page that the sign-in page was `asked` for. */
+export async function enter(who: Promise<Me>, asked: Asked = new URLSearchParams()) {
+  const here = await who;
+  begin(here);
   // It refuses an address no page has, such as one from before an update.
-  await goto(insideAddress(next)).catch(() => goto(START));
+  await goto(nextFor(here, asked)).catch(() => goto(START));
 }
 
 export async function signOut() {
@@ -224,8 +272,19 @@ export async function signOut() {
   await goto("/sign-in");
 }
 
-const signInAddress = (next: string) =>
-  next === START ? "/sign-in" : `/sign-in?next=${encodeURIComponent(next)}`;
+const idOf = ({ account, household }: Me) => (account ?? household)?.id;
+
+/** With whose page it was, when that is known. In the address, so that it is still there after a reload. */
+function signInAddress(next: string) {
+  if (next === START) return "/sign-in";
+  return `/sign-in?next=${encodeURIComponent(next)}${last ? `&for=${last}` : ""}`;
+}
+
+/** The page that was asked for before, unless someone else did: their film or search is nobody else's. */
+function nextFor(who: Me, asked: Asked) {
+  const whose = asked.get("for");
+  return whose && whose !== idOf(who) ? START : insideAddress(asked.get("next"));
+}
 
 /** `next` comes from the address, which anyone can write in a link: it never leads to another website. */
 function insideAddress(next: string | null) {
@@ -266,5 +325,5 @@ export async function needSignIn(url: URL) {
 export async function needNobody(url: URL) {
   const [setup, isKnown] = await Promise.all([ask((client) => client.getSetup()), isSignedIn()]);
   if (setup.open) redirect(307, "/set-up");
-  if (isKnown) redirect(307, insideAddress(url.searchParams.get("next")));
+  if (isKnown) redirect(307, nextFor(me!, url.searchParams));
 }
