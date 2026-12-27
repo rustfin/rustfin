@@ -12509,6 +12509,40 @@
                 "$ref": "#/components/schemas/FfmpegProblem"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A folder of a library can't be reached, or everything in it was suddenly gone. There is one warning for\neach. It goes away when a look finds films in it again, or when an admin says that it really is empty.",
+            "required": [
+              "library_id",
+              "library",
+              "path",
+              "since",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "folder_offline"
+                ]
+              },
+              "library": {
+                "type": "string"
+              },
+              "library_id": {
+                "type": "string",
+                "description": "The library's ID."
+              },
+              "path": {
+                "type": "string"
+              },
+              "since": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The look that found it."
+              }
+            }
           }
         ],
         "description": "What is wrong. Times are milliseconds since 1970."

@@ -68,4 +68,12 @@ export type WarningKind = {
 } | {
   kind: 'ffmpeg_missing';
   problem: FfmpegProblem;
+} | {
+  kind: 'folder_offline';
+  library: string;
+  /** The library's ID. */
+  library_id: string;
+  path: string;
+  /** The look that found it. */
+  since: number;
 };
