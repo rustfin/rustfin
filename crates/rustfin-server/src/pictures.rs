@@ -465,11 +465,11 @@ mod tests {
         // Green in the middle, with red at both sides.
         let picture = "drawbox=x=iw/3:w=iw/3:h=ih:c=0x00c000:t=fill";
         for (name, source, more) in [
-            // The first third is black, and so is what is at a fifth.
+            // Most of it is black, and so is what is at a fifth.
             (
                 "Dark (2001).mp4",
                 format!(
-                    "color=red:s=640x360:d=20,{picture},drawbox=c=black:t=fill:w=iw:h=ih:enable='lt(t,7)'"
+                    "color=red:s=640x360:d=20,{picture},drawbox=c=black:t=fill:w=iw:h=ih:enable='lt(t,14)'"
                 ),
                 &["-g", "25"][..],
             ),

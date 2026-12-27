@@ -1510,6 +1510,11 @@ mod tests {
         assert_eq!(home.offline().await, [""; 0]);
         // One that nobody confirmed isn't read.
         home.sql("UPDATE library_folders SET confirmed = 0").await;
+        fs::rename(&home.folder, home.server.media().join("not here")).unwrap();
+        home.look().await;
+        let offline = "SELECT path FROM library_folders WHERE offline_since > 0";
+        assert_eq!(home.list(offline).await, [""; 0]);
+        fs::rename(home.server.media().join("not here"), &home.folder).unwrap();
         home.add("Heat (1995).mkv", b"heat");
         home.look().await;
         assert_eq!(home.list("SELECT name FROM titles").await, ["Alien"]);
@@ -1754,8 +1759,7 @@ mod tests {
         assert_eq!(ask_disk("/stuck", short, wait).await, None);
         // Not even asked, and others are.
         let long = Duration::from_secs(1000);
-        let never = async { unreachable!("that would be one more thread") };
-        assert_eq!(ask_disk::<()>("/stuck", long, never).await, None);
+        assert_eq!(ask_disk("/stuck", long, async { 1 }).await, None);
         assert_eq!(ask_disk("/fine", long, async { 1 }).await, Some(1));
         answer.send(()).unwrap();
         // A test that hangs here has failed.

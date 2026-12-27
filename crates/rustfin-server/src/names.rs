@@ -30,14 +30,14 @@ const FIRST_YEAR: i32 = 1888;
 macro_rules! pattern {
     ($name:ident, $($text:expr),+ $(,)?) => {
         static $name: LazyLock<Regex> =
-            // Without the tables for other letters, which the crate is built without. `(?u-i:...)` is for what can
-            // be any sign.
+            // Only plain letters have an upper case: the crate is built without the tables for others.
+            // `(?u-i:...)` is for what can be any sign.
             LazyLock::new(|| Regex::new(concat!("(?i-u)", $($text),+)).expect("it is tested"));
     };
 }
 
 /// Folders and endings of what comes beside a film.
-const EXTRAS: [&str; 13] = [
+const EXTRAS: [&str; 12] = [
     "behind the scenes",
     "bonus",
     "deleted scenes",
@@ -50,7 +50,6 @@ const EXTRAS: [&str; 13] = [
     "special features",
     "trailer",
     "trailers",
-    "trailer park",
 ];
 /// The same, but someone can also keep films in one: only inside another folder.
 const EXTRAS_INSIDE: [&str; 6] = ["interviews", "other", "others", "scenes", "short", "shorts"];
@@ -87,7 +86,7 @@ pattern!(
 pattern!(
     LOOSE,
     r"^(?:the +)?(?:",
-    r"extended|unrated|uncut|uncensored|remastered|restored|theatrical|director|final cut|special|ultimate|collector",
+    r"extended|full movie|480|576|720|1080|2160|unrated|uncut|uncensored|remastered|restored|theatrical|director|final cut|special|ultimate|collector",
     r"|criterion|anniversary|\d+th anniversary|imax|open matte|colou?ri[sz]ed|proper|repack|rerip|multi|dual|internal|limited|complete",
     r"|(?:sub|dub)(?:s|bed|titulado)?\b|vost|hd|sd|dvd|bd|br|web|cam|ts|tc|r5|dl|dc|3d|h?-?sbs|nf|cd|part|pt|disc|disk|edition|cut|version|retail|read ?nfo",
     r"|german|french|truefrench|vff?|vostfr|italian|ita|spanish|castellano|latino|espa|esp|english|eng|en|hindi|tamil|telugu",
@@ -101,7 +100,7 @@ pattern!(
     r"director(?u-i:['’])?s(?u-i:['’])? +(?:cut|edition|version)|final +cut|(?:extended|theatrical|unrated)(?: +(?:director(?u-i:['’])?s +)?(?:cut|edition|version|release))?",
     r"|(?:digitally +)?(?:remastered|restored)(?: +(?:edition|version))?",
     r"|(?:\d+(?:st|nd|rd|th) +)?(?:special|ultimate|collector(?u-i:['’])?s|anniversary|limited|deluxe)(?: +(?:collector(?u-i:['’])?s|extended))? +edition",
-    r"|criterion(?: +(?:collection|edition))?|imax(?: +(?:edition|enhanced))?|open +matte|proper|repack|rerip|multi|dual +audio",
+    r"|criterion(?: +(?:collection|edition))?|imax(?: +(?:edition|enhanced))?|open +matte|full +movie|hd|1080|2160|proper|repack|rerip|multi|dual +audio",
     r")[)\]} ]*$"
 );
 
@@ -122,7 +121,7 @@ pattern!(
 // Also in the names of films, so only behind the year, or at the end and written like this.
 pattern!(
     PART_AT_END,
-    r"[-. (\[]+(?:part|pt)([1-9]\d?)[)\]]?$|[-. (\[]+([1-9]) ?of ?[2-9][)\]]?$"
+    r"[-. (\[]+(?:part|pt)([1-9]\d?)[)\]]?$|[-. (\[]+(?:(?:part|pt)[-. ]?)?([1-9]) ?of ?[2-9][)\]]?$"
 );
 pattern!(
     PART_BEHIND,
@@ -189,7 +188,7 @@ pub fn read(paths: &[&Path], this_year: i32) -> Vec<Option<Name>> {
     }
     let join = |(stem, file, around): (Cow<str>, Name, Around)| {
         let is_alone = inside[around.path].len() < 2;
-        join(&stem, file, &around, is_alone)
+        join(&stem, file, &around, is_alone, this_year)
     };
     files.into_iter().map(|file| file.map(join)).collect()
 }
@@ -239,7 +238,7 @@ impl<'a> Around<'a> {
     }
 }
 
-fn join(stem: &str, file: Name, around: &Around, is_alone: bool) -> Name {
+fn join(stem: &str, file: Name, around: &Around, is_alone: bool, this_year: i32) -> Name {
     let folder = &around.name;
     let part = file.part.or(around.part);
     let (folded, folder_folded) = (fold(&file.name), fold(&folder.name));
@@ -262,11 +261,12 @@ fn join(stem: &str, file: Name, around: &Around, is_alone: bool) -> Name {
         name.tmdb_id = name.tmdb_id.or(folder.tmdb_id);
     }
     // A folder for each year.
-    if name.year.is_none() && name.name != folder.name && YEARS.is_match(&folder.name) {
-        name.year = folder.name.parse().ok();
+    if name.year.is_none() && name.name != folder.name {
+        let year = folder.name.parse().ok();
+        name.year = year.filter(|year| (FIRST_YEAR..=this_year + 1).contains(year));
     }
     if name.name.is_empty() {
-        name.name = plain(stem).split_whitespace().collect::<Vec<_>>().join(" ");
+        name.name = with_single_spaces(&plain(stem));
     }
     if name.name.is_empty() {
         name.name = "?".to_owned();
@@ -305,6 +305,10 @@ fn plain(text: &str) -> String {
         c => c,
     });
     plain.collect()
+}
+
+fn with_single_spaces(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn has_word(text: &str) -> bool {
@@ -428,7 +432,7 @@ fn split(text: &str, this_year: i32) -> Name {
         name = format!("{} {}", &found[2], &found[1]);
     }
     Name {
-        name: PART_JOINED.replace(&name, "$1 $2").into_owned(),
+        name: with_single_spaces(&PART_JOINED.replace(&name, "$1 $2")),
         year: year.map(|(_, year)| *year),
         part,
         tmdb_id: None,
@@ -518,8 +522,7 @@ fn clean(name: &str, is_cut: bool) -> String {
     } else {
         name.to_owned()
     };
-    let words: Vec<&str> = name.split_whitespace().collect();
-    words.join(" ").trim_matches(is_sign).to_owned()
+    with_single_spaces(&name).trim_matches(is_sign).to_owned()
 }
 
 #[cfg(test)]
@@ -595,6 +598,9 @@ mod tests {
         ("[1080p] The Matrix (1999).mkv", "The Matrix", 1999, 0, 0),
         ("www.example.com - The Matrix (1999).mkv", "The Matrix", 1999, 0, 0),
         ("[ www.example.com ] - The.Matrix.1999.1080p.mkv", "The Matrix", 1999, 0, 0),
+        ("The.Matrix.1999.1080.mkv", "The Matrix", 1999, 0, 0),
+        ("the matrix 1999 full movie hd.mp4", "the matrix", 1999, 0, 0),
+        ("The Matrix (HD).mp4", "The Matrix", 0, 0, 0),
         ("Movie Title.2010.1080p.BluRay.mkv", "Movie Title", 2010, 0, 0),
         ("Sneakers.1992.mkv", "Sneakers", 1992, 0, 0),
         // Editions are the same film.
@@ -749,6 +755,7 @@ mod tests {
         ("Matrix/2) The Matrix Reloaded (2003).mkv", "The Matrix Reloaded", 2003, 0, 0),
         ("Bond/007 - Goldfinger (1964).mkv", "Goldfinger", 1964, 0, 0),
         ("1999/The Matrix.mkv", "The Matrix", 1999, 0, 0),
+        ("2049/The Matrix.mkv", "The Matrix", 0, 0, 0),
         ("Movies 2019/Parasite.mkv", "Parasite", 0, 0, 0),
         ("Kids 2015/Frozen.mkv", "Frozen", 0, 0, 0),
         ("Movies (2019)/Parasite.mkv", "Parasite", 0, 0, 0),
@@ -781,6 +788,7 @@ mod tests {
         ("Das Boot (1981) pt 2.mkv", "Das Boot", 1981, 2, 0),
         ("Das Boot-part2.mkv", "Das Boot", 0, 2, 0),
         ("Das Boot (1981) (1 of 2).mkv", "Das Boot", 1981, 1, 0),
+        ("Das Boot Part 1 of 2.avi", "Das Boot", 0, 1, 0),
         ("Das Boot 2of2.avi", "Das Boot", 0, 2, 0),
         ("Dune Part Two (2024).mkv", "Dune Part Two", 2024, 0, 0),
         ("Deathly Hallows Part 1 (2010).mkv", "Deathly Hallows Part 1", 2010, 0, 0),
