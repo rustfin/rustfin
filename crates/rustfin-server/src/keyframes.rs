@@ -359,10 +359,7 @@ fn nonsense() -> io::Error {
 
 /// A piece of the index, only if it can be one: the file says how large it is, and can lie.
 fn read(film: &File, at: u64, length: u64) -> io::Result<Vec<u8>> {
-    let end = at.checked_add(length);
-    if length > LARGEST_INDEX
-        || end.is_none_or(|end| film.metadata().is_ok_and(|is| is.len() < end))
-    {
+    if length > LARGEST_INDEX {
         return Err(nonsense());
     }
     let mut bytes = vec![0; length as usize];
@@ -724,7 +721,7 @@ mod tests {
         // Pictures before a keyframe that also need what comes after it.
         film(&path("open.mp4"), &["-x264-params", "open-gop=1"]);
         film(&path("open.mkv"), &["-x264-params", "open-gop=1"]);
-        // One that says other times than the film has: a second later from the middle on.
+        // One that says other times than the film has: a second later in the middle.
         let mut lies = fs::read(path("good.mkv")).unwrap();
         let cues = lies
             .windows(4)
@@ -733,13 +730,15 @@ mod tests {
         let mut changed = 0;
         for at in cues..lies.len() - 5 {
             // A time of three bytes, for the video track.
-            if lies[at..at + 2] == [0xb3, 0x83] && number(&lies[at + 2..at + 5]) > 66_000 {
+            if lies[at..at + 2] == [0xb3, 0x83]
+                && (66_000..90_000).contains(&number(&lies[at + 2..at + 5]))
+            {
                 let later = number(&lies[at + 2..at + 5]) + 1000;
                 lies[at + 2..at + 5].copy_from_slice(&later.to_be_bytes()[5..]);
                 changed += 1;
             }
         }
-        assert!(changed > 10);
+        assert!(changed > 5);
         fs::write(path("lies.mkv"), lies).unwrap();
         for name in [
             "far.mkv",
@@ -758,7 +757,7 @@ mod tests {
         }
     }
 
-    /// Whatever is in the file: an answer or an error, and never more memory than the file is large.
+    /// Whatever is in the file: an answer or an error, and never more memory than `LARGEST_INDEX`.
     #[test]
     fn a_made_up_index_does_no_harm() {
         let folder = tempfile::tempdir().unwrap();
@@ -788,5 +787,15 @@ mod tests {
             }
         }
         assert!(list(&File::open("/dev/null").unwrap(), 0).is_err());
+        // An index that goes on to the end of a file without end.
+        let path = folder.path().join("endless.mp4");
+        fs::write(&path, b"\0\0\0\0moov").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(1 << 42)
+            .unwrap();
+        assert!(list(&File::open(&path).unwrap(), 0).is_err());
     }
 }

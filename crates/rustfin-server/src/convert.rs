@@ -446,6 +446,9 @@ impl Plan {
                 };
                 add(&["-map", &from, "-af", &filters]);
                 add(&["-c:a", "aac", "-b:a", "192k"]);
+                // Pictures wait for their sound, however long. Otherwise a copied picture runs ahead where the film has
+                // no sound to read, and the silence comes parts too late.
+                add(&["-max_interleave_delta", "0"]);
             }
         }
         let next = first + 1..self.parts().min(first + MOST_PARTS);
@@ -1503,7 +1506,7 @@ mod tests {
             );
             let last = seen.pictures[seen.pictures.len() - 1].0;
             assert!(
-                (-0.002..0.1).contains(&(end - last)),
+                (0.01..0.1).contains(&(end - last)),
                 "{name} ends at {last}, not {end}"
             );
             // When the sound is longer, the last picture stays.
