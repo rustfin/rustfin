@@ -390,7 +390,8 @@ impl Plan {
                     "-force_key_frames",
                 ]);
                 add(&[&format!(
-                    "expr:gte(n,ceil((n_forced+{part})*{in_part}/{of})-{skipped})"
+                    "expr:gte(n,ceil((n_forced+{part})*{in_part}/{of})-{skipped})*lt(n_forced+{part},{})",
+                    self.parts()
                 )]);
                 add(&["-frames:v", &(pictures - skipped).to_string()]);
             }
@@ -1098,7 +1099,7 @@ mod tests {
                 name: "film.mkv",
                 size: "320x180",
                 rate: "24",
-                seconds: 21.4,
+                seconds: 25.4,
                 video: "null",
                 sound: Some((0.0, f64::MAX)),
                 how: &[],
@@ -1310,6 +1311,7 @@ mod tests {
         /// When each piece of sound begins, and how many there are.
         sound: Vec<f64>,
         size: (u64, u64),
+        keyframes: usize,
     }
 
     fn output(program: PathBuf, args: &[&str]) -> Vec<u8> {
@@ -1342,9 +1344,11 @@ mod tests {
             "-select_streams",
             "v",
             "-show_entries",
-            "frame=pts_time,width,height",
+            "frame=pts_time,width,height,key_frame",
         ]);
         let shown = times(&said["frames"]);
+        let frames = said["frames"].as_array().unwrap().iter();
+        let keyframes = frames.filter(|frame| frame["key_frame"] == 1).count();
         let first = &said["frames"][0];
         let size = (
             first["width"].as_u64().unwrap(),
@@ -1386,6 +1390,7 @@ mod tests {
             beeps,
             sound: times(&sound["packets"]),
             size,
+            keyframes,
         }
     }
 
@@ -1417,8 +1422,7 @@ mod tests {
                 "{name}: {cuts:?}"
             );
             let last = cuts[parts] - cuts[parts - 1];
-            let is_short = (1.0..3.0).contains(&last) || self.way == "sound" && last > 1.0;
-            assert!(is_short, "{name}: a short one at the end: {cuts:?}");
+            assert!(last > 1.0, "{name}: a short one at the end: {cuts:?}");
 
             let mut all = BTreeMap::new();
             // From the start, then far away, back, and on from there into what another start has made.
@@ -1449,6 +1453,12 @@ mod tests {
                 |(a, b)| a.parse::<f64>().unwrap() / b.parse::<f64>().unwrap(),
             );
             assert_eq!(seen.size, self.size, "{name}");
+            // Safari's engine never shows a part with another one at its very end.
+            assert!(
+                self.way == "sound" || seen.keyframes == 1,
+                "{name}: {}",
+                seen.keyframes
+            );
             let first = seen.pictures[0].0;
             assert!(
                 (first - start).abs() < 0.002,
@@ -1616,7 +1626,7 @@ mod tests {
             ..Check::default()
         };
 
-        // The sound begins later than the picture.
+        // The sound begins later than the picture, and the last part is a longer one.
         let how = [
             "-c:v",
             "libsvtav1",
@@ -1628,6 +1638,8 @@ mod tests {
             "flac",
         ];
         let clip = Clip {
+            // Half a second more than six parts.
+            seconds: 24.5,
             rate: "25",
             sound: Some((2.5, f64::MAX)),
             how: &how,
