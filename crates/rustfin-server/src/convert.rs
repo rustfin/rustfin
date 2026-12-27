@@ -1953,6 +1953,53 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_part_is_whole_when_ffmpeg_says_that_it_is_ready() {
+        let folder = tempfile::tempdir().unwrap();
+        let how = [&X264[..], &["-g", "10", "-c:a", "aac"]].concat();
+        let film = Clip {
+            size: "64x36",
+            rate: "10",
+            seconds: 600.0,
+            how: &how,
+            ..Clip::default()
+        };
+        let film = film.make(folder.path());
+        let server = TestServer::with_ffmpeg().await;
+        // Copied, because that is so fast that the first look comes in time.
+        let keyframes = (0..150).map(|part| part * PART).collect();
+        let about = look_into(&film);
+        let plan = Plan::new(
+            Way::Sound,
+            &about.tracks,
+            "",
+            about.duration_ms,
+            Some(keyframes),
+        );
+        let parts = folder.path().join("parts");
+        fs::create_dir(&parts).unwrap();
+        let (before, after) = plan.unwrap().arguments(0, &parts, 4);
+        let before: Vec<&str> = before.iter().map(String::as_str).collect();
+        let film = fs::File::open(film).unwrap();
+        let ffmpeg = &server.app.ffmpeg;
+        let mut command = ffmpeg
+            .command(Program::Ffmpeg, film, 1 << 30, &before)
+            .unwrap();
+        let mut running = command.args(after).stdout(Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(running.stdout.take().unwrap()).lines();
+        let mut sizes = Vec::new();
+        let size = |part: &Path| fs::metadata(part).unwrap().len();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let part = parts.join(line.split(',').next().unwrap());
+            sizes.push((size(&part), part));
+        }
+        assert!(running.wait().await.unwrap().success());
+        assert_eq!(sizes.len(), 150);
+        for (seen, part) in sizes {
+            assert_eq!(seen, size(&part), "{part:?}");
+        }
+    }
+
     #[test]
     fn a_plan_is_never_endless() {
         let plan = |change: fn(&mut Tracks), duration| {
