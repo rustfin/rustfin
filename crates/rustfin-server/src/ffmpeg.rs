@@ -9,7 +9,9 @@ use std::{
     time::Duration,
 };
 
+use data_encoding::HEXLOWER;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 use utoipa::ToSchema;
 
@@ -87,6 +89,7 @@ pub struct Ffmpeg {
 struct Programs {
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
+    id: String,
 }
 
 impl Ffmpeg {
@@ -115,6 +118,11 @@ impl Ffmpeg {
     /// Whether films can be looked into and converted.
     pub fn is_found(&self) -> bool {
         self.found.is_ok()
+    }
+
+    /// Another one for every other build of ffprobe: what one can't read, the next maybe can.
+    pub fn id(&self) -> Option<&str> {
+        self.found.as_ref().ok().map(|programs| &*programs.id)
     }
 
     pub fn problem(&self) -> Option<Problem> {
@@ -190,15 +198,18 @@ fn bare(program: &Path, memory: u64) -> Command {
 }
 
 async fn check(ffmpeg: PathBuf) -> Result<Programs, Problem> {
-    let programs = Programs {
+    let mut programs = Programs {
         ffprobe: ffmpeg.with_file_name("ffprobe"),
         ffmpeg,
+        id: String::new(),
     };
     for program in [&programs.ffmpeg, &programs.ffprobe] {
         let said = ask(program, "-version").await?;
         if version(&said).ok_or(Problem::NotFound)? < OLDEST {
             return Err(Problem::TooOld);
         }
+        // Also how it was built, and the versions of its libraries. In the end that of ffprobe.
+        programs.id = HEXLOWER.encode(&Sha256::digest(&said)[..8]);
     }
     for (list, needed) in [("-filters", &FILTERS[..]), ("-encoders", &ENCODERS)] {
         let said = ask(&programs.ffmpeg, list).await?;

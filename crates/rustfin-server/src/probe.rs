@@ -296,6 +296,8 @@ pub struct Subtitles {
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+    use serde_json::json;
+
     use super::*;
     use crate::{
         settings::Http,
@@ -429,6 +431,25 @@ mod tests {
             look(Duration::from_secs(1000)).await,
             Some(Some(Broken::Unreadable))
         );
+        // More than any film has. The format says how much memory it got, in KiB.
+        let stream = |kind| json!({"codec_type": kind, "tags": {"title": "a".repeat(1000)}});
+        let streams: Vec<_> = ["audio", "subtitle"]
+            .into_iter()
+            .flat_map(|kind| vec![stream(kind); 300])
+            .collect();
+        let said = json!({"format": {"format_name": "MEMORY"}, "streams": streams}).to_string();
+        fs::write(path("said"), said).unwrap();
+        let said = path("said").display().to_string();
+        answer(&format!("/bin/sed \"s/MEMORY/$(ulimit -d)/\" {said}"));
+        let film = File::open(path("film")).unwrap();
+        let film = look_into(&ffmpeg, film, Duration::from_secs(1000)).await;
+        let Inside {
+            container, tracks, ..
+        } = film.unwrap().ok().unwrap();
+        assert_eq!(container, (256 * 1024).to_string());
+        assert_eq!((tracks.audio.len(), tracks.subtitles.len()), (200, 200));
+        assert_eq!(tracks.audio[0].title, Some("a".repeat(200)));
+
         // One that doesn't start says nothing about the film.
         fs::remove_file(path("ffprobe")).unwrap();
         assert_eq!(look(LONGEST).await, None);

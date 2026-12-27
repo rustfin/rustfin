@@ -59,6 +59,8 @@ CREATE TABLE files (
     duration_ms INTEGER,
     tracks TEXT CHECK (json_valid(tracks)),       -- `Tracks` in `probe.rs`, as JSON
     broken TEXT,                 -- why ffprobe can't read it, as a code. None: it can
+    -- Which FFmpeg says so for good (`Ffmpeg::id`). None: the next look asks again, as any other FFmpeg does
+    broken_by TEXT,
     keyframes TEXT CHECK (json_valid(keyframes)), -- filled when it is first needed, as JSON
     sound_ms INTEGER,            -- how long the first sound goes on, filled when it is first needed
     missing_since INTEGER,       -- none: it was there at the last look

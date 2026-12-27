@@ -3283,7 +3283,7 @@
     "/v1/libraries/{id}/look": {
       "post": {
         "summary": "Look for new, changed and missing films. For admins.",
-        "description": "The server also does this every hour. It looks through all libraries, one after another, and one that\nhasn't changed takes a moment.",
+        "description": "The server also does this every hour. It looks through all libraries, one after another, and one that\nhasn't changed takes a moment. Only when an admin asks does it also try the files again that FFmpeg\ncouldn't read.",
         "operationId": "lookThroughLibrary",
         "parameters": [
           {

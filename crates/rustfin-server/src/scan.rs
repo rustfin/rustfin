@@ -152,6 +152,8 @@ struct Known {
     size: i64,
     modified_at: i64,
     fingerprint: Option<String>,
+    broken: Option<Broken>,
+    /// By this FFmpeg, or by any that could read it.
     is_looked_into: bool,
     is_missing: bool,
     /// Of its title.
@@ -188,10 +190,11 @@ async fn look(app: &App, library: &str) -> Result<bool> {
     }
     let known: Vec<Known> = sqlx::query_as(
         "SELECT f.id, f.folder, f.path, f.size, f.modified_at, f.fingerprint,
-             f.tracks IS NOT NULL OR f.broken IS NOT NULL AS is_looked_into,
+             f.broken, f.tracks IS NOT NULL OR ifnull(f.broken_by = ?, 0) AS is_looked_into,
              f.missing_since IS NOT NULL AS is_missing, t.key, t.match = 'matched' AS is_matched
          FROM files f JOIN titles t ON t.id = f.title_id WHERE f.library_id = ?",
     )
+    .bind(app.ffmpeg.id())
     .bind(library)
     .fetch_all(&app.db)
     .await?;
@@ -678,7 +681,8 @@ async fn look_into_new(
 }
 
 fn is_recent(app: &App, modified_at: i64) -> bool {
-    (0..RECENT).contains(&(app.clock.now() - modified_at))
+    // The clock of a network disk can be a bit ahead.
+    (-RECENT..RECENT).contains(&(app.clock.now() - modified_at))
 }
 
 enum Looked {
@@ -796,9 +800,12 @@ async fn save_seen(
         if !folders.contains(&found.folder) {
             continue;
         }
-        // Nobody could read it before either.
-        has_news |= seen.fingerprint.is_some()
-            || known.is_none_or(|known| known.fingerprint.is_some() || known.is_missing);
+        // It couldn't be read before, and still can't.
+        let is_as_before = known.is_some_and(|known| {
+            let is_same = known.fingerprint == seen.fingerprint && !known.is_missing;
+            is_same && matches!(seen.inside, What::Read(Err(why)) if known.broken == Some(why))
+        });
+        has_news |= !is_as_before;
         let file = match (&seen.inside, known) {
             (What::Moved(id), _) => id.clone(),
             (_, Some(known)) => known.id.clone(),
@@ -835,13 +842,16 @@ async fn save_seen(
             };
             let tracks = inside.as_ref().map(|inside| types::Json(&inside.tracks));
             sqlx::query(
-                "UPDATE files SET container = ?, duration_ms = ?, tracks = ?, broken = ?, keyframes = NULL
+                "UPDATE files SET container = ?, duration_ms = ?, tracks = ?, broken = ?, broken_by = ?,
+                     keyframes = NULL
                  WHERE id = ?",
             )
             .bind(inside.as_ref().map(|inside| &*inside.container))
             .bind(inside.as_ref().and_then(|inside| inside.duration_ms))
             .bind(tracks)
             .bind(broken)
+            // All others can be the machine's fault, which was busy or may not read it.
+            .bind(app.ffmpeg.id().filter(|_| broken == Some(Broken::Unreadable)))
             .bind(&file)
             .execute(&mut *db)
             .await?;
@@ -1206,17 +1216,18 @@ mod tests {
     }
 
     /// In the place of the real ffprobe, for what it does while a film is looked into. `$film` is its path, and
-    /// `$home` the folder with the programs.
+    /// `$home` the folder with the programs. What is in a file `version` there makes it another version.
     async fn made_up_ffprobe(server: &mut TestServer, folder: &Path, script: &str) {
         let real = testing::ffmpeg();
         symlink(&real, folder.join("ffmpeg")).unwrap();
         let real = real.with_file_name("ffprobe");
         let script = format!(
-            "#!/bin/sh\n[ \"$1\" != -version ] || exec {} -version\nPATH=/usr/bin:/bin\nhome={}\n\
+            "#!/bin/sh\nPATH=/usr/bin:/bin\nhome={}\n\
+             [ \"$1\" != -version ] || {{ {} -version; cat \"$home/version\"; exit 0; }}\n\
              film=$(readlink /proc/$$/fd/0)\n{script}\n\
              echo '{{\"format\": {{\"format_name\": \"mov\"}}, \"streams\": [{{\"codec_type\": \"audio\"}}]}}'\n",
-            real.display(),
-            folder.display()
+            folder.display(),
+            real.display()
         );
         fs::write(folder.join("ffprobe"), script).unwrap();
         fs::set_permissions(folder.join("ffprobe"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -1225,6 +1236,8 @@ mod tests {
         let ffmpeg = Ffmpeg::find(&settings).await;
         assert_eq!(ffmpeg.problem(), None);
         server.app.ffmpeg = Arc::new(ffmpeg);
+        let (db, app) = (server.app.db.clone(), server.app.clone());
+        server.router = crate::http::router(db, app, Vec::new());
     }
 
     #[tokio::test]
@@ -1453,15 +1466,67 @@ mod tests {
         assert_eq!(json!(watched[0]), titles[1]["id"]);
 
         // What is beside a file can change its name too, as long as nothing is known about the film.
-        home.add("Best (1999)/one.mkv", b"one");
+        for folder in ["Best (1999)", "Known (2001)"] {
+            home.add(&format!("{folder}/one.mkv"), folder.as_bytes());
+        }
         home.look().await;
-        assert!(home.films().await.contains(&"Best 1999".to_owned()));
-        home.add("Best (1999)/two.mkv", b"two");
+        for name in ["Best 1999", "Known 2001"] {
+            assert!(home.films().await.contains(&name.to_owned()));
+        }
+        home.sql(
+            "UPDATE titles SET match = 'matched', tmdb_id = 1, age_rating = 6 WHERE year = 2001",
+        )
+        .await;
+        for folder in ["Best (1999)", "Known (2001)"] {
+            home.add(&format!("{folder}/two.mkv"), b"two");
+        }
+        // Also when there is another copy in its place.
+        home.add("Known (2001)/one.mkv", b"a better one");
         home.look().await;
-        assert_eq!(
-            home.films().await,
-            ["Alien 1979", "Aliens 1986", "one", "two"]
-        );
+        let expected = [
+            "Alien 1979",
+            "Aliens 1986",
+            "Known 2001",
+            "one",
+            "two",
+            "two",
+        ];
+        assert_eq!(home.films().await, expected);
+        let known = "SELECT name FROM titles WHERE match = 'matched' AND age_rating = 6";
+        assert_eq!(home.list(known).await, ["Known"]);
+    }
+
+    /// A film comes back, and a copy of it is somewhere else now. One of the two would lose its place.
+    #[tokio::test]
+    async fn a_copy_of_a_film_that_is_back_has_not_moved() {
+        let home = Home::new().await;
+        home.add("Alien (1979).mkv", b"alien");
+        // So that the folder is never empty.
+        home.add("Heat (1995).mkv", b"heat");
+        home.look().await;
+        let files = "SELECT id FROM files WHERE path LIKE '%/Alien (1979).mkv'";
+        let first =
+            "SELECT id FROM files WHERE path LIKE '%/Alien%' AND path NOT LIKE '%/Copies/%'";
+        let id = home.list(first).await;
+        // At its place is the same again, and then something else.
+        let away = home.server.media().join("away.mkv");
+        for is_same in [true, false] {
+            fs::rename(home.path("Alien (1979).mkv"), &away).unwrap();
+            home.look().await;
+            assert_eq!(home.films().await, ["Heat 1995"]);
+            fs::rename(&away, home.path("Alien (1979).mkv")).unwrap();
+            if !is_same {
+                home.add("Alien (1979).mkv", b"another alien");
+            }
+            home.add("Copies/Alien (1979).mkv", b"alien");
+            home.look().await;
+            assert_eq!(home.list(files).await.len(), 2);
+            assert_eq!(home.list(first).await, id);
+            assert_eq!(home.films().await, ["Alien 1979", "Heat 1995"]);
+            fs::remove_dir_all(home.path("Copies")).unwrap();
+            home.sql("DELETE FROM files WHERE path LIKE '%/Copies/%'")
+                .await;
+        }
     }
 
     #[tokio::test]
@@ -1514,7 +1579,12 @@ mod tests {
         assert_eq!(home.films().await, [""; 0]);
         assert_eq!(home.offline().await, [""; 0]);
         // One that nobody confirmed isn't read.
-        home.sql("UPDATE library_folders SET confirmed = 0").await;
+        // Nor is it a warning, if it was away before: its library says that someone has to confirm it.
+        home.sql("UPDATE library_folders SET confirmed = 0, offline_since = 1")
+            .await;
+        assert_eq!(home.offline().await, [""; 0]);
+        home.sql("UPDATE library_folders SET offline_since = NULL")
+            .await;
         fs::rename(&home.folder, home.server.media().join("not here")).unwrap();
         home.look().await;
         let offline = "SELECT path FROM library_folders WHERE offline_since > 0";
@@ -1601,6 +1671,14 @@ mod tests {
         assert!(home.look().await);
         assert_eq!(home.films().await, ["Alien 1979"]);
         assert_eq!(home.list(tracks).await, ["h2642000-"]);
+        // The same when the clock of its disk is a bit ahead.
+        let ahead = std::time::SystemTime::now() + Duration::from_secs(30);
+        let file = File::options()
+            .write(true)
+            .open(home.path("Heat (1995).mp4"));
+        file.unwrap().set_modified(ahead).unwrap();
+        assert!(home.look().await);
+        assert_eq!(home.films().await, ["Alien 1979"]);
         home.add_now("Heat (1995).mp4", &film);
         // It is whole, but the server can't know that this was all.
         assert!(home.look().await);
@@ -1649,6 +1727,84 @@ mod tests {
         home.look().await;
         assert_eq!(home.films().await, ["Alien 1979"]);
         assert_eq!(home.list("SELECT size || '' FROM files").await, ["10"]);
+    }
+
+    /// It can be the machine's fault, or that of its FFmpeg, and not the film's.
+    #[tokio::test]
+    async fn a_film_that_was_called_broken_gets_another_try() {
+        let mut home = Home::new().await;
+        let programs = tempfile::tempdir().unwrap();
+        // Says no as long as there is a file `no`, and counts how often it was asked.
+        let script = "echo >>\"$home/asked\"; [ ! -e \"$home/no\" ] || exit 1";
+        made_up_ffprobe(&mut home.server, programs.path(), script).await;
+        let (no, asked) = (programs.path().join("no"), programs.path().join("asked"));
+        let count = || fs::read(&asked).unwrap_or_default().len();
+        fs::write(&no, "").unwrap();
+        home.add("Alien (1979).mkv", b"alien");
+        assert!(!home.look().await);
+        assert_eq!((home.one().await.1, count()), ("broken".to_owned(), 1));
+        // Each look would take as long as all broken files together.
+        home.sql("DELETE FROM jobs").await;
+        home.look().await;
+        assert_eq!(count(), 1);
+
+        // An admin asks, and it still doesn't work. That is no news.
+        let what = format!("POST /v1/libraries/{}/look", home.library);
+        let ask = async || {
+            home.server
+                .ask(&home.admin, &what, Value::Null)
+                .await
+                .status
+        };
+        assert_eq!(ask().await, 202);
+        home.sql("DELETE FROM jobs").await;
+        home.look().await;
+        home.look().await;
+        assert_eq!((home.one().await.1, count()), ("broken".to_owned(), 2));
+        assert!(!home.is_wanted(tmdb::JOB).await);
+        fs::remove_file(&no).unwrap();
+        home.look().await;
+        assert_eq!((home.one().await.1, count()), ("broken".to_owned(), 2));
+        assert_eq!(ask().await, 202);
+        home.look().await;
+        assert_eq!((home.one().await.1, count()), ("yes".to_owned(), 3));
+
+        // Another FFmpeg can know more.
+        fs::write(&no, "").unwrap();
+        home.add("Heat (1995).mkv", b"heat");
+        home.look().await;
+        home.look().await;
+        assert_eq!(count(), 4);
+        let programs = tempfile::tempdir().unwrap();
+        fs::write(programs.path().join("version"), "newer").unwrap();
+        let script = "[ ! -e \"$home/slow\" ] || { : >\"$home/began\"; exec sleep 1000; }";
+        made_up_ffprobe(&mut home.server, programs.path(), script).await;
+        home.look().await;
+        let can_play = async || {
+            let titles = home.titles().await;
+            let each = titles.iter().map(|title| title["can_play"].clone());
+            each.collect::<Vec<_>>()
+        };
+        assert_eq!(can_play().await, ["yes", "yes"]);
+
+        // It took too long, maybe because the machine was busy: the next look tries it again by itself.
+        let slow = programs.path().join("slow");
+        fs::write(&slow, "").unwrap();
+        home.add("Tron (1982).mkv", b"tron");
+        let (app, library) = (home.server.app.clone(), home.library.clone());
+        let looking = tokio::spawn(async move { look(&app, &library).await.unwrap() });
+        // A test that hangs here has failed.
+        while !programs.path().join("began").exists() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(probe::LONGEST).await;
+        tokio::time::resume();
+        looking.await.unwrap();
+        assert_eq!(can_play().await, ["yes", "yes", "broken"]);
+        fs::remove_file(slow).unwrap();
+        home.look().await;
+        assert_eq!(can_play().await, ["yes"; 3]);
     }
 
     /// Each time ffprobe waits with a new film, and meanwhile something happens.

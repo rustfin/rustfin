@@ -340,7 +340,8 @@ async fn remove(
 /// Look for new, changed and missing films. For admins.
 ///
 /// The server also does this every hour. It looks through all libraries, one after another, and one that
-/// hasn't changed takes a moment.
+/// hasn't changed takes a moment. Only when an admin asks does it also try the files again that FFmpeg
+/// couldn't read.
 #[utoipa::path(
     post,
     path = "/libraries/{id}/look",
@@ -356,6 +357,9 @@ async fn remove(
 async fn look(_by: Admin, State(app): State<App>, Id(id): Id) -> Result<StatusCode, Failure> {
     let mut db = db::change(&app.db).await?;
     name_of(&mut db, &id).await?;
+    sqlx::query("UPDATE files SET broken_by = NULL WHERE broken_by IS NOT NULL")
+        .execute(&mut *db)
+        .await?;
     jobs::want(&mut *db, scan::JOB).await?;
     db.commit().await?;
     app.jobs.start_wanted(scan::JOB);

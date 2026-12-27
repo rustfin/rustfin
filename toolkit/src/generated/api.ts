@@ -1664,7 +1664,8 @@ const confirmEmptyFolder = (id: string,
 
 /**
  * The server also does this every hour. It looks through all libraries, one after another, and one that
- * hasn't changed takes a moment.
+ * hasn't changed takes a moment. Only when an admin asks does it also try the files again that FFmpeg
+ * couldn't read.
  * @summary Look for new, changed and missing films. For admins.
  */
 const lookThroughLibrary = (id: string, options?: CallOptions) =>
