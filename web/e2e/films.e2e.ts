@@ -90,6 +90,12 @@ async function addRobin(app: Client) {
   return added.data.id;
 }
 
+/** Alex again, in a tab where nobody was: a page that was still open would go away by itself just then. */
+async function comeBack(page: Page) {
+  await page.goto("about:blank");
+  await signIn(page);
+}
+
 /** Signs in on the page that is open. */
 async function typeSignIn(page: Page, { name, password }: typeof ROBIN) {
   await field(page, "Name").fill(name);
@@ -582,7 +588,7 @@ test("whoever signs in next starts on the wall, and the same person where they w
   const play = `/play/${ids["Harbour"]}`;
   for (const address of [play, "/?search=harb"]) {
     for (const who of [ROBIN, ALEX]) {
-      await signIn(page);
+      await comeBack(page);
       await page.goto(address);
       if (address === play) await expect(video(page)).toHaveJSProperty("readyState", 4);
       else await expect(films(page)).toHaveCount(1);
@@ -636,14 +642,6 @@ test("a question for the password is only for whoever asked for something that n
   const switchOff = `/v1/accounts/${robin.find(({ name }) => name === "robin")!.id}/switch-off`;
   const sent: string[] = [];
   page.on("request", (request) => request.url().endsWith(switchOff) && sent.push(switchOff));
-  const change = async (who: typeof ROBIN) => {
-    if (!page.url().includes("/sign-in")) await signIn(page, who);
-    else await typeSignIn(page, who);
-    await expect(page.getByRole("button", { name: "Menu" })).toBeVisible();
-    await page.goto("/account");
-    own.letTimePass();
-    await button(page, "Switch off robin").click();
-  };
   const leave = async () => {
     await signOutOthers(app);
     await expect(title(page)).toHaveText("Sign in", { timeout: 15_000 });
@@ -665,9 +663,10 @@ test("a question for the password is only for whoever asked for something that n
   };
 
   // The server wants alex's password, and says so when sam is there.
-  await page.goto("/");
   const question = await holdOnce(switchOff);
-  await change(ALEX);
+  await page.goto("/account");
+  own.letTimePass();
+  await button(page, "Switch off robin").click();
   await question.isHeld;
   await leave();
   await typeSignIn(page, SAM);
@@ -680,7 +679,7 @@ test("a question for the password is only for whoever asked for something that n
   // Alex typed it, and the answer comes while sam is asked for theirs.
   const confirm = "/v1/me/confirm";
   const typed = await holdOnce(confirm);
-  await signIn(page);
+  await comeBack(page);
   await page.goto("/account");
   own.letTimePass();
   await button(page, "Switch off robin").click();

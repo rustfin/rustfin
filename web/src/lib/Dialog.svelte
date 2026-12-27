@@ -19,14 +19,19 @@
   $effect(() => {
     if (!isOpen) return dialog.close();
     dialog.showModal();
-    if (isCalm && matchMedia("(pointer: coarse)").matches) untrack(() => heading?.focus());
+    if (!isCalm || !matchMedia("(pointer: coarse)").matches) return;
+    untrack(() => {
+      // Only now: the browser would choose it first everywhere.
+      heading!.tabIndex = -1;
+      heading!.focus();
+    });
   });
 </script>
 
 <!-- The browser also says so when we closed it ourselves. -->
 <dialog bind:this={dialog} aria-labelledby={id} onclose={() => isOpen && onclose()}>
   {#if isOpen}
-    <h2 {id} bind:this={heading} tabindex="-1">{title}</h2>
+    <h2 {id} bind:this={heading}>{title}</h2>
     {@render children()}
   {/if}
 </dialog>
