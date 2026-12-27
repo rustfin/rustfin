@@ -459,9 +459,9 @@ export const getListLibraryDetailsUrl = () => {
 
 
 
-export type changeLibraryResponse = ResponseOf<{ 200: Library; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+export type removeLibraryResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
-export const getChangeLibraryUrl = (id: string,) => {
+export const getRemoveLibraryUrl = (id: string,) => {
 
 
 
@@ -471,9 +471,9 @@ export const getChangeLibraryUrl = (id: string,) => {
 
 
 
-export type removeLibraryResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+export type changeLibraryResponse = ResponseOf<{ 200: Library; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
 
-export const getRemoveLibraryUrl = (id: string,) => {
+export const getChangeLibraryUrl = (id: string,) => {
 
 
 
@@ -1603,22 +1603,6 @@ const listLibraryDetails = ( options?: CallOptions) =>
   });
 
 /**
- * A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
- * does the film, with what is known about it.
- * @summary Change the name and the folders of a library, and look through it again. For admins, after their own
-password.
- */
-const changeLibrary = (id: string,
-    libraryChange: LibraryChange, options?: CallOptions) =>
-  execute<changeLibraryResponse>({
-    url: getChangeLibraryUrl(id),
-    method: 'PUT',
-    body: libraryChange,
-    contentType: 'application/json',
-    options: { fetch: fetchFn, ...options },
-  });
-
-/**
  * @summary Remove a library, for everyone. Its files stay where they are. For admins, after their own password.
  */
 const removeLibrary = (id: string, options?: CallOptions) =>
@@ -1626,6 +1610,22 @@ const removeLibrary = (id: string, options?: CallOptions) =>
     url: getRemoveLibraryUrl(id),
     method: 'DELETE',
     responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
+ * does the film, with what is known about it.
+ * @summary Change the name or the folders of a library. With folders, the server looks through it again. For admins,
+after their own password.
+ */
+const changeLibrary = (id: string,
+    libraryChange: LibraryChange, options?: CallOptions) =>
+  execute<changeLibraryResponse>({
+    url: getChangeLibraryUrl(id),
+    method: 'PATCH',
+    body: libraryChange,
+    contentType: 'application/json',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -2454,5 +2454,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, changeLibrary, getChangeLibraryUrl, removeLibrary, getRemoveLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, removeLibrary, getRemoveLibraryUrl, changeLibrary, getChangeLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };
