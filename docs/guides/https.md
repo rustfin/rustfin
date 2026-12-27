@@ -87,4 +87,4 @@ A restart doesn't shorten the wait for the certificate, because Let's Encrypt li
 
 On 2026-12-24 the server itself ran with the real Let's Encrypt and Cloudflare, with a token that had only "DNS: Edit" for one zone. It had its certificate 14 seconds after the start, and `curl` trusted it. A wrong token was refused, the record moved with a new name, and without a name nothing was left at Cloudflare. A real phone opened a name of this kind in [trial 2](../trials/02-https-at-home.md), with an early prototype.
 
-On an iPhone the setup page and signing in worked over HTTPS without a warning (2026-12-26). Not tried yet: renewal weeks later, a container with a token, and a router that blocks the name.
+Signing in from an iPhone over HTTPS worked (2026-12-26). Not tried yet: renewal weeks later, a container with a token, and a router that blocks the name.
