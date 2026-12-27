@@ -55,11 +55,15 @@ const EXTRAS: [&str; 12] = [
 const EXTRAS_INSIDE: [&str; 6] = ["interviews", "other", "others", "scenes", "short", "shorts"];
 pattern!(
     EXTRA_FILE,
-    r"(?:^|[-._ ])(?:trailers?|sample)[-._ ]?\d{0,2}$|-(?:featurette|behindthescenes|deleted(?:scene)?)[-._ ]?\d{0,2}$|^sample[-._]"
+    r"^(?:trailers?|sample)[-._ ]?\d{0,2}$|-[-._ ]*(?:trailers?|sample)[-._ ]?\d{0,2}$|^sample-",
+    r"|-(?:featurette|behindthescenes|deleted(?:scene)?)[-._ ]?\d{0,2}$"
 );
-// Films end in these words too, such as "The-Big-Short": only when the words before are not joined the same way.
+// These are in the names of films too, such as "Free Sample" and "The.Big-Short": see `is_extra_file`. "The-Big-Short"
+// is always one, because all its words are joined the same way.
+pattern!(TRAILER_AT_END, r"[._ ](?:trailers?|sample)[-._ ]?\d{0,2}$");
+pattern!(SAMPLE_FIRST, r"^sample[._ ]");
 pattern!(
-    EXTRA_FILE_TOO,
+    SCENE_AT_END,
     r"[ .)_](?u-i:.*[^- ])-(?:interview|scene|short|other)[-._ ]?\d{0,2}$"
 );
 
@@ -176,13 +180,17 @@ pub fn read(paths: &[&Path], this_year: i32) -> Vec<Option<Name>> {
     let mut folders = HashMap::new();
     let mut files = Vec::new();
     for path in paths {
-        files.push((!is_extra(path)).then(|| {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let folder = path.parent().unwrap_or(Path::new(""));
-            let around = folders.entry(folder);
-            let around = around.or_insert_with(|| Around::read(folder, this_year));
-            (stem.clone(), parse(&stem, this_year), around.clone())
-        }));
+        let folder = path.parent().unwrap_or(Path::new(""));
+        if is_for_extras(folder) {
+            files.push(None);
+            continue;
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let around = folders.entry(folder);
+        let around = around.or_insert_with(|| Around::read(folder, this_year));
+        let name = parse(&stem, this_year);
+        let is_extra = is_extra_file(&stem, &name, around);
+        files.push((!is_extra).then(|| (stem, name, around.clone())));
     }
     // For each folder of a film, what its files are called.
     let mut inside: HashMap<&Path, HashSet<String>> = HashMap::new();
@@ -280,18 +288,36 @@ fn join(stem: &str, file: Name, around: &Around, is_alone: bool, this_year: i32)
     Name { part, ..name }
 }
 
-fn is_extra(path: &Path) -> bool {
-    let folders = path.parent().into_iter().flat_map(Path::components);
-    for (depth, folder) in folders.enumerate() {
+/// Whether everything in this folder comes with a film.
+fn is_for_extras(folder: &Path) -> bool {
+    folder.components().enumerate().any(|(depth, folder)| {
         let folder = folder.as_os_str().to_string_lossy().to_lowercase();
         let folder = folder.replace(['.', '_', '-'], " ");
         let is_one_of = |list: &[&str]| list.contains(&folder.trim());
-        if is_one_of(&EXTRAS) || (depth > 0 && is_one_of(&EXTRAS_INSIDE)) {
-            return true;
-        }
+        is_one_of(&EXTRAS) || (depth > 0 && is_one_of(&EXTRAS_INSIDE))
+    })
+}
+
+/// Whether a file comes with a film. When that isn't sure it is a film: people see one too many, but don't see
+/// that one is missing.
+fn is_extra_file(stem: &str, file: &Name, around: &Around) -> bool {
+    if EXTRA_FILE.is_match(stem) {
+        return true;
     }
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    EXTRA_FILE.is_match(&stem) || EXTRA_FILE_TOO.is_match(&stem)
+    let is_trailer = TRAILER_AT_END.is_match(stem);
+    let is_scene = SCENE_AT_END.is_match(stem);
+    let is_technical = TECHNICAL.is_match(stem);
+    if is_scene && is_technical {
+        // Who released it: "Heat.1995.1080p.x264-OTHER".
+        return false;
+    }
+    if (is_trailer || is_scene) && (is_technical || YEARS.is_match(stem)) {
+        // The name of the film is over by then.
+        return true;
+    }
+    let is_in_folder_of_another =
+        !around.is_collection && fold(&around.name.name) != fold(&file.name);
+    (is_trailer || is_scene || SAMPLE_FIRST.is_match(stem)) && is_in_folder_of_another
 }
 
 /// With one kind of brackets and spaces, however it was typed.
@@ -810,6 +836,18 @@ mod tests {
         ("The Interview (2014).mkv", "The Interview", 2014, 0, 0),
         ("The-Big-Short.mkv", "The Big Short", 0, 0, 0),
         ("The Big Short.mkv", "The Big Short", 0, 0, 0),
+        // Words that also end the names of extras, and who released a film can be called like that.
+        ("The.Big-Short.mkv", "The Big-Short", 0, 0, 0),
+        ("The Big Short (2015)/The.Big-Short.mkv", "The Big Short", 2015, 0, 0),
+        ("Heat.1995.1080p.BluRay.x264-OTHER.mkv", "Heat", 1995, 0, 0),
+        ("Alien.1979.720p.WEB.h264-SCENE.mkv", "Alien", 1979, 0, 0),
+        ("Dune.1984.1080p.x265-SHORT/Dune.1984.1080p.x265-SHORT.mkv", "Dune", 1984, 0, 0),
+        ("Free Sample.mkv", "Free Sample", 0, 0, 0),
+        ("Films/Free.Sample.mkv", "Free Sample", 0, 0, 0),
+        ("The Trailer.mkv", "The Trailer", 0, 0, 0),
+        ("The Trailer (2010)/The Trailer.mkv", "The Trailer", 2010, 0, 0),
+        ("Sample.People.2000.1080p.mkv", "Sample People", 2000, 0, 0),
+        ("Sample People (2000)/Sample.People.2000.1080p.mkv", "Sample People", 2000, 0, 0),
         ("Trailer Park Boys The Movie (2006).mkv", "Trailer Park Boys The Movie", 2006, 0, 0),
         ("The Others (2001)/The Others (2001).mkv", "The Others", 2001, 0, 0),
         ("Free Sample (2012).mkv", "Free Sample", 2012, 0, 0),
@@ -877,6 +915,13 @@ mod tests {
             "The Matrix (1999)/The lobby (1999)-scene.mkv",
             "The Matrix (1999)/A cartoon (1999)-short.mkv",
             "The Matrix (1999)/Something (1999)-other.mkv",
+            "The Matrix (1999)/The lobby-scene.mkv",
+            "The Matrix (1999)/The Matrix trailer.mkv",
+            "The.Matrix.1999.1080p/sample.the.matrix.mkv",
+            "The Matrix-trailer.mkv",
+            "The.Matrix.1080p.trailer.mkv",
+            "The Matrix (1999)-short.mkv",
+            "sample.mkv",
         ] {
             assert_eq!(one(path), None, "{path}");
         }
