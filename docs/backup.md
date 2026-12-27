@@ -37,7 +37,7 @@ An admin can do the same through `/v1/backups`. The server doesn't make backups 
 
 A server that is told to stop finishes a backup that it is making, and then stops. If it is killed first, as Docker does after 10 seconds, there is no backup, and the next start removes what is left of it.
 
-**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries with their folders and what is known about their films, people's own settings, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
+**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries with their folders and what is known about their films, people's own settings, where each person is in a film and what they watched, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
 
 A PIN that is off after too many wrong tries works again after a restore: the count is as it was in the backup.
 

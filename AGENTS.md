@@ -85,6 +85,7 @@ docker build -t rustfin docker
   | `src/scan.rs` | Looking through the libraries for films: what is new, changed, moved and gone |
   | `src/names.rs` | What the names of a file and its folder say about a film |
   | `src/probe.rs` | Asking ffprobe what is in a video file, and `files.tracks`, which holds it |
+  | `src/languages.rs` | One way to write each language, whatever a film or the name of a file calls it |
   | `src/pictures.rs` | Keeping the pictures of titles, taking one from a film that has none, and removing those of titles that are gone |
   | `src/tmdb.rs` | The key for TMDb and its routes, and the job that finds films there: what surely is that film, its information and pictures |
   | `src/ratings.rs` | The age that each country's ratings are for |
@@ -93,6 +94,9 @@ docker build -t rustfin docker
   | `src/convert.rs` | How a film is cut in parts, what FFmpeg gets for that, and the life of each conversion |
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
+  | `src/progress.rs` | Where someone is in a film: which places count, the films they started, marking one as watched |
+  | `src/subtitles.rs` | Which subtitles a film has, and their address |
+  | `src/pick.rs` | Which sound and subtitles a film starts with when nobody asked for one |
   | `src/abilities.rs` | What a signed-in device can play, as it says itself |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
   | `src/passwords.rs` | Hashing passwords and PINs, Jellyfin's old format, which rule each one meets |
@@ -168,6 +172,7 @@ docker build -t rustfin docker
    | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
    | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. All other guards refuse a key. Never for accounts, rights, links, API keys, backups or server settings |
    | `Viewer` | The person who is watching right now, and their API keys. Only for a `GET` that a page asks for by itself, as with a picture: it can't send the switch number then |
+   | `ByItself` | As `OrKey<SignedIn>`, for what a player sends by itself, as where someone is in a film. It never counts as use, so it keeps no profile open |
    | `OnHousehold` | A device that a household signed in, whoever is watching, and also when nobody is. For the picker |
    | `Anyone` | Every sign-in and API key, also with nobody picked or from a screen that is out of date. Only for `getMe` and `signOut` |
    | none, and `security(())` | Anyone |
@@ -216,6 +221,9 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `playbacks.ended` only keeps a final reason: a stop, one that a request or the conversion ran into, and, by a trigger, that an account was off which is switched on again. Silence and the time limit are never saved: after those `renewPass` gives the same session a new pass, which takes the place of the old one. Neither is `film_gone`, when the person may see the film and all its files are gone right now: once they are back, the pass works again, or can be renewed if it is too old by then.
 - `on_chromecast` skips the switch number and nothing else, and doesn't keep the profile open on the device it came from.
 - **To send a file**, open it with `titles::open_path`, answer with `ServeFile` for what is open (`open_as_path`), and put the body through `while_it_works`. That looks again every 5 seconds, right before a piece goes out, and counts as use. What the web server and the system have already taken over can still arrive.
+- **Where someone is in a film** is saved for the person and the title, never for the file. `Place` in `progress.rs` says what a place means, and `save_place` in `playback.rs` which ones count: only one that is another than the last that this playback session reported (`playbacks.position_ms`, at first where it began), and none after the session is over for good. Otherwise a film that was left paused would take the place of what was watched elsewhere since.
+- `playbacks.sound` is the stream that is heard. For now it is always `Tracks::sound`, and `sound_for` in `playback.rs` refuses another one.
+- **A language** goes out and into the database only as `languages::read` writes it. It takes what is in a film, the name of a file and what an app saved.
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
 - `playbacks` keeps the file, the way and the reasons it started with, and a new pass goes on with them. A pass opens only the kind of address its way has: `/video` for `as_is`, `/index.m3u8` and its parts for the others.
 - Tests that aren't about finding films add them with `TestServer::add_title` and `add_film`.
@@ -260,7 +268,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there. So `tmdb_got_at` says how old what is there is, and nothing but new answers changes it.
 - `titles.rated_for` is the country of the age rating. Ratings of another one go at every start, before anyone is answered (`follow_country`), so none may be written without it. One without it or without `tmdb_got_at` goes too, because it would never be asked for again.
 - When TMDb no longer has a film, `drop_match` gives the title its file's name back, takes apart what only TMDb had put together, and then asks for that name.
-- Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
+- Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it, and in `leave` in `scan.rs`, where files go from one title to another: `progress::bring_along` is called in both. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
 - A look can give a title the name of another film while TMDb is asked. So whatever comes from TMDb is written only if `Due::is_unchanged` says so, or for as long as the title has that film's ID.
 - What goes wrong is a `Refused`. `Useless` is an answer about this one film, which then counts as asked, so that it doesn't come first again at every run. `Silent` and `Blocked` can be about all of them: five in a row end the run, and the next one begins with the other films.
 - Every request goes through `Tmdb::send`: 4 at once, 40 a second, as long a wait as TMDb says, no redirect, a limit on size. Its errors have no address, because the short key is in it. The key goes to `api.themoviedb.org` only.
