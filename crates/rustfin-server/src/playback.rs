@@ -351,7 +351,10 @@ async fn film(
         Way::AsIs | Way::Both => None,
     };
     let container = file.container.as_deref().unwrap_or_default();
-    let plan = Plan::new(way, &file.tracks(), container, file.duration_ms, keyframes);
+    let length = file.duration_ms.unwrap_or_default().saturating_mul(1000);
+    let sound = keyframes::sound_length(app, &file, length.max(0)).await?;
+    let duration = file.duration_ms;
+    let plan = Plan::new(way, &file.tracks(), container, duration, keyframes, sound);
     Ok(plan.map(|plan| Film {
         playback,
         file,

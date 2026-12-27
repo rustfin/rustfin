@@ -60,15 +60,16 @@ CREATE TABLE files (
     tracks TEXT CHECK (json_valid(tracks)),       -- `Tracks` in `probe.rs`, as JSON
     broken TEXT,                 -- why ffprobe can't read it, as a code. None: it can
     keyframes TEXT CHECK (json_valid(keyframes)), -- filled when it is first needed, as JSON
+    sound_ms INTEGER,            -- how long the first sound goes on, filled when it is first needed
     missing_since INTEGER,       -- none: it was there at the last look
     -- Not the path alone: a missing file can still be here when its folder went to another library.
     UNIQUE (library_id, path)
 ) STRICT;
 
 -- They are of what was in the file when they were found.
-CREATE TRIGGER another_file_has_other_keyframes AFTER UPDATE OF size, modified_at ON files
+CREATE TRIGGER another_file_is_looked_into_again AFTER UPDATE OF size, modified_at ON files
 WHEN (OLD.size, OLD.modified_at) <> (NEW.size, NEW.modified_at) BEGIN
-    UPDATE files SET keyframes = NULL WHERE id = NEW.id;
+    UPDATE files SET keyframes = NULL, sound_ms = NULL WHERE id = NEW.id;
 END;
 
 CREATE INDEX files_by_title ON files (title_id);

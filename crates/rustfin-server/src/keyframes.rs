@@ -1,5 +1,5 @@
 //! Where the picture of a film can be cut as it is: at its keyframes. From the index in the file, because reading
-//! all of a large one takes minutes.
+//! all of a large one takes minutes. Also when its sound ends, which a conversion has to know too.
 //!
 //! Our own reader: of the crates, `re_mp4` panics or takes any amount of memory with a made-up file, and
 //! `matroska-demuxer` keeps the index to itself. This one takes a few tables, never more than `LARGEST_INDEX`, and
@@ -104,6 +104,112 @@ async fn find(app: &App, file: &TitleFile) -> sqlx::Result<io::Result<Option<Vec
     }))
 }
 
+/// How long the first sound of a film goes on, in microseconds. As long as the film, if it stops only a little
+/// sooner. Found the first time that someone plays it, and then kept in `files.sound_ms`.
+pub async fn sound_length(app: &App, file: &TitleFile, film_length: i64) -> sqlx::Result<i64> {
+    let known: Option<Option<i64>> = sqlx::query_scalar("SELECT sound_ms FROM files WHERE id = ?")
+        .bind(&file.id)
+        .fetch_optional(&app.db)
+        .await?;
+    if let Some(Some(known)) = known {
+        return Ok(known.saturating_mul(1000).clamp(0, film_length));
+    }
+    let film = titles::open_path(app, &file.library_id, &file.path).await?;
+    let (Ok(film), Some(sound)) = (film, file.tracks().audio.first().map(|sound| sound.index))
+    else {
+        return Ok(film_length);
+    };
+    let found = match find_sound_length(app, &film, sound, film_length).await {
+        Ok(found) => found,
+        Err(error) => {
+            // It can be the disk, so nothing is kept.
+            tracing::warn!(%error, title = file.title_id, "can't find the end of the sound in a title's file");
+            return Ok(film_length);
+        }
+    };
+    sqlx::query("UPDATE files SET sound_ms = ? WHERE id = ?")
+        .bind(found / 1000)
+        .bind(&file.id)
+        .execute(&app.db)
+        .await?;
+    Ok(found)
+}
+
+// ponytail: it takes 2 seconds without any sound data for the end when there is none in the last 5 seconds of the
+// film either. A file with such holes and an early end would lose sound. Then only reading all of it helps.
+async fn find_sound_length(app: &App, film: &File, sound: u32, length: i64) -> io::Result<i64> {
+    let look = async |place: String| {
+        let film = film.try_clone()?;
+        timeout(LOOK_TIME, last_sound(app, film, sound, &place)).await?
+    };
+    let start = look("%+#1".to_owned()).await?.0;
+    let last = async |from: i64, long: i64| -> io::Result<Option<i64>> {
+        let seconds = |time: i64| time as f64 / SECOND as f64;
+        let place = format!("{}%+{}", seconds(start + from), seconds(long));
+        Ok(look(place).await?.1.map(|last| last - start))
+    };
+    const AT_THE_END: i64 = 5 * SECOND;
+    let tail = (length - AT_THE_END).max(0);
+    let found = last(tail, 2 * AT_THE_END).await?;
+    // An MP4 also says the last piece it has when that is long before.
+    if found.is_some_and(|found| found >= tail - AT_THE_END) {
+        return Ok(length);
+    }
+    let (mut heard, mut silent) = (0, tail);
+    while silent - heard > AT_THE_END {
+        let middle = heard.midpoint(silent);
+        let found = last(middle, 2 * SECOND).await?;
+        // ffprobe begins at the keyframe before, so it can also find the end there.
+        if found.is_none_or(|found| found < middle) {
+            silent = middle;
+        }
+        heard = found.map_or(heard, |found| found.max(heard));
+    }
+    let end = last(heard, silent - heard + 2 * SECOND).await?;
+    Ok(end.unwrap_or(heard).clamp(0, length))
+}
+
+/// When the film starts, and when the last piece of this sound begins, from one place in the film on.
+async fn last_sound(
+    app: &App,
+    film: File,
+    sound: u32,
+    place: &str,
+) -> io::Result<(i64, Option<i64>)> {
+    let command = app.ffmpeg.command(Program::Ffprobe, film, LOOK_MEMORY, &[]);
+    let mut command = command.map_err(|problem| io::Error::other(problem.message()))?;
+    // For all streams: with only the sound it goes through the whole file, because the index is for the picture.
+    command
+        .args(["-v", "quiet", "-of", "csv", "-read_intervals", place])
+        .args([
+            "-show_entries",
+            "packet=stream_index,pts_time:format=start_time",
+        ])
+        .stdout(Stdio::piped());
+    let mut running = command.spawn()?;
+    let output = running.stdout.take().expect("it was asked for");
+    let mut lines = BufReader::new(output).lines();
+    let (mut start, mut last) = (0, None);
+    while let Some(line) = lines.next_line().await? {
+        let mut parts = line.split(',');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some("packet"), Some(stream), Some(time)) if stream.parse() == Ok(sound) => {
+                last = last.max(micros(time));
+            }
+            (Some("format"), Some(time), _) => start = micros(time).unwrap_or_default(),
+            _ => {}
+        }
+    }
+    running.wait().await?;
+    Ok((start, last))
+}
+
+/// From seconds, as ffprobe says them.
+fn micros(text: &str) -> Option<i64> {
+    let micros = (text.parse::<f64>().ok()? * SECOND as f64).round() as i64;
+    Some(micros).filter(is_possible)
+}
+
 fn is_nonsense(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -169,10 +275,6 @@ struct Said {
 
 /// None: it says something else than expected, or a player can't start at one of the keyframes.
 async fn read_said(output: impl AsyncBufRead + Unpin) -> io::Result<Option<Said>> {
-    let micros = |text: &str| {
-        let micros = (text.parse::<f64>().ok()? * SECOND as f64).round() as i64;
-        Some(micros).filter(is_possible)
-    };
     let (mut start, mut times) = (None, Vec::new());
     let mut data = Vec::new();
     let mut lines = output.lines();

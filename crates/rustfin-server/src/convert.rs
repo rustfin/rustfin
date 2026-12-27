@@ -93,7 +93,11 @@ enum Picture {
 enum Sound {
     None,
     AsIs(u32),
-    Convert(u32),
+    Convert {
+        stream: u32,
+        /// When it ends, if that is long before the film does.
+        ends: Option<i64>,
+    },
 }
 
 /// Pictures a second, as a fraction: `(24000, 1001)`.
@@ -225,13 +229,14 @@ fn filters(video: &Video, (pictures, seconds): Rate) -> String {
 
 impl Plan {
     /// None: the file doesn't say what it takes, such as how long it is. `keyframes`: where the picture is cut when
-    /// it stays as it is.
+    /// it stays as it is. `sound_length`: see `keyframes::sound_length`.
     pub fn new(
         way: Way,
         tracks: &Tracks,
         container: &str,
         duration_ms: Option<i64>,
         keyframes: Option<Vec<i64>>,
+        sound_length: i64,
     ) -> Option<Self> {
         let video = tracks.video.as_ref()?;
         let length = duration_ms?.checked_mul(1000)?;
@@ -241,8 +246,13 @@ impl Plan {
         let as_is = |sound: &Audio| decide::plays(sound) && sound.channels <= 6;
         let sound = match tracks.audio.first() {
             None => Sound::None,
-            Some(sound) if way == Way::Sound && as_is(sound) => Sound::AsIs(sound.index),
-            Some(sound) => Sound::Convert(sound.index),
+            Some(sound) if way == Way::Sound && as_is(sound) && sound_length >= length => {
+                Sound::AsIs(sound.index)
+            }
+            Some(sound) => Sound::Convert {
+                stream: sound.index,
+                ends: Some(sound_length).filter(|ends| *ends < length),
+            },
         };
         let (mut cuts, picture) = match way {
             Way::AsIs => return None,
@@ -311,9 +321,10 @@ impl Plan {
         // `from` is where FFmpeg goes in the film, and `zero` what is 0 for everything after the filters.
         let (from, zero, sound_before) = match &self.picture {
             _ if first == 0 => (0, 0, 0),
+            // The sound begins a little sooner, because a player gets the pictures sooner than they are shown.
             // Right before the keyframe. That would also do for the one before it, so the option below leaves out
             // what comes too early.
-            Picture::AsIs => (start - 1000, start - 1000, SECOND / 10),
+            Picture::AsIs => (start - 1000, start - 1000, SECOND / 4),
             Picture::Convert {
                 rate: (pictures, seconds),
                 is_searched,
@@ -337,6 +348,14 @@ impl Plan {
         }
 
         let mut after: Vec<OsString> = Vec::new();
+        let is_over = |ends: i64| ends < start + SECOND;
+        let is_silent =
+            matches!(self.sound, Sound::Convert { ends: Some(ends), .. } if is_over(ends));
+        if is_silent {
+            // Another input beside the film.
+            let silence = format!("anullsrc=r={SAMPLES}:cl=stereo");
+            after.extend(["-f", "lavfi", "-i", &silence].map(OsString::from));
+        }
         let mut add = |arguments: &[&str]| after.extend(arguments.iter().map(OsString::from));
         // Nothing from inside the film goes along, such as its title.
         add(&[
@@ -405,18 +424,27 @@ impl Plan {
                     add(&["-bsf:a", &format!("noise=drop=lt(pts*tb\\,{from})")]);
                 }
             }
-            Sound::Convert(stream) => {
+            Sound::Convert { stream, ends } => {
                 // All starts of FFmpeg cut the sound in the same pieces, so that parts from two of them fit.
                 let piece = up((start - sound_before).max(0) * SAMPLES, PIECE * SECOND);
                 let begins = piece * PIECE - zero * SAMPLES / SECOND;
                 let length = self.cuts[self.parts()] - piece * PIECE * SECOND / SAMPLES;
+                // FFmpeg only sees that a sound has ended when the film has, and would add the silence below too late.
+                let ends = ends.filter(|_| !is_silent);
+                let ends = ends.map(|ends| format!(",atrim=end={}", seconds(ends - zero - 1000)));
+                let ends = ends.unwrap_or_default();
                 let filters = format!(
                     // Voices are in the middle, which is lost behind the rest otherwise. Silence where there is no
                     // sound, up to the end: a browser waits for sound that isn't there.
-                    "asetpts=PTS-{later}/TB,aresample={SAMPLES}:async=1:first_pts={begins}:ochl=stereo:clev=1:slev=0.5:lfe_mix_level=0,apad=whole_dur={}",
+                    "asetpts=PTS-{later}/TB,aresample={SAMPLES}:async=1:first_pts={begins}:ochl=stereo:clev=1:slev=0.5:lfe_mix_level=0{ends},apad,atrim=duration={}",
                     seconds(length)
                 );
-                add(&["-map", &format!("0:{stream}"), "-af", &filters]);
+                let from = if is_silent {
+                    "1:0".to_owned()
+                } else {
+                    format!("0:{stream}")
+                };
+                add(&["-map", &from, "-af", &filters]);
                 add(&["-c:a", "aac", "-b:a", "192k"]);
             }
         }
@@ -1081,6 +1109,7 @@ mod tests {
 
     /// A film whose pictures show their number in black and white, as many a second as `rate` says, with a beep at
     /// every full second. `video`: more filters.
+    #[derive(Clone)]
     struct Clip<'a> {
         name: &'a str,
         size: &'a str,
@@ -1220,6 +1249,12 @@ mod tests {
             assert_eq!(status, 200, "part {part}");
             assert_eq!(headers["content-type"], "video/mp2t");
             body
+        }
+
+        /// From an FFmpeg that starts there, and not from what is ready already.
+        async fn jump_to(&self, part: usize) -> Bytes {
+            self.server.app.conversions.end(&self.id).await;
+            self.part(part).await
         }
 
         /// Where each part starts and the last one ends, in seconds, as the playlist says.
@@ -1424,25 +1459,27 @@ mod tests {
             let last = cuts[parts] - cuts[parts - 1];
             assert!(last > 1.0, "{name}: a short one at the end: {cuts:?}");
 
-            let mut all = BTreeMap::new();
-            // From the start, then far away, back, and on from there into what another start has made.
-            for part in [0, 1, parts - 1, 3, 1, 2, 4] {
-                let bytes = player.part(part).await;
-                self.check(
-                    &format!("{name}, part {part}"),
-                    &see(&bytes),
-                    (cuts[part], cuts[part + 1]),
-                );
-                all.insert(part, bytes);
+            let place = |part: usize| (cuts[part], cuts[part + 1]);
+            let mut whole = Vec::new();
+            for part in 0..parts {
+                whole.push(player.part(part).await);
+                let name = format!("{name}, part {part}");
+                self.check(&name, &see(&whole[part]), place(part));
             }
-            // 2 and 3 come from two of them.
-            let joined = see(&[&all[&2][..], &all[&3][..]].concat());
-            for pair in joined.sound.windows(2) {
-                let step = pair[1] - pair[0];
-                assert!(
-                    (-0.022..0.035).contains(&step),
-                    "{name}: the sound has a hole at {pair:?}"
-                );
+            // From the last to the first, so that no other start has made them.
+            for part in (1..parts).rev() {
+                let bytes = player.jump_to(part).await;
+                let name = format!("{name}, a jump to part {part}");
+                self.check(&name, &see(&bytes), place(part));
+                // It goes on where another FFmpeg has stopped.
+                let joined = see(&[&whole[part - 1][..], &bytes[..]].concat());
+                // Of a copied picture nobody knows how much sooner it begins, so the sound can come twice.
+                let longest = if self.way == "sound" { 0.25 } else { 0.022 };
+                for pair in joined.sound.windows(2) {
+                    let step = pair[1] - pair[0];
+                    let fits = (-longest..0.035).contains(&step);
+                    assert!(fits, "{name}: the sound has a hole at {pair:?}");
+                }
             }
             assert_eq!(get(&player.server, &player.address_of(parts)).await.0, 404);
         }
@@ -1536,6 +1573,16 @@ mod tests {
             way: "sound",
             ..Check::default()
         };
+        // Without its sound, which could stay as it is, from the middle on.
+        let short = Check {
+            clip: Clip {
+                name: "short.mkv",
+                sound: Some((0.0, 9.5)),
+                ..copied.clip.clone()
+            },
+            way: "sound",
+            ..Check::default()
+        };
         let clip = Clip {
             name: "silent.mkv",
             seconds: 22.5,
@@ -1551,7 +1598,7 @@ mod tests {
             way: "sound",
             ..Check::default()
         };
-        tokio::join!(mp4.run(), copied.run(), silent.run());
+        tokio::join!(mp4.run(), copied.run(), short.run(), silent.run());
     }
 
     #[tokio::test]
@@ -1562,9 +1609,11 @@ mod tests {
             &["-pix_fmt", "yuv420p10le", "-c:a", "ac3", "-ac", "6"],
         ]
         .concat();
+        // Long enough that a part begins at another picture than 96 times its number.
         let clip = Clip {
             how: &how,
             rate: "24000/1001",
+            seconds: 54.0,
             ..Clip::default()
         };
         let hevc = Check {
@@ -1695,8 +1744,8 @@ mod tests {
             apart: 62.0,
             ..Check::default()
         };
-        for part in [0, 3, 1, 2] {
-            let seen = see(&player.part(part).await);
+        for part in 0..4 {
+            let seen = see(&player.jump_to(part).await);
             check.check(
                 &format!("upright, part {part}"),
                 &seen,
@@ -1735,7 +1784,7 @@ mod tests {
             };
             let cuts = player.cuts().await;
             for part in [2, 1] {
-                let bytes = player.part(part).await;
+                let bytes = player.jump_to(part).await;
                 check.check(name, &see(&bytes), (cuts[part], cuts[part + 1]));
                 let path = folder.path().join("part.ts");
                 fs::write(&path, bytes).unwrap();
@@ -1975,6 +2024,7 @@ mod tests {
             "",
             about.duration_ms,
             Some(keyframes),
+            i64::MAX,
         );
         let parts = folder.path().join("parts");
         fs::create_dir(&parts).unwrap();
@@ -2005,7 +2055,14 @@ mod tests {
         let plan = |change: fn(&mut Tracks), duration| {
             let mut tracks = testing::Film::default().tracks;
             change(&mut tracks);
-            Plan::new(Way::Both, &tracks, "matroska,webm", duration, None)
+            Plan::new(
+                Way::Both,
+                &tracks,
+                "matroska,webm",
+                duration,
+                None,
+                i64::MAX,
+            )
         };
         assert!(plan(|tracks| tracks.video = None, Some(1000)).is_none());
         for duration in [
