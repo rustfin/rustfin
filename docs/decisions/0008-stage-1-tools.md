@@ -45,8 +45,10 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | Fuzzing | [Schemathesis](https://pypi.org/project/schemathesis/) (`uvx`), [proptest](https://crates.io/crates/proptest) | 4.36.4 MIT, 2026-12-19; 1.12.0 MIT/Apache-2.0, 2026-10-10 | run | `cargo-fuzz`: needs a nightly compiler |
 | Certificates | [instant-acme](https://crates.io/crates/instant-acme) (`aws-lc-rs`, `hyper-rustls`, `rcgen`, `time`, `x509-parser`) | 0.8.6, Apache-2.0, 2026-12-03 | run | |
 | Reading a certificate | [x509-parser](https://crates.io/crates/x509-parser) | 0.18, MIT/Apache-2.0 | run | `rustls`: checks the key and the name, but doesn't give the dates |
+| Certificates for tests | [rcgen](https://crates.io/crates/rcgen) | 0.14, MIT/Apache-2.0 | run | Files made beforehand: they end one day. It is in the tree already, through `instant-acme` |
 | DNS records | [dns-update](https://crates.io/crates/dns-update) (default features off, `aws-lc-rs`) | 0.6.6, Apache-2.0/MIT, 2026-12-13 | run, with a stand-in for Cloudflare | Own Cloudflare client: kept as fallback |
-| Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | compiled | `portmapper`: first UPnP mapping takes any free outside port |
+| Router port | [igd-next](https://crates.io/crates/igd-next), then [crab_nat](https://crates.io/crates/crab_nat) | 0.18.0 MIT, 2026-10-04; 0.8.2 MIT, 2026-12-13 | run, with miniupnpd 2.3.4 and 2.3.10 | `portmapper`: first UPnP mapping takes any free outside port |
+| QR code in the terminal | [qrcode](https://crates.io/crates/qrcode) (no default features) | 0.15.0, MIT/Apache-2.0 | run, read back with OpenCV and `zbarimg` | |
 | Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | run | Nothing already used makes HTTPS requests |
 | Comparing versions | [semver](https://crates.io/crates/semver) (`serde`) | 1.0.28, MIT/Apache-2.0, 2026-04-04 | run | Our own: the order of betas is easy to get wrong |
 | Backup archive | [zip](https://crates.io/crates/zip) (`deflate` only) | 9.10.0, MIT, 2026-12-18 | compiled | |
@@ -101,7 +103,27 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 - Pebble has its directory at `/dir`, asks DNS over TCP, and gives an account's earlier proofs half of the time (`PEBBLE_AUTHZREUSE=0`).
 - HTTP/2 has no `Host` header: the host is in the request's address. Without a fix, the check on forged requests and the one on our own address refuse everything.
 - A socket that is bound but doesn't listen refuses connections at once. So the port is taken at the start, and opened with the first certificate.
-- `crab_nat` must be told the router's address; on Linux read the routing table.
+- `crab_nat` must be told the router's address; on Linux read the routing table. An `fe80::` address also needs the number of the network card.
+- `crab_nat` opens another outside port without an error when the one we ask for is taken: compare `external_port()`.
+- `crab_nat` and `igd-next` wait too long for a home where nothing answers. `crab_nat` takes its times as an argument. `igd-next` has a fixed 10 seconds for each request after the search: put a time limit around it.
+- `igd-next` takes the first device that answers its search, and any device at home can answer. Compare its address with the default gateway's, and also send the search to the gateway alone (`broadcast_address`), or a faster device hides the router.
+- `igd-next` never finds miniupnpd's IPv6 service by itself. miniupnpd answers from its `fe80::` address and names its public one, and the library drops an answer that names another address. Read that address first and put it in `allowed_gateway_ips`.
+- UPnP openings for IPv6 (pinholes) are only for the address that asks: miniupnpd refuses with 606 when the request comes from an `fe80::` address, or over IPv4. `igd-next` can't choose the address it sends from, so this fails on a machine that sends from temporary addresses. PCP can choose, and comes first.
+- `igd-next`'s errors can hold a whole answer of the router: cut them before showing or logging.
+- `igd-next` gives the same kind of error (`RequestError`) for a router that says no and for a connection that breaks off or a page that is no answer. Only `ErrorCode` is a no. With the others the port can be open.
+- Each UPnP question has a connection of its own. A router that is slow to open a port can answer a later "close it" first, with "no such mapping", and then open the port.
+- miniupnpd 2.3.4 (Ubuntu 24.04) refuses to end an IPv6 opening over PCP once it was renewed: "not authorized". It does take a shorter time, 2 minutes at least. 2.3.10 ends it at once.
+- miniupnpd names no outside address when it has a private one: empty over UPnP, "network failure" over NAT-PMP (2.3.9 does name it there). The router in [trial 8](../trials/08-outside-access.md) does the same.
+- A router's firewall that refuses with "administratively prohibited" would look like a shared address in the check with a TTL of 1, because Linux reports both as "no route to host". Known from Linux's list of errors, not tried.
+- The same check calls a home's own address shared when the router names no address and passes every port on to one device (DMZ, "exposed host"): the router passes the test on too. Tried in the made-up home. Nothing tells the two apart, so what the owner reads has to name this case as well.
+- A VPN on this machine can take what goes to the internet. Then 1.1.1.1 sees the VPN's address and the TTL check asks the VPN, so neither is used: whether the address is shared is "not known" unless the router names a private one.
+- Asking PCP for a shorter time opens the port when the router has forgotten it. Only do it after "not authorized" over IPv6. miniupnpd answers "no resources" when it is asked over IPv4 to close what it doesn't have.
+- NAT-PMP and UPnP don't tell when this machine got another address: over NAT-PMP the router then says "closed" for the new address and keeps the opening to the old one. Compare the address first.
+- UPnP closes a port by its number alone, and a router without its "secure mode" closes the one of another device too. Look whose it is first (`get_generic_port_mapping_entry`, one by one): the address, and the port on this machine, because another program here can have it. Some routers don't tell. Then we ask for our own opening again, for 2 minutes: error 718 means that another device has the port, and a yes that it is ours, so we close it. After any other answer it is left to end by itself. When a router's list ends (error 713) without the port, nobody has it. What is left: a router that gives the port away without looking whose it is says yes, and then we close the other device's.
+- Some routers only know UPnP openings without an end (error 725). A crash would leave the port open for good, so for us that is a refusal.
+- A router can say yes to an hour and open the port for longer, or for less. PCP and NAT-PMP name the time in the answer. Over UPnP only the router's list has it (`lease_duration`, 0 for no end), so look there after each yes. Longer than an hour, or less than 10 minutes, which is twice the time between two looks: close it at once, and count it as a refusal. In between, its own time counts. If the router doesn't close it, the file has the router's own end. What is left: a UPnP list that doesn't tell, UPnP pinholes, which have no list, a crash or a lost answer before we could see the time, and a list that says 0 although the opening ends, which costs that router's owner this way to open the port. Tried with miniupnpd and changed questions and answers. Which real routers do any of this is not known.
+- PCP, NAT-PMP and UPnP can each be asked for the same port on the same line, and a router can keep that as one opening. Then closing one closes the others, so leave alone what is beside the one in use.
+- An answer can get lost after the router opened the port. PCP and UPnP pinholes find it again by the same question; miniupnpd then gives the same number.
 
 ### Logs and settings
 
@@ -161,7 +183,7 @@ Rejected: musl (a second C library to test), distroless (no `apt` for stage 3 gr
 
 ## Consequences
 
-- `zxcvbn` must pass `cargo deny` when added. The router crates have not been run with these settings.
+- `zxcvbn` must pass `cargo deny` when added. The `zip` crate has not been run with these settings.
 - reqwest with rustls made the release program 5.3 MB larger: 24.3 MB instead of 19.1 MB (2026-12-22, x86-64).
 - HTTPS at home (`dns-update`, `instant-acme`, TLS in `axum-server`) made it 19.5 MB larger: 44.2 MB instead of 24.6 MB (2026-12-23, x86-64). About 8 MB of the program's code was `dns-update`, which brings every DNS host it knows (`cargo bloat`, an estimate).
 - So a release build has `lto = "fat"` and `codegen-units = 1`: 28.0 MB instead of 44.2 MB for the same code. `lto = "thin"` saved nothing. The build takes longer: 264 seconds instead of 166 on one machine, side by side. On GitHub's runners it is not measured yet.

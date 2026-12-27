@@ -95,7 +95,11 @@ impl TestServer {
 
     /// With `alex`, and HTTPS as it is when nobody started the listener and the jobs.
     pub async fn with_https(https: &Https) -> Self {
-        let server = Self::made_with(&Http::default(), https).await;
+        Self::with_both(&Http::default(), https).await
+    }
+
+    pub async fn with_both(http: &Http, https: &Https) -> Self {
+        let server = Self::made_with(http, https).await;
         server.recover("alex").await;
         server
     }

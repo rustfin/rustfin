@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1
  */
 import type { HttpsProblem } from './httpsProblem';
+import type { OutsideAccessProblem } from './outsideAccessProblem';
 
 /**
  * What is wrong. Times are milliseconds since 1970.
@@ -60,4 +61,7 @@ export type WarningKind = {
   kind: 'certificate_ends_soon';
 } | {
   kind: 'name_not_found_at_home';
+} | {
+  kind: 'outside_access_not_working';
+  problem: OutsideAccessProblem;
 };

@@ -23,7 +23,7 @@ public_address = "https://tv.example.com"
 trusted_proxies = ["127.0.0.1"]
 ```
 
-Restart the server. If it isn't set up yet, it shows a setup code and `http://127.0.0.1:8420`, which works only on the machine itself. On other devices open `https://tv.example.com` with that code, once the proxy runs.
+Restart the server. If it isn't set up yet, it shows a setup code and two addresses: `https://tv.example.com`, which works once the proxy runs, and `http://127.0.0.1:8420`, which works only on the machine itself.
 
 | Setting | Why |
 |---|---|

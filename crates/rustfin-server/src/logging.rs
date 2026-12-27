@@ -319,6 +319,32 @@ mod tests {
             assert!(!answer.body.to_string().contains("rf_"), "{what}");
         }
 
+        // The link of an outside check.
+        let check = "rf_o_MARKED-check";
+        sqlx::query("INSERT INTO outside_check (only_row, token_hash, ends_at) VALUES (1, ?, ?)")
+            .bind(&Sha256::digest(check)[..])
+            .bind(i64::MAX)
+            .execute(&server.app.db)
+            .await
+            .unwrap();
+        for (what, body, status) in [
+            (
+                "POST /v1/outside-access/check/answer",
+                json!({"secret": check}),
+                200,
+            ),
+            ("GET /v1/outside-access/check", Value::Null, 200),
+            (
+                &*format!("GET /v1/outside-access/{check}"),
+                Value::Null,
+                404,
+            ),
+        ] {
+            let answer = server.ask(&admin, what, body).await;
+            assert_eq!(answer.status, status, "{what}: {}", answer.body);
+            assert!(!answer.body.to_string().contains("rf_"), "{what}");
+        }
+
         // A video pass, in the address where it belongs and in others, working and stopped.
         let library = server.add_library(&admin, "Films").await;
         server.add_title(&library, "film", None, b"film").await;

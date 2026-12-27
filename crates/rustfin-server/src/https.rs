@@ -46,6 +46,7 @@ use crate::{
     http, jobs,
     logging::{Secret, redact},
     logs,
+    outside::{self, Leads, second_name},
     record::replace_file,
     self_check::Warning,
     sessions::{Admin, ConfirmedAdmin, OrKey},
@@ -134,7 +135,7 @@ impl Problem {
                 "The DNS host has no domain for https.name that this token may change. Check the name and https.dns_host, and that the token is for this domain."
             }
             Self::NameTaken => {
-                "The name in https.name has a DNS record that this server didn't make, or that someone changed since. So the server changes nothing there, and gets no certificate if it has none. Remove that record, choose another name, or run `rustfin https` to let the server take it over."
+                "A name of the server has a DNS record that this server didn't make, or that someone changed since. So the server changes nothing there, and gets no certificate if it has none. With outside access it can also be the second name, the one with -home. Remove that record or choose another name. For the name in https.name you can also run `rustfin https` to let the server take the record over."
             }
             Self::DnsHostRefused => {
                 "The DNS host refused a change to your domain's records. The jobs of HTTPS have the numbers of its answer, which its documentation explains."
@@ -371,12 +372,15 @@ fn has_real_network_card() -> bool {
     })
 }
 
+/// Whether the addresses this machine has are the ones others know it by.
+pub fn knows_own_addresses() -> bool {
+    !in_container() || has_real_network_card()
+}
+
 /// This machine's address at home, if the server can know it.
-fn home_address(settings: &settings::Https) -> Option<Ipv4Addr> {
-    settings.home_address.or_else(|| {
-        let is_known = !in_container() || has_real_network_card();
-        is_known.then(own_address)?
-    })
+pub fn home_address(settings: &settings::Https) -> Option<Ipv4Addr> {
+    let own = || knows_own_addresses().then(own_address)?;
+    settings.home_address.or_else(own)
 }
 
 impl Https {
@@ -393,8 +397,8 @@ impl Https {
         self.now.lock().expect("no panic while locked")
     }
 
-    pub fn name(&self) -> Option<&str> {
-        self.settings.name.as_deref()
+    pub fn names(&self) -> Vec<String> {
+        outside::names(&self.settings)
     }
 
     pub fn is_on(&self) -> bool {
@@ -408,6 +412,32 @@ impl Https {
 
     pub fn has_certificate(&self) -> bool {
         self.now().certificate.is_some()
+    }
+
+    /// Whether browsers can use it: the port is ours, and the certificate counts now.
+    pub fn serves(&self, now: i64) -> bool {
+        let state = self.now();
+        let certificate = state.certificate.as_ref();
+        state.port.is_none() && certificate.is_some_and(|c| (c.starts_at..c.ends_at).contains(&now))
+    }
+
+    /// Whether the DNS host has the records that fit, as this run of the server has seen. None: not known yet.
+    /// Without a token they are the owner's.
+    pub fn has_records(&self, leads: Leads) -> Option<bool> {
+        if matches!(self.token(), Ok(None)) {
+            return Some(true);
+        }
+        let state = self.now();
+        if state.name.is_some() {
+            return Some(false);
+        }
+        let (_, had) = state.asked_dns_host.as_ref()?;
+        (*had == self.records(leads)).then_some(true)
+    }
+
+    /// The records there should be. None at all when the server can't tell.
+    pub fn records(&self, leads: Leads) -> Vec<Record> {
+        self.wanted(leads).unwrap_or_default()
     }
 
     /// Read each time, so a new one counts at once. None also if the file doesn't say that it is for our DNS
@@ -606,7 +636,7 @@ impl Https {
         if !self.has_certificate() {
             // It would be for a name that doesn't lead here, and Let's Encrypt gives only a few a week. Without
             // our address every record of someone else's counts.
-            dns.check_free(name, &self.wanted().unwrap_or_default())
+            dns.check_free(name, &self.records(app.outside.leads()))
                 .await?;
         }
         let made = timeout(LONGEST_ORDER, self.order(&dns, name)).await;
@@ -734,12 +764,11 @@ impl Https {
     }
 
     /// The records that should be there.
-    fn wanted(&self) -> Result<Vec<Record>, Trouble> {
+    fn wanted(&self, leads: Leads) -> Result<Vec<Record>, Trouble> {
         let Some(name) = &self.settings.name else {
             return Ok(Vec::new());
         };
-        let home = home_address(&self.settings).ok_or(Problem::HomeAddressUnknown)?;
-        Ok(vec![Record::new(name, "A", home)])
+        Ok(records_for(name, home_address(&self.settings), leads)?)
     }
 
     /// Returns whether this machine's own DNS hides the name.
@@ -750,7 +779,7 @@ impl Https {
             self.keep_records(app, token, now).await?
         } else if self.own_files().is_some() {
             // The owner looks after the DNS. Without the address there is nothing to compare it with.
-            self.wanted().unwrap_or_default()
+            self.records(app.outside.leads())
         } else {
             return Ok(false);
         };
@@ -778,7 +807,7 @@ impl Https {
         if self.own_files().is_some() || self.settings.name.is_none() {
             dns.remove_texts().await?;
         }
-        let wanted = self.wanted()?;
+        let wanted = self.wanted(app.outside.leads())?;
         let asked = self.now().asked_dns_host.clone();
         let asked_at = asked.filter(|(_, had)| *had == wanted).map(|(at, _)| at);
         if asked_at.is_some_and(|at| (0..ASK_DNS_HOST_EVERY).contains(&(now - at))) {
@@ -890,7 +919,8 @@ async fn public_dns_shows(record: &Record) -> Result<bool> {
     Ok(found.any(|data| data.trim_matches('"') == record.content))
 }
 
-/// Whether this machine's own DNS, which is mostly the router, gives one of the `wanted` addresses.
+/// Whether this machine's own DNS, which is mostly the router, gives one of the `wanted` addresses. Any of
+/// them: some routers lead the name to the server at home while it leads elsewhere from outside.
 async fn leads_to(name: &str, wanted: &[Record]) -> bool {
     let found = timeout(ONE_LOOK, tokio::net::lookup_host((name, 443))).await;
     let Ok(Ok(mut found)) = found else {
@@ -898,8 +928,7 @@ async fn leads_to(name: &str, wanted: &[Record]) -> bool {
     };
     found.any(|address| {
         let address = address.ip().to_string();
-        let mut wanted = wanted.iter();
-        wanted.any(|record| record.name == name && record.content == address)
+        wanted.iter().any(|record| record.content == address)
     })
 }
 
@@ -993,7 +1022,35 @@ async fn show(_by: OrKey<Admin>, State(app): State<App>) -> Json<Shown> {
     })
 }
 
-fn address(name: &str, port: u16) -> String {
+fn records_for(name: &str, home: Option<Ipv4Addr>, leads: Leads) -> Result<Vec<Record>, Problem> {
+    let home = |name| {
+        let home = home.ok_or(Problem::HomeAddressUnknown)?;
+        Ok(Record::new(name, "A", home))
+    };
+    Ok(match leads {
+        Leads::Home => vec![home(name)?],
+        // Not every router lets devices at home use the first one, so the second leads them here.
+        Leads::Ipv4(public) => vec![Record::new(name, "A", public), home(&second_name(name))?],
+        // Without IPv4 at home the name still leads here.
+        Leads::Ipv6(own) => home(name)
+            .into_iter()
+            .chain([Record::new(name, "AAAA", own)])
+            .collect(),
+    })
+}
+
+/// Whether the owner's own certificate, if there is one, is also for this name. Ours is for every name beside the
+/// server's.
+pub fn own_certificate_is_for(settings: &settings::Https, name: &str) -> bool {
+    settings.certificate.as_ref().is_none_or(|path| {
+        let chain = fs::read(path).unwrap_or_default();
+        let certificate = Certificate::read(CertificateFrom::OwnFiles, &chain);
+        certificate.is_ok_and(|certificate| certificate.is_for(name))
+    })
+}
+
+/// Leaves out the port that browsers use by themselves.
+pub fn address(name: &str, port: u16) -> String {
     match port {
         443 => format!("https://{name}"),
         port => format!("https://{name}:{port}"),
@@ -1153,11 +1210,9 @@ If you go on, you accept the terms of Let's Encrypt: https://letsencrypt.org/rep
     let db = db::open_existing(config).await?;
     // The name first and the records last: without the name nobody wants them, and the server must not take
     // away what is there when a step before that failed.
-    let changed = running.change("https.name", &json!(name));
-    changed.map_err(|failure| {
-        anyhow::anyhow!(failure.message.unwrap_or("can't write the settings file"))
-    })?;
-    note(&db, What::SettingChanged, "https.name").await?;
+    running
+        .change_by_command(&db, "https.name", &json!(name))
+        .await?;
     save_token(&secrets(config), settings.https.dns_host, &token)?;
     note(&db, What::DnsTokenSet, "").await?;
     dns::take_over(&db, settings.https.dns_host, &others).await?;
@@ -1458,6 +1513,33 @@ pub mod tests {
             https.take_what_is_there(db, clock::now()).await.unwrap();
             assert_eq!(https.has_certificate(), is_used, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_records_follow_what_the_name_leads_to() {
+        let server = TestServer::with_https(&named("tv.example.com")).await;
+        let (name, second) = ("tv.example.com", "tv-home.example.com");
+        for (leads, expected) in [
+            (Leads::Home, vec![(name, "A", "192.168.77.2")]),
+            (
+                Leads::Ipv4(Ipv4Addr::new(203, 0, 113, 5)),
+                vec![(name, "A", "203.0.113.5"), (second, "A", "192.168.77.2")],
+            ),
+            (
+                Leads::Ipv6("2001:db8::5".parse().unwrap()),
+                vec![(name, "A", "192.168.77.2"), (name, "AAAA", "2001:db8::5")],
+            ),
+        ] {
+            let expected = expected.into_iter();
+            let expected: Vec<_> = expected.map(|(n, k, c)| Record::new(n, k, c)).collect();
+            assert_eq!(server.app.https.wanted(leads).unwrap(), expected);
+        }
+        // Without IPv4 at home.
+        let own = "2001:db8::5".parse().unwrap();
+        let records = records_for(name, None, Leads::Ipv6(own));
+        assert_eq!(records.unwrap(), [Record::new(name, "AAAA", own)]);
+        let records = records_for(name, None, Leads::Home);
+        assert_eq!(records, Err(Problem::HomeAddressUnknown));
     }
 
     #[test]

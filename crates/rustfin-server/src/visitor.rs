@@ -51,8 +51,9 @@ pub struct Visitor {
 
 /// Where a visit comes from. Whatever only home may do is refused for `not_sure` too,
 /// except setup for a while after `rustfin setup-code`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, sqlx::Type, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 pub enum Place {
     Home,
     Outside,
@@ -69,17 +70,33 @@ pub struct Visitors {
     home_networks: Vec<IpNet>,
     /// The host, and the port if there is one, of the `https://` address people use from outside.
     public_host: Option<String>,
-    /// The server's own name, in `https.name`.
-    own_name: Option<String>,
+    /// The server's own names: `https.name`, and the second one of outside access.
+    own_names: Vec<String>,
     warned: Mutex<HashMap<IpAddr, Instant>>,
 }
 
-/// What the rules need to know about this machine.
+/// This machine's place in its network, as Linux describes it.
 #[derive(Default)]
-struct Machine {
-    gateways: Vec<IpAddr>,
-    /// The first 64 bits of each of its public IPv6 addresses.
-    networks: Vec<u64>,
+pub struct Machine {
+    /// Where its default routes lead.
+    pub gateways: Vec<Gateway>,
+    /// Its public IPv6 addresses.
+    pub addresses: Vec<OwnAddress>,
+}
+
+pub struct Gateway {
+    pub address: IpAddr,
+    pub interface: String,
+    /// The route with the lowest one is used.
+    pub metric: u32,
+}
+
+pub struct OwnAddress {
+    pub address: Ipv6Addr,
+    pub interface: String,
+    pub interface_number: u32,
+    /// The kernel's `IFA_F_...`.
+    pub flags: u32,
 }
 
 impl FromRequestParts<App> for Visitor {
@@ -123,7 +140,7 @@ pub fn asks_for(headers: &HeaderMap, name: &str) -> bool {
 }
 
 impl Visitors {
-    pub fn new(settings: &Http, own_name: Option<&str>) -> Self {
+    pub fn new(settings: &Http, own_names: Vec<String>) -> Self {
         let public_host = settings.public_address.as_deref();
         Self {
             trusted_proxies: settings.trusted_proxies.clone(),
@@ -131,7 +148,7 @@ impl Visitors {
             public_host: public_host
                 .and_then(|address| address.strip_prefix("https://"))
                 .map(str::to_owned),
-            own_name: own_name.map(str::to_owned),
+            own_names,
             warned: Mutex::default(),
         }
     }
@@ -148,7 +165,7 @@ impl Visitors {
         };
         let place = match machine {
             // Docker can show an outside visitor as the default gateway.
-            Some(machine) if known && !machine.gateways.contains(&address) => {
+            Some(machine) if known && !machine.is_gateway(address) => {
                 if self.is_home(machine, address) {
                     Place::Home
                 } else {
@@ -174,8 +191,8 @@ impl Visitors {
         asked_for.is_some() && asked_for == self.public_host.as_deref()
     }
 
-    /// Whether the page was opened at an IP address, `localhost`, the public address or the server's own
-    /// name. Any other name can belong to a website that made it lead here.
+    /// Whether the page was opened at an IP address, `localhost`, the public address or one of the
+    /// server's own names. Any other name can belong to a website that made it lead here.
     pub fn is_our_address(&self, headers: &HeaderMap) -> bool {
         let Some(host) = headers.get(HOST).and_then(|host| host.to_str().ok()) else {
             return false;
@@ -186,10 +203,7 @@ impl Visitors {
         host.parse::<Authority>().is_ok_and(|authority| {
             let name = authority.host().trim_matches(['[', ']']);
             name.parse::<IpAddr>().is_ok() || name.eq_ignore_ascii_case("localhost")
-        }) || self
-            .own_name
-            .as_deref()
-            .is_some_and(|own| asks_for(headers, own))
+        }) || self.own_names.iter().any(|own| asks_for(headers, own))
     }
 
     fn trusts(&self, address: IpAddr) -> bool {
@@ -229,7 +243,10 @@ impl Visitors {
                     ip.is_loopback()
                         || ip.is_unicast_link_local()
                         || (ip.is_unique_local() && !TAILSCALE.contains(&ip))
-                        || machine.networks.contains(&network(ip))
+                        || machine
+                            .addresses
+                            .iter()
+                            .any(|own| network(own.address) == network(ip))
                 }
             }
     }
@@ -262,7 +279,7 @@ fn network(address: Ipv6Addr) -> u64 {
 }
 
 impl Machine {
-    fn read() -> io::Result<Self> {
+    pub fn read() -> io::Result<Self> {
         // Without IPv6 the kernel has no such files.
         let ipv6_file = |path| match fs::read_to_string(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
@@ -275,43 +292,83 @@ impl Machine {
         ))
     }
 
-    fn parse(route: &str, ipv6_route: &str, if_inet6: &str) -> Self {
-        // Interface, destination, gateway, flags, 3 counters, mask. The kernel prints an address as
+    fn is_gateway(&self, address: IpAddr) -> bool {
+        self.gateways
+            .iter()
+            .any(|gateway| gateway.address == address)
+    }
+
+    pub fn parse(route: &str, ipv6_route: &str, if_inet6: &str) -> Self {
+        // Interface, destination, gateway, flags, 2 counters, metric, mask. The kernel prints an address as
         // one number, so its bytes are in this machine's order.
         let ipv4 = route.lines().filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let [_, "00000000", gateway, _, _, _, _, "00000000", ..] = fields[..] else {
+            let [
+                interface,
+                "00000000",
+                gateway,
+                _,
+                _,
+                _,
+                metric,
+                "00000000",
+                ..,
+            ] = fields[..]
+            else {
                 return None;
             };
             let gateway = u32::from_str_radix(gateway, 16).ok()?;
-            Some(IpAddr::from(Ipv4Addr::from(gateway.to_ne_bytes())))
+            Some(Gateway {
+                address: Ipv4Addr::from(gateway.to_ne_bytes()).into(),
+                interface: interface.to_owned(),
+                metric: metric.parse().unwrap_or(u32::MAX),
+            })
         });
-        // Destination and its length, source and its length, next hop.
+        // Destination and its length, source and its length, next hop, metric, 2 counters, flags, interface.
         let ipv6 = ipv6_route.lines().filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let [destination, "00", _, _, gateway, ..] = fields[..] else {
+            let [destination, "00", _, _, gateway, metric, .., interface] = fields[..] else {
                 return None;
             };
-            let destination = ipv6_address(destination)?;
-            destination
-                .is_unspecified()
-                .then(|| ipv6_address(gateway).map(IpAddr::from))?
+            if !ipv6_address(destination)?.is_unspecified() {
+                return None;
+            }
+            Some(Gateway {
+                address: ipv6_address(gateway)?.into(),
+                interface: interface.to_owned(),
+                metric: u32::from_str_radix(metric, 16).unwrap_or(u32::MAX),
+            })
+        });
+        // Address, interface number, length, scope, flags, interface.
+        let own = if_inet6.lines().filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [address, number, _, _, flags, interface] = fields[..] else {
+                return None;
+            };
+            Some(OwnAddress {
+                address: ipv6_address(address)?,
+                interface: interface.to_owned(),
+                interface_number: u32::from_str_radix(number, 16).ok()?,
+                flags: u32::from_str_radix(flags, 16).ok()?,
+            })
         });
         Self {
             gateways: ipv4
                 .chain(ipv6)
                 // A default route without a gateway.
-                .filter(|gateway| !gateway.is_unspecified())
+                .filter(|gateway| !gateway.address.is_unspecified())
                 .collect(),
-            networks: if_inet6
-                .lines()
-                .filter_map(|line| ipv6_address(line.split_whitespace().next()?))
-                // Public addresses are 2000::/3. Tailscale's must not make its whole network home.
-                .filter(|address| address.octets()[0] >> 5 == 1)
-                .map(network)
+            addresses: own
+                // Tailscale's must not make its whole network home.
+                .filter(|own| is_public_ipv6(own.address))
                 .collect(),
         }
     }
+}
+
+/// Public addresses are 2000::/3.
+pub fn is_public_ipv6(address: Ipv6Addr) -> bool {
+    address.octets()[0] >> 5 == 1
 }
 
 fn ipv6_address(hex: &str) -> Option<Ipv6Addr> {
@@ -324,7 +381,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::testing::TestServer;
+    use crate::{
+        settings::{Https, OutsideAccess},
+        testing::TestServer,
+    };
 
     // What Linux prints for a default gateway of 172.18.0.1 and fe80::1, and own addresses
     // 2001:db8:1:2::10, fe80::10 and Tailscale's fd7a:115c:a1e0::10.
@@ -359,7 +419,7 @@ fd7a115ca1e000000000000000000010 03 80 00 80 tailscale0
                 public_address: Some("https://tv.example.com".into()),
                 ..Http::default()
             },
-            None,
+            Vec::new(),
         )
     }
 
@@ -506,18 +566,44 @@ fd7a115ca1e000000000000000000010 03 80 00 80 tailscale0
     }
 
     #[test]
-    fn the_servers_own_name_is_our_address_on_any_port() {
-        let visitors = Visitors::new(&Http::default(), Some("tv.example.com"));
+    fn the_servers_own_names_are_our_address_on_any_port() {
+        let own = ["tv.example.com", "tv-home.example.com"];
+        let visitors = Visitors::new(&Http::default(), own.map(str::to_owned).into());
         for (host, expected) in [
             ("tv.example.com", true),
             ("TV.example.com:8421", true),
             ("tv.example.com:8420", true),
+            ("tv-home.example.com:8421", true),
             ("nas.example.com", false),
             ("a.tv.example.com", false),
             ("example.com", false),
         ] {
             let headers = HeaderMap::from_iter([(HOST, host.parse().unwrap())]);
             assert_eq!(visitors.is_our_address(&headers), expected, "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn our_name_from_outside_on_the_plain_port_is_not_https() {
+        let server = TestServer::with_https(&Https {
+            name: Some("tv.example.com".into()),
+            // Without a port in the address, as a browser asks at port 80.
+            port: 443,
+            outside_access: OutsideAccess::On,
+            ..Https::default()
+        })
+        .await;
+        for (over, expected) in [(false, false), (true, true)] {
+            let peer = SocketAddr::new(ip("203.0.113.5"), 40000);
+            let mut request = Request::get("/")
+                .header("host", "tv.example.com")
+                .extension(ConnectInfo(peer));
+            if over {
+                request = request.extension(OverHttps);
+            }
+            let mut parts = request.body(()).unwrap().into_parts().0;
+            let visitor = Visitor::from_request_parts(&mut parts, &server.app).await;
+            assert_eq!(visitor.unwrap().https, expected);
         }
     }
 

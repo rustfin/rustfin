@@ -28,10 +28,10 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Profile back to picker | 4 hours unused | A child should not find a grown-up's profile open | judgement |
 | Setup code | 16 characters (80 bits) | Too long to guess | judgement |
 | Wrong setup codes | 10 a minute per network, 60 a minute in total | The length is what protects; this keeps a flood small. A refused try isn't counted, so each wait is a minute at most, and `rustfin recover-admin` has no limit | judgement |
-| Wrong links | The same limit for wrong invites and reset links. The right one never waits | 32 random bytes can't be guessed, and nobody should keep people out by sending wrong ones through the same proxy | judgement |
+| Wrong links | The same limit for wrong invites, reset links and outside checks. The right one never waits | 32 random bytes can't be guessed, and nobody should keep people out by sending wrong ones through the same proxy | judgement |
 | Setup opened by `rustfin setup-code` | 15 minutes, only for "not sure" | Long enough to walk to the browser. Never for a visitor known to be outside | judgement |
 | Restore confirm step | 15 minutes, then setup reopens | An abandoned restore must not hold setup | judgement |
-| Links | Invite 7 days, reset 24 hours | A week to accept; a reset is more sensitive | 24 h: NIST's limit for an emailed code. 7 days: judgement |
+| Links | Invite 7 days, reset 24 hours, outside check 30 minutes | A week to accept; a reset is more sensitive; a check is done with the phone in hand | 24 h: NIST's limit for an emailed code. The rest: judgement |
 | Video pass | Ends after 2 hours of silence or 24 hours | A film with a dinner break must survive | judgement |
 | Update check | Once a day | Often enough to hear of a security release | judgement |
 | Longest wait for GitHub | 30 seconds for the whole answer | An answer that trickles in must not hold the job for ever | judgement |
@@ -41,9 +41,17 @@ The [spec](https://github.com/rustfin/rustfin/issues/11) states the security rul
 | Longest version number | 64 characters | It is shown to admins and goes in the log | judgement |
 | "The update check fails" | After 7 days without a usable answer. They start again after more than 25 hours without a try, as when the server was off | Shorter would warn about an outage that goes away by itself | judgement |
 | "Someone came from outside without HTTPS" | For 7 days, saved once an hour at most | Long enough to be seen by an admin who looks once a week. A flood of visits must not become a flood of writes | judgement |
-| Browsers use only HTTPS | 30 days after the last visit, for the server's name alone, and only told over the server's own HTTPS port | It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so longer or wider would break an owner's other sites | judgement |
+| Browsers use only HTTPS | 30 days after the last visit, for the server's own names alone (`https.name` and the second one of outside access), and only told over the server's own HTTPS port | It covers [every port on that name](https://www.rfc-editor.org/rfc/rfc6797#section-8.3), so longer or wider would break an owner's other sites | judgement |
 | Certificate renewed | When Let's Encrypt says so ([ARI](https://www.rfc-editor.org/rfc/rfc9773.html), asked every 6 hours at most), or after 2/3 of its life | Works with any lifetime | 2/3: judgement |
 | "The certificate ends soon" | Less than 1/5 of its life, or 14 days | Renewal has failed for weeks by then, or for days with a short life | judgement |
+| Outside access looked after | Every 5 minutes | A new address, a router that restarted, or a certificate that ended is noticed soon enough | judgement |
+| An opening on the router | 1 hour, renewed at each look | Ends by itself soon after a crash, and outlasts a router that is silent for some looks. A router that only knows openings without an end is never asked for one, and one that opens the port for longer than asked, or for less than 10 minutes, has to close it again | judgement |
+| Something the server doesn't know may be open | For 1 hour after it couldn't read its file about the router | Nothing is asked for that lasts longer, and what a router gives for longer is closed at once | judgement |
+| Asking for a port again to learn whose it is | For 2 minutes, and only when ours lasts longer anyway | The shortest that routers take. One that forgot ours opens it then | judgement |
+| Asking for the home's address in an outside check | At each try, 3 seconds at most | The provider can change it at any moment, and the page waits 5 seconds for one try | judgement |
+| A router's "it isn't open" doesn't count yet | 1 minute after a request to open over UPnP without a clear answer | A slow router can still carry that out. The next look closes it again | judgement |
+| Trying IPv4 again while IPv6 is in use | Once an hour | More networks can use it, and a router that refused rarely changes its mind | judgement |
+| Closing the port at a stop | 8 seconds at most, beside everything else | Docker ends a container after 10 | judgement |
 | Waiting for public DNS to show the proof | 2 minutes, then on without | Let's Encrypt asks the domain's own servers, and public DNS can remember that there was nothing | judgement |
 | "The name isn't found at home" | An hour after the record was made or changed | Until then another answer can still be remembered | judgement |
 | Self-check | Every hour, at every start, and after each look for updates | It only reads a few rows | judgement |
@@ -59,7 +67,8 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Trusted websites list is empty by default, exact addresses only | A listed site still needs a token |
 | Sessions, API keys and links stored only as hashes | A leaked database gives no usable token |
 | Secrets in links go after `#` | Browsers never send that part |
-| Opening a link uses nothing up | Previews and mail scanners open links ([Slack](https://api.slack.com/robots), [report](https://community.ibm.com/community/user/blogs/akshat-rastogi/2025/06/20/safe-links-and-one-time-tokens-in-v10010)) |
+| Opening an invite or a reset link uses nothing up | Previews and mail scanners open links ([Slack](https://api.slack.com/robots), [report](https://community.ibm.com/community/user/blogs/akshat-rastogi/2025/06/20/safe-links-and-one-time-tokens-in-v10010)) |
+| The outside check passes only for an address that can't be at home | It must not say that outside access works when nobody tried it. So the home's public IPv4 address and its IPv6 /64 count as home. The rest of its /48, which can be a guest network or a neighbour, `100.64.0.0/10`, an IPv4 address that the home shares, the address that the home had before its last change (an older connection still shows it), every IPv4 address while the server can't learn the home's own, and every IPv6 address while its machine has no public one count as not sure. It asks for that at each try, but never for a link that doesn't work: a stranger must not make it send requests |
 | Links are built from the configured address, never the request's | A forged `Host` would redirect the secret ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)) |
 | Wrong tries counted per account and network, never per address alone | Behind a proxy or Docker everyone can share one address |
 | Not sure means not home: default gateway, unlisted forwarded header | See the Docker trap below. Read forwarded addresses only from trusted proxies ([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For)) |
@@ -76,6 +85,13 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | No first certificate while the name is taken | It would be for a name that doesn't lead here, and each try counts for the limits of Let's Encrypt |
 | A restart doesn't end the wait after a failed try for a certificate | Restarts in a row would use up those limits. A new token does end it, and so do other settings for HTTPS, because the failure says nothing about those: the wish for a run is saved, so an older run that fails later can't undo it |
 | A certificate for every name beside the server's | The public list of certificates would give the server away |
+| Outside access is off until the owner switches it on, and opens only the HTTPS port | The sign-in page is then open to anyone |
+| Nothing is opened before setup is finished, the certificate counts and the DNS host has our records | A server without an admin, or one that sends passwords in the clear, must not be on the internet |
+| What the server asks the router for is on disk before it asks | A crash must not leave a port open that nobody knows |
+| With a token, a port is only opened when the DNS host has our records. If it is silent after a start and the name led outside before, what it had then counts | The token worked for exactly these records, and the name still leads outside. With the port closed nobody could use it, at home either |
+| An opening that is over doesn't count as one in use | To open it again takes all that has to be true for a new one |
+| A port is called closed only when the router says so or its time is over, and one that another device has by now is left alone | People act on what they read, and many routers let anyone close anything |
+| Whether the home shares its address is never decided from the router's word alone | A router can name an address that isn't the home's, and the port would lead nowhere |
 | Cloudflare for DNS only, never proxying video | Its rules restrict that |
 
 ## Traps

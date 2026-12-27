@@ -156,7 +156,7 @@ async fn serve_https(
                 .handle(Handle::with_control(control))
                 .first_request_timeout(FIRST_REQUEST_TIMEOUT)
                 .accept_error_handler(cant_accept)
-                .serve(connections(over_https(app, https)))
+                .serve(connections(over_https(app, &https)))
                 .await
         }
         Err(error) => {
@@ -167,21 +167,23 @@ async fn serve_https(
 }
 
 /// What the HTTPS port adds.
-fn over_https(app: Router, https: Arc<Https>) -> Router {
+fn over_https(app: Router, https: &Https) -> Router {
     app.layer(Extension(OverHttps))
-        .layer(middleware::from_fn_with_state(https, stay_with_https))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(https.names()),
+            stay_with_https,
+        ))
 }
 
-/// Browsers that asked for our name then use only HTTPS for it, on every port. Never for another name that
+/// Browsers that asked for a name of ours then use only HTTPS for it, on every port. Never for another name that
 /// leads here and that the certificate fits too: the owner can have other things there.
 async fn stay_with_https(
-    State(https): State<Arc<Https>>,
+    State(names): State<Arc<Vec<String>>>,
     request: Request,
     next: Next,
 ) -> Response {
     let request = host_as_a_header(request).await;
-    let name = https.name();
-    let is_ours = name.is_some_and(|name| asks_for(request.headers(), name));
+    let is_ours = names.iter().any(|name| asks_for(request.headers(), name));
     let mut response = next.run(request).await;
     if is_ours {
         let days_30 = HeaderValue::from_static("max-age=2592000");
@@ -553,7 +555,7 @@ pub mod tests {
         ] {
             let mut settings = settings(Path::new("/nowhere"), &Http::default());
             settings.https.name = name.map(str::to_owned);
-            let app = over_https(app(), Arc::new(Https::new(&settings)));
+            let app = over_https(app(), &Https::new(&settings));
             // As over HTTP/1.1, and as over HTTP/2.
             let header = Request::get("/health").header(HOST, host);
             let address = Request::get(format!("https://{host}/health"));

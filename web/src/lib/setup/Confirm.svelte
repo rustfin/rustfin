@@ -30,6 +30,7 @@
   <p>{m.restore_signs_out()}</p>
   {#if plan.gone > 0}<p>{gone}</p>{/if}
   {#if plan.record_from === "nowhere"}<p>{m.restore_no_list()}</p>{/if}
+  {#if plan.type_again.includes("dns_token")}<p><Words text={m.restore_dns_token()} /></p>{/if}
 </div>
 <Form
   button={m.restore_button()}

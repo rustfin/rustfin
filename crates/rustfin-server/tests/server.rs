@@ -878,6 +878,105 @@ fn call(server: &Server, token: &str, what: &str, body: &str) -> String {
     server.send(&head, body)
 }
 
+/// Never with a start after `on`: the server would then look at the real router.
+#[test]
+fn outside_access_is_switched_by_command_while_the_server_runs() {
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    let server = Server::start(dir);
+    assert!(recover_admin(dir, "alex", PASSWORD).status.success());
+    let answer = server.sign_in("alex", PASSWORD);
+    let file = dir.join("config/rustfin.toml");
+
+    let (worked, said) = try_run(dir, &["outside-access", "on"], "");
+    assert!(
+        !worked && said.contains("Set up HTTPS first: rustfin https"),
+        "{said}"
+    );
+    assert!(!file.exists());
+    let named =
+        "[https]\nport = 9443\nname = \"tv.example.com\"\nhome_address = \"192.168.77.2\"\n";
+    fs::write(&file, named).unwrap();
+
+    let mut command = rustfin(dir, 1);
+    command.env("RUSTFIN_HTTPS__OUTSIDE_ACCESS", "off");
+    let said = refused(command.args(["outside-access", "on"]));
+    assert!(said.contains("a variable sets"), "{said}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), named);
+
+    for (word, mode, parts) in [
+        (
+            "on",
+            "on",
+            &["TCP port 9443", "anyone", "https://tv.example.com:9443"][..],
+        ),
+        (
+            "by-hand",
+            "by_hand",
+            &["TCP port 9443, to 192.168.77.2, port 9443"],
+        ),
+        ("off", "off", &["closes the port", "Until then"]),
+    ] {
+        let said = run(dir, &["outside-access", word], "");
+        for part in parts.iter().chain(&["estart the server"]) {
+            assert!(said.contains(part), "{word}, no {part}: {said}");
+        }
+        let expected = format!("{named}outside_access = \"{mode}\"\n");
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    let activity = call(&server, token(&answer), "GET /v1/activity", "");
+    let changes = activity.matches(r#""subject_name":"https.outside_access""#);
+    assert_eq!(changes.count(), 3, "{activity}");
+    server.stop("-TERM");
+}
+
+#[test]
+fn the_outside_check_waits_beside_the_server() {
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    let port = free_port();
+    let command = || {
+        let mut command = rustfin(dir, port);
+        command.env("RUSTFIN_HTTP__TRUSTED_PROXIES", "127.0.0.1");
+        command
+    };
+    let server = Server::run(&mut command(), dir, port);
+    let said = refused(command().args(["outside-access", "check"]));
+    assert!(said.contains("rustfin outside-access on"), "{said}");
+
+    let mut check = command();
+    check
+        .args(["outside-access", "check"])
+        .env("RUSTFIN_HTTP__PUBLIC_ADDRESS", "https://films.example.com")
+        .stdout(Stdio::piped());
+    let mut check = check.spawn().unwrap();
+    let mut said = BufReader::new(check.stdout.take().unwrap()).lines();
+    let mut wait_for = |text: &str| {
+        let mut lines = said.by_ref().map(Result::unwrap);
+        let line = lines.find(|line| line.contains(text));
+        line.unwrap_or_else(|| panic!("it ended without saying {text:?}"))
+    };
+    let link = wait_for("https://");
+    let secret = link.strip_prefix("https://films.example.com/outside-check#");
+    let body = format!(r#"{{"secret":"{}"}}"#, secret.unwrap());
+    let open = |from: &str| {
+        let head = format!(
+            "POST /v1/outside-access/check/answer HTTP/1.1\r\nX-Forwarded-For: {from}\r\nContent-Type: application/json\r\n"
+        );
+        server.send(&head, &body)
+    };
+    assert!(open("192.168.77.5").contains(r#""from":"home""#));
+    wait_for("A device at home opened it");
+    // Tailscale. For a device that is surely outside the server asks 1.1.1.1 first, so that is tried in
+    // scripts/made-up-home.sh.
+    assert!(open("100.64.0.9").contains(r#""from":"not_sure""#));
+    wait_for("can't tell where that is");
+    check.kill().unwrap();
+    check.wait().unwrap();
+    server.stop("-TERM");
+}
+
 /// A server with alex, an admin, and sam. After its backup sam is removed and robin joins.
 struct Changed {
     dir: TempDir,

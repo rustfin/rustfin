@@ -12,7 +12,8 @@ import type { Link } from './link';
  */
 export type NewLink = Link & ({
   /**
-     * The whole link, at the server's `http.public_address`. None: that isn't set. Then put the
+     * The whole link, at the server's `http.public_address`, or else at `https.name` while
+     * `https.outside_access` isn't `off`. None: it has neither. Then put the
      * address you use yourself in front of `path`, and say that the link only works at home. Not
      * `localhost`: that is another machine for everyone else. It is shown only now.
      * @nullable

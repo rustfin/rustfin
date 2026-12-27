@@ -6,6 +6,7 @@ type Load = () => Promise<{ default: Component }>;
 const screens = {
   account: () => import("./screens/Account.svelte"),
   join: () => import("./screens/Join.svelte"),
+  "outside-check": () => import("./screens/OutsideCheck.svelte"),
   restore: () => import("./screens/Restore.svelte"),
   "set-password": () => import("./screens/SetPassword.svelte"),
   "set-up": () => import("./screens/SetUp.svelte"),
