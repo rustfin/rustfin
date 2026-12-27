@@ -6,13 +6,7 @@
 //! file, lists at most `MOST_KEYFRAMES`, and believes nothing before ffprobe has found the same ones.
 
 use std::{
-    cell::Cell,
-    collections::{HashSet, VecDeque},
-    fs::File,
-    io,
-    os::unix::fs::FileExt,
-    process::Stdio,
-    time::Duration,
+    collections::VecDeque, fs::File, io, os::unix::fs::FileExt, process::Stdio, time::Duration,
 };
 
 use data_encoding::HEXLOWER;
@@ -599,19 +593,17 @@ fn list_mkv(film: &File, stream: usize) -> io::Result<Option<Vec<i64>>> {
     let (mut info, mut tracks, mut cues) = (None, None, None);
     let mut at = start;
     let mut elsewhere = VecDeque::new();
-    // Two lists can name each other, and one can claim any size again and again.
-    let mut seen = HashSet::new();
-    let left = Cell::new(LARGEST_INDEX);
-    let read_piece = |at: u64, size: u64| {
-        left.set(left.get().checked_sub(size).ok_or_else(nonsense)?);
+    // For all together: lists can name each other, and one can claim to be large again and again.
+    let mut left = LARGEST_INDEX;
+    let mut read_piece = |at: u64, size: u64| {
+        left = left.checked_sub(size).ok_or_else(nonsense)?;
         read(film, at, size)
     };
     for _ in 0..MOST_STEPS {
         if info.is_some() && tracks.is_some() && cues.is_some() {
             break;
         }
-        let is_new = at < length && seen.insert(at);
-        let head = if is_new { head_at(at)? } else { None };
+        let head = if at < length { head_at(at)? } else { None };
         let head = head.filter(|(id, ..)| *id != mkv::CLUSTER);
         let Some((id, Some(size), inside)) = head else {
             let Some(next) = elsewhere.pop_front() else {
