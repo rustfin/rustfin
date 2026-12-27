@@ -12,7 +12,7 @@ Rustfin uses FFmpeg to inspect and convert video. We have to choose between ship
 
 **Docker image.** Ship a pinned GPL build from BtbN's FFmpeg-Builds, for linux64 and linuxarm64.
 - Pin to a month-end build of the n8.1 or n9.1 branch, by tag and SHA-256. BtbN keeps each month's last build for two years but daily builds for only 14 days.
-- Mirror the matching FFmpeg source and build recipe in our own GitHub release, so the GPL source offer never depends on BtbN.
+- Mirror the matching FFmpeg source and build recipe in our own GitHub release, so the GPL source offer never depends on BtbN. Not done yet: it has to be, and `SOURCE.txt` in the image has to name it, before the image is made public. Until then `edge` stays private.
 - The image carries the GPL text, the exact configure line and a note linking to the mirrored source.
 - The base image must have glibc 2.28 or newer, BtbN's stated minimum for both targets. Debian 12 and 13 qualify. Alpine (musl) does not.
 - The image runs the same start-up encoder check as the Linux program below, since its FFmpeg has VAAPI, QSV and NVENC built in whatever card the machine has.

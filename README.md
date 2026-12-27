@@ -108,7 +108,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `folders.backups` | `backups` in the config folder | Backups, and a copy of the list of who may do what. Better on another disk: see the [backup guide](docs/backup.md) |
 | `log.format` | `text` | `text` or `json`, for the console. The log goes to standard error. The setup code goes to standard output, with `json` as a line of the same form |
 | `log.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`, for Rustfin's own lines. Other libraries stay at `warn`, because below it some write private data |
-| `playback.conversions` | one for every 4 processor threads | How many films the server converts at once, from 1 to 100. Whoever presses play above that is told to try again later. Nobody who is watching is stopped, so when someone goes on after a long pause it can be one more |
+| `playback.conversions` | one for every 4 processor threads | How many films the server converts at once, from 1 to 100. Whoever presses play above that is told to try again later. Nobody who is watching is stopped, so when people go on after a long pause it can be more, up to twice as many |
 | `playback.threads` | `4` | How many threads each conversion gets, from 1 to 64. It uses twice as many to read the film, which matters after a jump |
 | `updates.check` | `true` | `false`: never look for updates, see "Updates" |
 | `ffmpeg_path` | the first `ffmpeg` in `PATH` | The full path of the FFmpeg program (also `FFMPEG_PATH`), version 7.1 or newer, with `ffprobe` in the same folder. The server looks for them at every start. Without good ones it starts all the same, warns, and plays only what needs no converting. The Docker image has its own |

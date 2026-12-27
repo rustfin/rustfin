@@ -89,6 +89,7 @@ jobs:
       - run: docker build -t rustfin:test docker
       - run: docker/smoke.sh rustfin:test "docker/dist/rustfin-${{ matrix.arch }}"
 
+  # Before the image is made public: mirror FFmpeg's source and build recipe in a release of ours, and name that in SOURCE.txt (docs/decisions/0003-ffmpeg.md).
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: image
