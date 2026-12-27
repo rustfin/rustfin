@@ -173,6 +173,10 @@ struct Found {
     key: String,
 }
 
+/// Libraries in which `group` has nothing to do until a file changes. Not in the database, so that it is called once
+/// after each start: a stop can have cut off a look, and a new version can have another rule.
+static GROUPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// Looks through one library, and saves what is new, changed and gone. Only `look_through_all` calls it, so
 /// there are never two at once. Returns whether some file may still change, so that another look is needed soon.
 async fn look(app: &App, library: &str) -> Result<bool> {
@@ -202,7 +206,11 @@ async fn look(app: &App, library: &str) -> Result<bool> {
     let has_ffmpeg = app.ffmpeg.is_found();
     let (plan, known) =
         spawn_blocking(move || (Plan::new(walks, &known, has_ffmpeg), known)).await?;
-    let mut has_news = save_plan(app, library, &plan).await?;
+    let grouped = || GROUPED.lock().expect("no panic while locked");
+    let is_grouped = grouped().iter().any(|is| is == library);
+    // Until the end, because an error can come first.
+    grouped().retain(|is| is != library);
+    let mut has_news = save_plan(app, library, &plan, is_grouped).await?;
     progress.change(|look| {
         look.done = plan.settled as u64;
         look.found = look.done + plan.new.len() as u64;
@@ -211,6 +219,7 @@ async fn look(app: &App, library: &str) -> Result<bool> {
 
     let is_unsettled = look_into_new(app, library, &progress, &plan, &known, &mut has_news).await?;
     finish(app, library, &plan, has_news).await?;
+    grouped().push(library.to_owned());
     Ok(is_unsettled)
 }
 
@@ -536,7 +545,7 @@ where
 }
 
 /// Saves what is known without looking into any file. Returns whether films changed.
-async fn save_plan(app: &App, library: &str, plan: &Plan) -> Result<bool> {
+async fn save_plan(app: &App, library: &str, plan: &Plan, is_grouped: bool) -> Result<bool> {
     let now = app.clock.now();
     let mut db = db::change(&app.db).await?;
     let mut has_changed = !plan.back.is_empty();
@@ -553,7 +562,9 @@ async fn save_plan(app: &App, library: &str, plan: &Plan) -> Result<bool> {
     for (file, found) in &plan.renamed {
         name_file(&mut db, file, found).await?;
     }
-    let has_news = group(&mut db, library, &plan.gone, now).await?;
+    // What is gone waits for `finish`.
+    let is_as_before = is_grouped && plan.back.is_empty() && plan.renamed.is_empty();
+    let has_news = !is_as_before && group(&mut db, library, &plan.gone, now).await?;
     db.commit().await?;
     if has_news {
         app.jobs.start_wanted(tmdb::JOB);
@@ -968,8 +979,8 @@ type Film<'a> = (Cow<'a, str>, Option<i64>);
 ///
 /// `gone`: files that aren't at these paths any more, but can have moved. Their IDs still count until that is known,
 /// but they keep no title from being taken over. Returns whether anything changed, and then asks for what is missing.
-// ponytail: it reads all files of the library each time. That takes a fifth of a second for 100,000. Read only those
-// with the same keys and titles if a look gets slow because of it.
+// ponytail: it reads all files of the library each time. That takes about a second for 100,000. Read only those with
+// the same keys and titles if a look gets slow because of it.
 pub async fn group(
     db: &mut SqliteConnection,
     library: &str,
@@ -1211,7 +1222,9 @@ async fn finish(app: &App, library: &str, plan: &Plan, mut has_news: bool) -> Re
     .execute(&mut *db)
     .await?;
     // Now it is known what is really gone.
-    has_news |= group(&mut db, library, &Gone::new(), now).await?;
+    if !plan.gone.is_empty() {
+        has_news |= group(&mut db, library, &Gone::new(), now).await?;
+    }
     let mut forgotten = 0;
     for query in [
         "DELETE FROM titles WHERE library_id = ? AND missing_since < ?",
@@ -1569,6 +1582,78 @@ mod tests {
         assert_eq!(home.list(about).await, ["The Matrixx 1999 none 603"]);
     }
 
+    /// A look of a large library saves what it finds in between, and until its end some files are nowhere.
+    #[tokio::test]
+    async fn a_film_with_two_files_that_move_one_after_the_other_stays_the_same() {
+        let home = Home::new().await;
+        for file in ["Orbit (2001) {tmdb-101}.mkv", "Orbit (2001).mkv"] {
+            home.add(file, file.as_bytes());
+        }
+        home.look().await;
+        let (id, _) = home.one().await;
+        let files: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, path FROM files ORDER BY path")
+                .fetch_all(&home.server.app.db)
+                .await
+                .unwrap();
+        let gone = |all: &[(String, String)]| all.iter().cloned().collect::<Gone>();
+        let group = async |gone| {
+            let mut db = db::change(&home.server.app.db).await.unwrap();
+            super::group(&mut db, &home.library, &gone, 1)
+                .await
+                .unwrap();
+            db.commit().await.unwrap();
+        };
+        // What its ID said is still true, wherever that file is by now.
+        home.sql("UPDATE titles SET match = 'matched', age_rating = 6")
+            .await;
+        group(gone(&files[..1])).await;
+        let about = "SELECT concat_ws(' ', id, name, tmdb_id, age_rating) FROM titles";
+        assert_eq!(home.list(about).await, [format!("{id} Orbit 101 6")]);
+
+        // Both get the name of another film.
+        for (at, (file, _)) in files.iter().enumerate() {
+            let name = Name {
+                name: "Comet".to_owned(),
+                year: Some(2005),
+                ..Name::default()
+            };
+            let found = Found {
+                folder: String::new(),
+                path: String::new(),
+                size: 0,
+                modified_at: 0,
+                key: key(&name, ""),
+                name,
+            };
+            let mut db = home.server.app.db.acquire().await.unwrap();
+            name_file(&mut db, file, &found).await.unwrap();
+            drop(db);
+            group(gone(&files[at + 1..])).await;
+        }
+        assert_eq!(home.list(about).await, [format!("{id} Comet")]);
+    }
+
+    /// A stop can cut off a look in the middle, and then files can be back as if nothing had happened.
+    #[tokio::test]
+    async fn the_first_look_after_a_start_says_again_which_film_a_file_is() {
+        let home = Home::new().await;
+        home.add("Orbit (2001).mkv", b"orbit");
+        home.look().await;
+        let known = "UPDATE titles SET name = 'Comet', match = 'matched', age_rating = 6";
+        let about = "SELECT concat_ws(' ', name, match, age_rating) FROM titles";
+        home.sql(known).await;
+        home.sql("UPDATE files SET known_key = NULL").await;
+        GROUPED.lock().unwrap().retain(|is| *is != home.library);
+        home.look().await;
+        assert_eq!(home.list(about).await, ["Orbit none"]);
+        // Later only when there is a reason. Here its name says something else than the last time.
+        home.sql(known).await;
+        home.sql("UPDATE files SET name = 'one'").await;
+        home.look().await;
+        assert_eq!(home.list(about).await, ["Orbit none"]);
+    }
+
     /// Two files were one film, and the name of one of them says now that it is another.
     #[tokio::test]
     async fn a_file_that_gets_the_name_of_another_film_goes_there_with_who_is_watching_it() {
@@ -1601,6 +1686,149 @@ mod tests {
         assert_eq!(titles[0]["id"], json!(id));
         let watched = home.list("SELECT title_id FROM playbacks").await;
         assert_eq!(json!(watched[0]), titles[1]["id"]);
+    }
+
+    /// Two films can have the same name and year. Whichever is found first, neither may get what is known about the
+    /// other, and a file that doesn't say which one it is belongs to neither.
+    #[tokio::test]
+    async fn files_with_different_ids_in_their_names_are_never_one_film() {
+        let home = Home::new().await;
+        const FILMS: &str = "SELECT group_concat(name, ' + ') FROM (
+                 SELECT title_id, replace(path, folder || '/', '') || ifnull(' = ' || titles.tmdb_id, '') AS name
+                 FROM files JOIN titles ON titles.id = title_id WHERE files.missing_since IS NULL ORDER BY path)
+             GROUP BY title_id ORDER BY 1";
+        let (one, two, untold) = (
+            "Orbit (2001) {tmdb-101}.mkv",
+            "Orbit (2001) {tmdb-202}.mkv",
+            "Orbit (2001).mkv",
+        );
+        let alone = [
+            "Orbit (2001) {tmdb-101}.mkv = 101",
+            "Orbit (2001) {tmdb-202}.mkv = 202",
+            "Orbit (2001).mkv",
+        ];
+        for order in [
+            [one, two, untold],
+            [one, untold, two],
+            [two, one, untold],
+            [two, untold, one],
+            [untold, one, two],
+            [untold, two, one],
+        ] {
+            for file in order {
+                home.add(file, file.as_bytes());
+                home.look().await;
+            }
+            assert_eq!(home.list(FILMS).await, alone, "{order:?}");
+            home.look().await;
+            assert_eq!(home.list(FILMS).await, alone, "{order:?} later");
+            for file in order {
+                fs::remove_file(home.path(file)).unwrap();
+            }
+            home.sql("DELETE FROM titles").await;
+        }
+
+        // Only one says it. A copy of the same is the same film, also one that comes in its place.
+        for file in [untold, one, "Orbit.2001.2160p.{tmdb-101}.mkv"] {
+            home.add(file, file.as_bytes());
+        }
+        home.look().await;
+        let (id, _) = home.one().await;
+        for file in [one, "Orbit.2001.2160p.{tmdb-101}.mkv"] {
+            fs::remove_file(home.path(file)).unwrap();
+        }
+        home.look().await;
+        assert_eq!(home.one().await.0, id);
+
+        // Parts of one film, of which one says something else.
+        fs::remove_file(home.path(untold)).unwrap();
+        home.sql("DELETE FROM titles").await;
+        for file in [
+            "Orbit (2001) {tmdb-101} CD1.mkv",
+            "Orbit (2001) {tmdb-101} CD2.mkv",
+            "Orbit (2001) {tmdb-202} CD2.mkv",
+        ] {
+            home.add(file, file.as_bytes());
+        }
+        home.look().await;
+        let parts = "SELECT part || ' ' || tmdb_id FROM titles ORDER BY 1";
+        assert_eq!(home.list(parts).await, ["1 101", "2 101", "2 202"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_gets_another_id_takes_nothing_along_and_changes_no_copy() {
+        let home = Home::new().await;
+        home.add("Orbit (2001) {tmdb-101}.mkv", b"one");
+        home.add("Orbit.2001.1080p.{tmdb-101}.mkv", b"a copy");
+        home.look().await;
+        let (id, _) = home.one().await;
+        let about =
+            "SELECT concat_ws(' ', tmdb_id, match, age_rating, poster) FROM titles ORDER BY 1";
+        for (known, is_known) in [
+            (
+                "UPDATE titles SET match = 'matched', age_rating = 6, poster = 'v1'",
+                true,
+            ),
+            (
+                "UPDATE titles SET match = 'none', age_rating = NULL, poster = 'v1',
+                     poster_from = (SELECT id FROM files WHERE path LIKE '%1080p%')",
+                false,
+            ),
+        ] {
+            home.sql(known).await;
+            let rename = |from, to| {
+                let name = |id| home.path(&format!("Orbit.2001.1080p.{{tmdb-{id}}}.mkv"));
+                fs::rename(name(from), name(to)).unwrap();
+            };
+            rename("101", "202");
+            home.look().await;
+            // A picture from the film can be from the file that went.
+            let first = if is_known {
+                "101 matched 6 v1"
+            } else {
+                "101 none"
+            };
+            assert_eq!(home.list(about).await, [first, "202 none"]);
+            let first = "SELECT id FROM titles WHERE tmdb_id = 101";
+            assert_eq!(home.list(first).await, [&*id]);
+            rename("202", "101");
+            home.look().await;
+            assert_eq!(home.one().await.0, id);
+            home.sql("DELETE FROM titles WHERE tmdb_id = 202").await;
+        }
+        // Both at once are still the same film as each other.
+        for name in [
+            "Orbit (2001) {tmdb-101}.mkv",
+            "Orbit.2001.1080p.{tmdb-101}.mkv",
+        ] {
+            fs::rename(home.path(name), home.path(&name.replace("101", "303"))).unwrap();
+        }
+        home.look().await;
+        assert_eq!(home.one().await.0, id);
+        assert_eq!(home.list(about).await, ["303 none"]);
+        // It was a mistake, and is taken out of one of them, and then of the other.
+        home.sql("UPDATE titles SET match = 'matched', age_rating = 6")
+            .await;
+        let without = |name: &str| {
+            fs::rename(home.path(name), home.path(&name.replace("{tmdb-303}", ""))).unwrap();
+        };
+        without("Orbit.2001.1080p.{tmdb-303}.mkv");
+        home.look().await;
+        assert_eq!(home.list(about).await, ["303 matched 6"]);
+        without("Orbit (2001) {tmdb-303}.mkv");
+        home.look().await;
+        assert_eq!(home.one().await.0, id);
+        assert_eq!(home.list(about).await, ["none"]);
+        // Or its new name is that of another film that is there.
+        home.add("Comet (2005).mkv", b"comet");
+        home.add("Wrong (1990) {tmdb-404}.mkv", b"another copy");
+        home.look().await;
+        let from = home.path("Wrong (1990) {tmdb-404}.mkv");
+        fs::rename(from, home.path("Comet.2005.1080p.mkv")).unwrap();
+        home.look().await;
+        let films = "SELECT concat_ws(' ', t.name, t.tmdb_id, count(*)) FROM titles t JOIN files f
+             ON f.title_id = t.id GROUP BY t.id ORDER BY 1";
+        assert_eq!(home.list(films).await, ["Comet 2", "Orbit 2"]);
     }
 
     /// A folder waits for its turn, and until then someone puts a link in its place, or in the place of one around it.
