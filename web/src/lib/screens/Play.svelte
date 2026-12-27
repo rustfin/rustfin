@@ -7,7 +7,6 @@
   import { Player } from "../films/player.ts";
   import { wall } from "../films/wall.svelte.ts";
   import { isTv } from "../layout.ts";
-  import Moving from "../Moving.svelte";
   import { refusalOf } from "../problem.ts";
   import { ask, Loaded } from "../session.svelte.ts";
 
@@ -215,7 +214,6 @@
     {:else if !isReady}
       <div class="panel isWaiting">
         <p role="status">{playback?.kind === "hls" ? m.play_converting() : m.play_starting()}</p>
-        <Moving />
       </div>
     {/if}
   </div>
@@ -274,11 +272,10 @@
     justify-self: start;
   }
 
-  /* Over the player, whose own button has to work when a browser wants a press first. */
+  /* Above the middle, where browsers have a sign of their own that they wait, or a button that has to be pressed. */
   .isWaiting {
     position: absolute;
-    inset: 0;
-    margin: auto;
+    top: 25%;
     text-align: center;
     pointer-events: none;
   }
@@ -296,6 +293,7 @@
   }
 
   .why li {
+    text-wrap: balance;
     margin-top: var(--rf-space-s);
     color: var(--rf-quiet);
   }
