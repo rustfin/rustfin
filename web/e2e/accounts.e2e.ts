@@ -608,7 +608,7 @@ test.describe("with 30 people, and one of the longest names", () => {
     await page.setViewportSize({ width: 320, height: 568 });
     const expectFits = async () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-      for (const stop of await page.locator("button:visible, input:not([type=checkbox])").all()) {
+      for (const stop of await page.locator("button:visible, input:not([type=checkbox], [hidden])").all()) {
         const box = (await stop.boundingBox())!;
         expect(box.height).toBeGreaterThanOrEqual(44);
         expect(box.x).toBeGreaterThanOrEqual(0);
@@ -661,7 +661,7 @@ test("in the TV layout the arrow keys reach everything, dialogs included", async
   await page.goto("/set-up?layout=tv");
   // Shown after a question to the server, and the focus still finds its place.
   await expect(field(page, "Setup code")).toBeFocused();
-  expect((await reached()).size).toBe(await page.locator("a, button, input").count());
+  expect((await reached()).size).toBe(await page.locator("a, button, input:not([hidden])").count());
 
   await own.claim();
   await addRobin(own);
@@ -674,7 +674,7 @@ test("in the TV layout the arrow keys reach everything, dialogs included", async
   await page.keyboard.press("Enter");
   await button(page, "Add a person").focus();
   await page.keyboard.press("Enter");
-  expect((await reached()).size).toBe(await page.locator("a, button, input").count());
+  expect((await reached()).size).toBe(await page.locator("a, button, input:not([hidden])").count());
   // A remote has nothing but Enter to tick a box with.
   const box = page.getByRole("checkbox");
   await box.focus();

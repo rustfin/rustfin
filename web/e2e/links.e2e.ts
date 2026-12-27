@@ -811,7 +811,7 @@ test("in the TV layout the arrow keys reach everything", async ({ page, app, own
   await page.goto("/sign-in?layout=tv");
   for await (const state of everyState(page, own, app)) {
     const place = (await dialog(page).count()) > 0 ? "dialog" : "body";
-    const all = page.locator(place).locator("a, button, input");
+    const all = page.locator(place).locator("a, button, input:not([hidden])");
     await expect(page.locator(":focus")).toHaveCount(1);
     // The arrows have to find their way from wherever a page leaves the focus.
     await page.keyboard.press("ArrowDown");
