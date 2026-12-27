@@ -87,6 +87,16 @@ p {
   color: var(--rf-quiet);
 }
 
+/* Only read out. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
 code,
 .code {
   font-family: var(--rf-font-code);

@@ -182,6 +182,8 @@ test("a new machine starts from a backup, once the question is answered", async 
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   for (const text of [...said, ...asked, page.url(), stored]) expect(text).not.toContain(own.code);
   await signInAs(page, ROBIN);
+  await expect(page).toHaveURL("/");
+  await page.goto("/account");
   await expect(page.getByText("You are signed in as robin")).toBeVisible();
 });
 
@@ -235,6 +237,8 @@ test("a machine that kept its own list asks nothing, and keeps everyone on", asy
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
   await signInAs(page, ALEX);
+  await expect(page).toHaveURL("/");
+  await page.goto("/account");
   await expect(page.getByText("You are signed in as alex, an admin")).toBeVisible();
 });
 
@@ -292,7 +296,7 @@ test("cancelling goes back to the list, and set-up works right after", async ({
   await field(page, "Your name").fill(ALEX.name);
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
 });
 
 test("leaving the question gives set-up free, whichever way", async ({ page, own, old }) => {

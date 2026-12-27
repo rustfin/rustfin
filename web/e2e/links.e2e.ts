@@ -142,7 +142,8 @@ test("an admin copies an invite, and someone joins with exactly what it gives", 
   await expect(other.getByText("signed in as")).toHaveCount(0);
   await fillJoin(other);
   await button(other, "Join").click();
-  await expect(other).toHaveURL("/account");
+  await expect(other).toHaveURL("/");
+  await other.goto("/account");
   await expect(other.getByText("You are signed in as robin, a regular user.")).toBeVisible();
   expect((await people(app)).find(({ name }) => name === "robin")).toMatchObject({
     role: "regular",
@@ -180,6 +181,8 @@ test("a refused name or password leaves the link open", async ({ page, app }) =>
   await expect(field(page, "Password")).toBeFocused();
   await fillJoin(page);
   await button(page, "Join").click();
+  await expect(page).toHaveURL("/");
+  await page.goto("/account");
   await expect(page.getByText("You are signed in as robin")).toBeVisible();
 });
 
@@ -192,7 +195,7 @@ test("two tabs with one invite make one account", async ({ page, app, browser })
   }
   await fillJoin(page);
   await button(page, "Join").click();
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
   await fillJoin(other, { ...ROBIN, name: "sam" });
   await button(other, "Join").click();
   await expect(title(other)).toHaveText("Already used");
@@ -316,7 +319,7 @@ test("the secret stays nowhere: not in the address, the way back, what is stored
   await expectClean();
   await fillJoin(page, { ...ROBIN, name: "sam" });
   await button(page, "Join").click();
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
   await expectClean();
   const states = await Promise.all(secrets.map((secret) => app.checkLink({ secret })));
   expect(states.map(({ data }) => "state" in data && data.state)).toEqual(["open", "used"]);
@@ -356,6 +359,8 @@ test("who is signed in already reads what joining does, and can leave", async ({
   await page.goto(path);
   await fillJoin(page);
   await button(page, "Join").click();
+  await expect(page).toHaveURL("/");
+  await page.goto("/account");
   await expect(page.getByText("You are signed in as robin")).toBeVisible();
 });
 
@@ -418,6 +423,8 @@ test("a reset for someone whose account works changes nothing until it is used",
   await field(other, "Name").fill("robin");
   await field(other, "Password").fill(NEW_PASSWORD);
   await button(other, "Sign in").click();
+  await expect(other).toHaveURL("/");
+  await other.goto("/account");
   await expect(other.getByText("You are signed in as robin")).toBeVisible();
   await other.context().close();
 });

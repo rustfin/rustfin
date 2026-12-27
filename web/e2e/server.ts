@@ -4,7 +4,18 @@ import { type Browser, expect, type Locator, type Page, test as base } from "@pl
 import { type Client, createClient } from "@rustfin/toolkit";
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, request as send, type Server as Proxy } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,10 +25,40 @@ const root = join(import.meta.dirname, "../..");
 const program = join(root, "target/debug/rustfin");
 const ffmpeg = join(root, "target/ffmpeg/ffmpeg");
 
+/** What is in the videos of `Server.addFilms`, as `files.tracks` has it. */
+const TRACKS = {
+  video: { codec: "h264", profile: "High", level: 13, width: 320, height: 180, pixel_format: "yuv420p" },
+  audio: [{ index: 1, codec: "aac", channels: 1 }],
+};
+
 /** The first admin. */
 export const ALEX = { name: "alex", password: "seven green lamps by the harbour" };
 /** A regular user. */
 export const ROBIN = { name: "robin", password: "blue kettle sails" };
+
+/** A film for `Server.addFilms`. */
+export type Film = {
+  name: string;
+  year?: number;
+  part?: number;
+  seconds?: number;
+  /** Not a video at all. */
+  isBroken?: boolean;
+  age?: number;
+  description?: string;
+  /** Pictures for it, as FFmpeg draws them or from a file. */
+  poster?: string;
+  backdrop?: string;
+};
+
+/** A picture that FFmpeg draws, for `Film`. */
+export const PICTURE = "gradients=c0=0x3a2030:c1=0x9a5a30:nb_colors=2:x0=0:y0=0:x1=800:y1=800";
+
+/** Runs the FFmpeg of the tests. */
+export function runFfmpeg(...args: string[]) {
+  const { status, stderr } = spawnSync(ffmpeg, ["-v", "error", "-nostdin", "-y", ...args]);
+  if (status) throw new Error(`FFmpeg failed: ${stderr}`);
+}
 
 /** Where the server is for a browser that goes through `Server.proxy()`: on plain http://, and not this machine. */
 export const HOME = "http://192.168.1.2:8420";
@@ -99,15 +140,100 @@ export class Server {
     return join(this.#folder, "config");
   }
 
+  /** Where the folders of its libraries are. */
+  get media() {
+    return join(this.#folder, "media");
+  }
+
   get backups() {
     return join(this.config, "backups");
   }
 
   /** Adds a library for films with an empty folder of its own. */
   addLibrary(app: Client, name: string) {
-    const folder = join(this.#folder, "media", crypto.randomUUID());
+    const folder = join(this.media, crypto.randomUUID());
     mkdirSync(folder, { recursive: true });
     return app.addLibrary({ name, kind: "films", folders: [folder] });
+  }
+
+  /**
+   * Adds a library with real films in it: small test patterns that every browser plays, called
+   * `Name (year).mp4`. Returns the IDs of the films by name.
+   */
+  async addFilms(app: Client, library: string, films: Film[]) {
+    const folder = join(this.media, crypto.randomUUID());
+    mkdirSync(folder, { recursive: true });
+    const paths = films.map((film) => {
+      const year = film.year ? ` (${film.year})` : "";
+      const part = film.part ? ` cd${film.part}` : "";
+      const path = join(folder, `${film.name.replaceAll("/", " ")}${year}${part}.mp4`);
+      if (film.isBroken) writeFileSync(path, "not a video");
+      else copyFileSync(this.#video(film.seconds ?? 8), path);
+      return path;
+    });
+    const added = await app.addLibrary({ name: library, kind: "films", folders: [folder] });
+    if (added.status !== 201) throw new Error(`refused: ${added.data.error}`);
+    // From here on it does what the server doesn't do yet: looking through the folder. Once it does, this only
+    // has to wait until `listLibraryDetails` has `looked_at`, take the IDs from `listTitles`, and write what
+    // comes from TMDb (`age`, `description` and pictures), which no test can ask.
+    const ids: Record<string, string> = {};
+    const now = Date.now();
+    this.change((db) => {
+      const title = db.prepare(
+        `INSERT INTO titles (id, library_id, name, sort_name, search_name, part, year, age_rating, description,
+             key, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const file = db.prepare(
+        `INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, container, duration_ms,
+             tracks, broken) VALUES (?, ?, ?, ?, ?, ?, ?, 'mov,mp4,m4a,3gp,3g2,mj2', ?, ?, ?)`,
+      );
+      films.forEach(({ name, part, year, age, description, seconds = 8, isBroken }, i) => {
+        const id = crypto.randomUUID();
+        ids[part ? `${name} ${part}` : name] = id;
+        const folded = name.toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const sorted = folded.replace(/^(the|a|an) /, "") + (part ? `\t${part}` : "");
+        const key = `${folded} ${year} ${part} ${i}`;
+        const about = [part ?? null, year ?? null, age ?? null, description ?? null] as const;
+        title.run(id, added.data.id, name, sorted, folded, ...about, key, now);
+        const { size, mtimeMs } = statSync(paths[i]!);
+        const tracks = isBroken ? null : JSON.stringify(TRACKS);
+        const length = isBroken ? null : seconds * 1000;
+        const broken = isBroken ? "unreadable" : null;
+        const at = [added.data.id, folder, paths[i]!, size, Math.round(mtimeMs)] as const;
+        file.run(crypto.randomUUID(), id, ...at, length, tracks, broken);
+      });
+    });
+    films.forEach((film) => {
+      const id = ids[film.part ? `${film.name} ${film.part}` : film.name]!;
+      if (film.poster) this.#addPicture(id, "poster", film.poster, [342, 780]);
+      if (film.backdrop) this.#addPicture(id, "backdrop", film.backdrop, [1280]);
+    });
+    return ids;
+  }
+
+  /** Makes each one once. */
+  #video(seconds: number) {
+    const path = join(this.#folder, `${seconds}.mp4`);
+    if (!existsSync(path)) {
+      const [picture, sound] = [`testsrc2=s=320x180:r=10:d=${seconds}`, `sine=d=${seconds}`];
+      const inputs = ["-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", sound];
+      const video = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "10"];
+      runFfmpeg(...inputs, ...video, "-c:a", "aac", "-movflags", "+faststart", path);
+    }
+    return path;
+  }
+
+  #addPicture(id: string, name: "poster" | "backdrop", from: string, widths: number[]) {
+    const folder = join(this.#folder, "cache/pictures", id);
+    mkdirSync(folder, { recursive: true });
+    const shape = name === "poster" ? "3/2" : "9/16";
+    for (const width of widths) {
+      const size = `scale=${width}:ceil(${width}*${shape}):force_original_aspect_ratio=increase,crop=${width}:ceil(${width}*${shape})`;
+      const input = existsSync(from) ? ["-i", from] : ["-f", "lavfi", "-i", from];
+      const path = join(folder, `${name}-test-${width}`);
+      runFfmpeg(...input, "-vf", size, "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", path);
+    }
+    this.change((db) => db.run(`UPDATE titles SET ${name} = 'test' WHERE id = ?`, [id]));
   }
 
   /** Waits until the process has ended by itself. */
@@ -196,20 +322,24 @@ export class Server {
     return createClient({ baseUrl: this.url, token: reply.data.token });
   }
 
-  #change(query: string) {
+  /** Changes the database behind the server's back. */
+  change(work: (db: Database) => unknown) {
     const db = new Database(join(this.#folder, "config/rustfin.db"));
-    db.run(query);
+    db.run("PRAGMA busy_timeout = 5000");
+    db.transaction(() => work(db))();
     db.close();
   }
 
   /** As if everyone typed their password more than 15 minutes ago. */
   letTimePass() {
-    this.#change("UPDATE sessions SET confirmed_at = 0");
+    this.change((db) => db.run("UPDATE sessions SET confirmed_at = 0"));
   }
 
   /** As if every open link was made too long ago. */
   expireLinks() {
-    this.#change(`UPDATE links SET ends_at = ${Date.now() - 1000} WHERE state = 'open'`);
+    this.change((db) =>
+      db.run(`UPDATE links SET ends_at = ${Date.now() - 1000} WHERE state = 'open'`),
+    );
   }
 }
 
@@ -234,8 +364,8 @@ export const test = base.extend<{ quiet: void }, { server: Server }>({
     async ({ page }, use) => {
       const said: string[] = [];
       page.on("console", (line) => {
-        // Browsers also write down every refusal of the server, which is a normal answer.
-        const isAnswer = line.location().url.includes("/v1/");
+        // Browsers also write down every refusal of the server, which is a normal answer. So is the end of a pass.
+        const isAnswer = /\/(v1|s)\//.test(line.location().url);
         // And that one header does nothing on http://, except at localhost.
         const isPlain = line.text().includes("Cross-Origin-Opener-Policy header has been ignored");
         // Firefox's number for a font that was still on its way when the page was left.
