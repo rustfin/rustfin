@@ -9,8 +9,13 @@ use std::{
     collections::VecDeque, fs::File, io, os::unix::fs::FileExt, process::Stdio, time::Duration,
 };
 
+use data_encoding::HEXLOWER;
 use sqlx::types;
-use tokio::{io::AsyncReadExt, task::spawn_blocking, time::timeout};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, BufReader},
+    task::spawn_blocking,
+    time::timeout,
+};
 
 use crate::{
     api::App,
@@ -27,6 +32,9 @@ const MOST_STEPS: usize = 10_000;
 const LONGEST_GAP: i64 = 12 * SECOND;
 const LOOK_TIME: Duration = Duration::from_secs(10);
 const LOOK_MEMORY: u64 = 256 * 1024 * 1024;
+/// How many keyframes ffprobe looks at beside the first, and how much of each.
+const SAMPLES: usize = 7;
+const MOST_DATA: usize = 64 * 1024;
 /// Many files count in milliseconds, so two ways to the same moment can be so many microseconds apart.
 const ROUNDING: i64 = 1_000;
 /// A film that says it is there after more than 30 years says nonsense, and sums with it would not fit.
@@ -40,7 +48,16 @@ pub async fn cuts(app: &App, file: &TitleFile) -> sqlx::Result<Option<Vec<i64>>>
             .bind(&file.id)
             .fetch_optional(&app.db)
             .await?;
-    if let Some(Some(types::Json(cuts))) = known {
+    // It can come from a backup that anyone made.
+    let end = file.duration_ms.and_then(|ms| ms.checked_mul(1000));
+    let is_good = |cuts: &Vec<i64>| {
+        cuts.first().is_none_or(|first| *first == 0)
+            && cuts.is_sorted_by(|a, b| a < b)
+            && cuts.last().copied() < end
+    };
+    if let Some(Some(types::Json(cuts))) = known
+        && is_good(&cuts)
+    {
         return Ok(Some(cuts).filter(|cuts| !cuts.is_empty()));
     }
     let cuts = match find(app, file).await? {
@@ -110,61 +127,106 @@ fn choose(times: &[i64], length: i64) -> Option<Vec<i64>> {
     Some(cuts)
 }
 
-/// Asks ffprobe for the first keyframe, one in the middle and the last. They have to be in the list too, with the
-/// same time between them. Then it is when the film starts, by the clock of the list.
+/// Asks ffprobe for a few of the keyframes, from the first to the last. They have to be in the list too, with the
+/// same time between them, and players have to be able to start at each. Then it is when the film starts, by the
+/// clock of the list.
 async fn check(app: &App, film: File, stream: u32, times: &[i64]) -> io::Result<Option<i64>> {
-    let (Some(first), Some(last)) = (times.first(), times.last()) else {
+    let (Some(first), Some(end)) = (times.first(), times.len().checked_sub(1)) else {
         return Ok(None);
     };
-    let seconds = |time: i64| time as f64 / SECOND as f64;
-    let (middle, last) = (seconds(times[times.len() / 2]), seconds(*last));
     let command = app.ffmpeg.command(Program::Ffprobe, film, LOOK_MEMORY, &[]);
     let mut command = command.map_err(|problem| io::Error::other(problem.message()))?;
+    // The first one is wherever the film begins.
+    let mut places = String::from("%+#1");
+    for sample in 1..=SAMPLES {
+        let time = times[end * sample / SAMPLES] as f64 / SECOND as f64;
+        places += &format!(",{time}%+#1");
+    }
     command
-        .args(["-v", "quiet", "-of", "csv", "-select_streams"])
-        .arg(stream.to_string())
-        .args(["-show_entries", "packet=pts_time,flags:format=start_time"])
-        .arg("-read_intervals")
-        .arg(format!("%+#1,{middle}%+#1,{last}%+#1"))
+        .args(["-v", "quiet", "-select_streams", &stream.to_string()])
+        .args(["-show_entries", "packet=pts_time,data:format=start_time"])
+        .args(["-show_data", "-read_intervals", &places])
         .stdout(Stdio::piped());
     let mut running = command.spawn()?;
     let output = running.stdout.take().expect("it was asked for");
-    let mut said = String::new();
     let read = async {
-        output.take(4096).read_to_string(&mut said).await?;
-        running.wait().await
+        let said = read_said(BufReader::new(output)).await?;
+        // Without the rest of what it says, when that was enough to refuse.
+        let _ = running.start_kill();
+        running.wait().await?;
+        io::Result::Ok(said)
     };
-    if !timeout(LOOK_TIME, read).await??.success() {
-        return Ok(None);
-    }
-    Ok(start_of_film(&said, *first, times))
+    let said = timeout(LOOK_TIME, read).await??;
+    Ok(said.and_then(|said| start_of_film(&said, *first, times)))
 }
 
-fn start_of_film(said: &str, first: i64, times: &[i64]) -> Option<i64> {
+/// What ffprobe says about the film.
+struct Said {
+    start: i64,
+    /// Of each keyframe it was asked for.
+    times: Vec<i64>,
+}
+
+/// None: it says something else than expected, or a player can't start at one of the keyframes.
+async fn read_said(output: impl AsyncBufRead + Unpin) -> io::Result<Option<Said>> {
     let micros = |text: &str| {
         let micros = (text.parse::<f64>().ok()? * SECOND as f64).round() as i64;
         Some(micros).filter(is_possible)
     };
-    let mut start = None;
-    let mut seen = Vec::new();
-    for line in said.lines() {
-        let parts: Vec<&str> = line.split(',').collect();
-        match parts[..] {
-            ["packet", time, flags, ..] if flags.starts_with('K') => seen.push(micros(time)?),
-            ["format", time, ..] => start = micros(time),
-            _ => return None,
+    let (mut start, mut times) = (None, Vec::new());
+    let mut data = Vec::new();
+    let mut lines = output.lines();
+    while let Some(line) = lines.next_line().await? {
+        if let Some(time) = line.strip_prefix("pts_time=") {
+            let Some(time) = micros(time) else {
+                return Ok(None);
+            };
+            times.push(time);
+        } else if let Some(time) = line.strip_prefix("start_time=") {
+            start = micros(time);
+        } else if line == "[/PACKET]" {
+            if !stands_alone(&data) {
+                return Ok(None);
+            }
+            data.clear();
+        } else if data.len() < MOST_DATA
+            && let Some((_, row)) = line.split_once(": ")
+        {
+            // Such as `00000000: 0000 029e 0605 ffff 9adc 45e9 bde6 d948  ..........E....H`.
+            let row = row.get(..39).unwrap_or(row).replace(' ', "");
+            data.extend(HEXLOWER.decode(row.as_bytes()).unwrap_or_default());
         }
     }
+    Ok(start.map(|start| Said { start, times }))
+}
+
+/// Whether a player can start at this picture of H.264: it is an "IDR", and nothing after it needs what was before.
+/// Some films only have such a one at the start, and then "open" ones. After a jump to those Chrome stops with an
+/// error.
+fn stands_alone(mut picture: &[u8]) -> bool {
+    // Pieces with their length in front. The kind of each is in its first byte.
+    while let Some(kind) = picture.get(4) {
+        match kind & 0x1f {
+            5 => return true,
+            1..=4 => return false,
+            _ => {}
+        }
+        let next = usize::try_from(number(&picture[..4])).map_or(usize::MAX, |length| length + 4);
+        picture = picture.get(next..).unwrap_or_default();
+    }
+    false
+}
+
+fn start_of_film(said: &Said, first: i64, times: &[i64]) -> Option<i64> {
     // The two can count from another moment, such as with an edit list in an MP4.
-    let apart = seen.first()? - first;
+    let apart = said.times.first()? - first;
     let is_listed = |time: &i64| {
         let at = times.partition_point(|listed| listed + apart + ROUNDING < *time);
         let listed = times.get(at);
         listed.is_some_and(|listed| (listed + apart - time).abs() <= ROUNDING)
     };
-    let is_right = seen.len() == 3 && seen.iter().all(is_listed);
-    let start = start?;
-    is_right.then_some(start - apart)
+    let is_right = said.times.len() == SAMPLES + 1 && said.times.iter().all(is_listed);
+    is_right.then_some(said.start - apart)
 }
 
 /// The time of each keyframe by the file's own index, in order. None: it has none that we know.
@@ -526,6 +588,22 @@ mod tests {
                 let apart = cut - part as i64 * 5 * SECOND;
                 assert!((0..90_000).contains(&apart), "{name}: {cuts:?}");
             }
+            // Made up, or of the file that was here before.
+            for change in [
+                "UPDATE files SET keyframes = '[0, 9000000, -5]'",
+                "UPDATE files SET keyframes = '[0, 9000000]', size = size + 1",
+            ] {
+                sqlx::raw_sql(change).execute(&server.app.db).await.unwrap();
+                let mut db = server.app.db.acquire().await.unwrap();
+                let file = titles::files_of(&mut db, &["film"])
+                    .await
+                    .unwrap()
+                    .remove(0);
+                assert_eq!(
+                    super::cuts(&server.app, &file).await.unwrap(),
+                    Some(cuts.clone())
+                );
+            }
         }
     }
 
@@ -541,6 +619,9 @@ mod tests {
             &["-movflags", "+frag_keyframe+delay_moov"],
         );
         film(&path("film.ts"), &[]);
+        // Pictures before a keyframe that also need what comes after it.
+        film(&path("open.mp4"), &["-x264-params", "open-gop=1"]);
+        film(&path("open.mkv"), &["-x264-params", "open-gop=1"]);
         // One that says other times than the film has: a second later from the middle on.
         let mut lies = fs::read(path("good.mkv")).unwrap();
         let cues = lies
@@ -558,7 +639,14 @@ mod tests {
         }
         assert!(changed > 10);
         fs::write(path("lies.mkv"), lies).unwrap();
-        for name in ["far.mkv", "fragments.mp4", "film.ts", "lies.mkv"] {
+        for name in [
+            "far.mkv",
+            "fragments.mp4",
+            "film.ts",
+            "open.mp4",
+            "open.mkv",
+            "lies.mkv",
+        ] {
             let (server, started) = play(&path(name)).await;
             assert_eq!(started["way"], "both", "{name}: {started}");
             let reasons = started["reasons"].as_array().unwrap();

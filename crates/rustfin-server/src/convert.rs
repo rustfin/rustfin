@@ -244,7 +244,7 @@ impl Plan {
             Some(sound) if way == Way::Sound && as_is(sound) => Sound::AsIs(sound.index),
             Some(sound) => Sound::Convert(sound.index),
         };
-        let (cuts, picture) = match way {
+        let (mut cuts, picture) = match way {
             Way::AsIs => return None,
             Way::Sound => {
                 let mut cuts = keyframes?;
@@ -268,6 +268,13 @@ impl Plan {
                 )
             }
         };
+        // Not a last part of a moment, such as when the sound is a bit longer: with one picture in it, Safari's engine
+        // never gets to the end.
+        if let [.., _, start, end] = cuts[..]
+            && end - start < SECOND
+        {
+            cuts.remove(cuts.len() - 2);
+        }
         Some(Self {
             cuts,
             picture,
@@ -297,7 +304,9 @@ impl Plan {
     /// What FFmpeg gets to make the parts from `first` on in `folder`: what comes before the film, and after it. It
     /// says the name of each part that is ready on its standard output.
     fn arguments(&self, first: usize, folder: &Path, threads: u32) -> (Vec<String>, Vec<OsString>) {
-        let threads = threads.to_string();
+        // Twice as many to read the film: after a jump it has to go through up to 10 seconds that nobody sees, and
+        // later it waits for the encoder anyway.
+        let (reading, threads) = ((2 * threads).to_string(), threads.to_string());
         let start = self.cuts[first];
         // `from` is where FFmpeg goes in the film, and `zero` what is 0 for everything after the filters.
         let (from, zero, sound_before) = match &self.picture {
@@ -317,7 +326,7 @@ impl Plan {
                 ((start - early).max(0), start, 2 * picture)
             }
         };
-        let mut before = vec!["-threads".to_owned(), threads.clone()];
+        let mut before = vec!["-threads".to_owned(), reading];
         if from > 0 {
             // The filters take what is too early out, because they also know what was still on the screen.
             before.extend([
@@ -345,8 +354,6 @@ impl Plan {
         match &self.picture {
             Picture::AsIs => {
                 add(&["-c:v", "copy", "-copypriorss:v", "0"]);
-                // What the picture needs to start comes again at each keyframe, also in films that say it only once.
-                add(&["-bsf:v", "h264_mp4toannexb,dump_extra=freq=keyframe"]);
             }
             Picture::Convert {
                 rate,
@@ -355,7 +362,10 @@ impl Plan {
                 ..
             } => {
                 add(&["-vf", &format!("setpts=PTS-{later}/TB,{filters}")]);
-                add(&["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]);
+                // `subq`: a quarter less work than the preset's own 2, and measured as no worse to look at.
+                add(&[
+                    "-c:v", "libx264", "-preset", "veryfast", "-subq", "1", "-crf", "21",
+                ]);
                 add(&[
                     "-maxrate",
                     "8M",
@@ -599,13 +609,13 @@ impl Conversions {
 
     /// Starts converting from the beginning, for someone who pressed play: the player asks soon.
     pub fn start(app: &App, film: Film) -> Result<(), Refusal> {
-        Self::open_one(app, film, true).map(drop)
+        Self::open_one(app, film, true)
     }
 
     /// The conversion of this playback session, or a new one that starts with the first part that is asked for.
     /// Also above the limit: whoever paused for long goes on with a film they were watching.
     pub fn go_on(app: &App, film: Film) -> Result<(), Refusal> {
-        Self::open_one(app, film, false).map(drop)
+        Self::open_one(app, film, false)
     }
 
     fn open_one(app: &App, film: Film, is_new: bool) -> Result<(), Refusal> {
@@ -929,6 +939,7 @@ impl Work {
     async fn keep(&mut self, line: &str) -> Result<(), End> {
         let name = line.split(',').next().unwrap_or_default();
         let part = name.strip_suffix(".ts").and_then(|part| part.parse().ok());
+        let part = part.filter(|part| *part < self.plan.parts());
         let (Some(run), Some(part)) = (&mut self.run, part) else {
             return Ok(());
         };
@@ -1405,10 +1416,9 @@ mod tests {
                 (cuts[parts] - self.clip.seconds).abs() < 0.2,
                 "{name}: {cuts:?}"
             );
-            assert!(
-                cuts[parts] - cuts[parts - 1] < 3.9,
-                "{name}: the last part is shorter: {cuts:?}"
-            );
+            let last = cuts[parts] - cuts[parts - 1];
+            let is_short = (1.0..3.0).contains(&last) || self.way == "sound" && last > 1.0;
+            assert!(is_short, "{name}: a short one at the end: {cuts:?}");
 
             let mut all = BTreeMap::new();
             // From the start, then far away, back, and on from there into what another start has made.
@@ -1505,29 +1515,20 @@ mod tests {
             way: "sound",
             ..Check::default()
         };
-        // Pictures before a keyframe that also need what comes after it.
-        let how = [
-            &X264[..],
-            &[
-                "-x264-params",
-                "open-gop=1:keyint=60:bframes=3",
-                "-c:a",
-                "aac",
-            ],
-        ]
-        .concat();
+        let how = [&X264[..], &["-g", "60", "-c:a", "aac"]].concat();
         let clip = Clip {
             how: &how,
             rate: "24000/1001",
             ..Clip::default()
         };
-        let open = Check {
+        let copied = Check {
             clip,
             way: "sound",
             ..Check::default()
         };
         let clip = Clip {
             name: "silent.mkv",
+            seconds: 22.5,
             how: &X264,
             rate: "25",
             sound: None,
@@ -1540,7 +1541,7 @@ mod tests {
             way: "sound",
             ..Check::default()
         };
-        tokio::join!(mp4.run(), open.run(), silent.run());
+        tokio::join!(mp4.run(), copied.run(), silent.run());
     }
 
     #[tokio::test]
@@ -1963,6 +1964,9 @@ mod tests {
         let (_, after) = longest.arguments(20_000, Path::new("/films 100%"), 4);
         assert!(after.iter().all(|one| one.len() < 100_000));
         assert_eq!(after.last().unwrap(), "file:/films 100%%/%d.ts");
+        // No last part with only one picture.
+        let little_more = plan(|_| (), Some(8_021)).unwrap();
+        assert_eq!(little_more.cuts, [0, 4 * SECOND, 8_033_333]);
         // One picture.
         let one = plan(|_| (), Some(1)).unwrap();
         assert_eq!((one.parts(), one.cuts[1]), (1, 33_333));

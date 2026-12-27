@@ -65,6 +65,12 @@ CREATE TABLE files (
     UNIQUE (library_id, path)
 ) STRICT;
 
+-- They are of what was in the file when they were found.
+CREATE TRIGGER another_file_has_other_keyframes AFTER UPDATE OF size, modified_at ON files
+WHEN (OLD.size, OLD.modified_at) <> (NEW.size, NEW.modified_at) BEGIN
+    UPDATE files SET keyframes = NULL WHERE id = NEW.id;
+END;
+
 CREATE INDEX files_by_title ON files (title_id);
 CREATE INDEX files_by_fingerprint ON files (fingerprint);
 
