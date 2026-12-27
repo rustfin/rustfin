@@ -3,6 +3,7 @@
   import type { LibraryDetails, LibraryFolder } from "@rustfin/toolkit";
   import { m } from "#messages";
   import Dialog from "../Dialog.svelte";
+  import Menu from "../Menu.svelte";
   import Moving from "../Moving.svelte";
   import { refusalOf } from "../problem.ts";
   import Row, { once } from "../Row.svelte";
@@ -83,7 +84,33 @@
 </script>
 
 <section>
-  <h2 bind:this={heading} tabindex="-1">{library.name}</h2>
+  <div class="top">
+    <h2 bind:this={heading} tabindex="-1">{library.name}</h2>
+    <Menu label={m.library_more({ name: library.name })}>
+      <button
+        type="button"
+        aria-label={m.library_look_name({ name: library.name })}
+        onclick={once(look)}
+      >
+        {m.library_look()}
+      </button>
+      <button
+        type="button"
+        aria-label={m.library_change_name({ name: library.name })}
+        onclick={() => (isChanging = true)}
+      >
+        {m.library_change()}
+      </button>
+      <button
+        class="danger"
+        type="button"
+        aria-label={m.library_remove_name({ name: library.name })}
+        onclick={() => (isLeaving = true)}
+      >
+        {m.library_remove()}
+      </button>
+    </Menu>
+  </div>
   <ul class="facts">
     {#each facts as fact (fact)}<li>{fact}</li>{/each}
   </ul>
@@ -123,32 +150,6 @@
       </Row>
     {/each}
   </ul>
-  <div class="buttons">
-    <button
-      class="quiet"
-      type="button"
-      aria-label={m.library_look_name({ name: library.name })}
-      onclick={once(look)}
-    >
-      {m.library_look()}
-    </button>
-    <button
-      class="quiet"
-      type="button"
-      aria-label={m.library_change_name({ name: library.name })}
-      onclick={() => (isChanging = true)}
-    >
-      {m.library_change()}
-    </button>
-    <button
-      class="quiet"
-      type="button"
-      aria-label={m.library_remove_name({ name: library.name })}
-      onclick={() => (isLeaving = true)}
-    >
-      {m.library_remove()}
-    </button>
-  </div>
   <p class="hint" role="status">{said}</p>
   <p class="error" role="alert">{problem}</p>
 </section>
@@ -156,6 +157,7 @@
 <Dialog
   isOpen={isChanging}
   title={m.library_change_name({ name: library.name })}
+  isCalm
   onclose={() => (isChanging = false)}
 >
   <LibraryForm
@@ -189,7 +191,7 @@
 {#snippet answers(yes: string, work: () => unknown, close: () => unknown)}
   <div class="answers">
     <!-- Not the loud button: this is the one that takes something away. -->
-    <button class="second" type="button" onclick={once(work)}>{yes}</button>
+    <button class="second danger" type="button" onclick={once(work)}>{yes}</button>
     <!-- svelte-ignore a11y_autofocus (the safe answer first: Enter opened this, and may still be held) -->
     <button class="quiet" type="button" autofocus onclick={close}>{m.cancel()}</button>
   </div>
@@ -203,10 +205,21 @@
     color: var(--rf-quiet);
   }
 
-  .buttons {
+  .top {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0 var(--rf-space-l);
+    gap: var(--rf-space-m);
+    align-items: start;
+    justify-content: space-between;
+  }
+
+  h2 {
+    /* In the middle of the button beside it, while it is one line. */
+    padding-block: calc((var(--rf-target) - 1.25em) / 2);
+  }
+
+  /* The room is in the line above. */
+  .top + .facts {
+    margin-top: calc(-1 * var(--rf-space-m));
   }
 
   .hint:empty,

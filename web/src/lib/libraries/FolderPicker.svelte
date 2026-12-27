@@ -14,7 +14,8 @@
   let shown = $state.raw<ServerFolder>();
   let path = $state("");
   let problem = $state("");
-  let isBusy = false;
+  /** Goes up with everything that is asked, and when the dialog closes: only an answer to the last thing counts. */
+  let turn = 0;
   let list = $state<HTMLElement>();
 
   const look = (path?: string) =>
@@ -28,18 +29,26 @@
   /** Throws what kept it from opening: the server may want the password first. */
   export async function open() {
     problem = "";
-    show(await look());
+    const mine = ++turn;
+    const folder = await look();
+    if (mine === turn) show(folder);
+  }
+
+  function close() {
+    turn += 1;
+    shown = undefined;
   }
 
   const inside = (name: string) => `${shown!.path.replace(/\/$/, "")}/${name}`;
 
   async function go(to: string) {
-    if (isBusy) return;
-    isBusy = true;
-    const refusal = await refusalOf(async () => show(await look(to)));
+    const mine = ++turn;
+    let folder: ServerFolder | undefined;
+    const refusal = await refusalOf(async () => (folder = await look(to)));
+    if (mine !== turn) return;
     problem = refusal?.message ?? "";
-    isBusy = false;
-    if (refusal) return;
+    if (!folder) return;
+    show(folder);
     // The button that was pressed is gone.
     await tick();
     list?.scrollTo(0, 0);
@@ -47,62 +56,68 @@
   }
 
   async function use() {
+    const mine = ++turn;
     const folder = await look(path.trim());
+    if (mine !== turn) return;
     if (!folder.is_readable) throw new Problem("conflict", m.folder_unreadable());
     onpick(folder.path);
-    shown = undefined;
+    close();
   }
 </script>
 
-<Dialog isOpen={!!shown} title={m.folder_title()} onclose={() => (shown = undefined)}>
+<Dialog isOpen={!!shown} title={m.folder_title()} onclose={close}>
   {#if shown}
-    <p class="unseen" role="status">
-      {m.folder_inside({ path: shown.path, count: shown.folders.length })}
-    </p>
-    <ul bind:this={list} aria-label={m.folder_list()}>
-      {#if shown.parent}
-        <li>
-          <button type="button" onclick={() => go(shown!.parent!)}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6m-6 6 6-6 6 6" /></svg>
-            {m.folder_up()}
-          </button>
-        </li>
-      {/if}
-      {#each shown.folders as name (name)}
-        <li>
-          <button type="button" onclick={() => go(inside(name))}>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" />
-            </svg>
-            {name}
-          </button>
-        </li>
-      {/each}
-      {#if !shown.is_readable}
-        <li class="empty">{m.folder_unreadable()}</li>
-      {:else if shown.folders.length === 0}
-        <li class="empty">{m.folder_none()}</li>
-      {/if}
-    </ul>
-    <p class="error" role="alert">{problem}</p>
-    <Form
-      button={m.folder_use()}
-      busy={m.checking()}
-      missing={m.folder_missing()}
-      faults={{ not_found: "folder", unprocessable_entity: "folder", conflict: "folder" }}
-      send={use}
-      oncancel={() => (shown = undefined)}
-    >
-      <Field name="folder" label={m.folder_path()} autocomplete="off" bind:value={path} />
-    </Form>
+    <div class="form">
+      <Form
+        button={m.folder_use()}
+        busy={m.library_busy()}
+        missing={m.folder_missing()}
+        faults={{ not_found: "folder", unprocessable_entity: "folder", conflict: "folder" }}
+        send={use}
+        oncancel={close}
+      >
+        <div>
+          <p class="unseen" role="status">
+            {m.folder_inside({ path: shown.path, count: shown.folders.length })}
+          </p>
+          <ul bind:this={list} aria-label={m.folder_list()}>
+            {#if shown.parent}
+              <li>
+                <button type="button" onclick={() => go(shown!.parent!)}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6m-6 6 6-6 6 6" /></svg>
+                  {m.folder_up()}
+                </button>
+              </li>
+            {/if}
+            {#each shown.folders as name (name)}
+              <li>
+                <button type="button" onclick={() => go(inside(name))}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" />
+                  </svg>
+                  {name}
+                </button>
+              </li>
+            {/each}
+            {#if !shown.is_readable}
+              <li class="empty">{m.folder_unreadable()}</li>
+            {:else if shown.folders.length === 0}
+              <li class="empty">{m.folder_none()}</li>
+            {/if}
+          </ul>
+          <p class="error" role="alert">{problem}</p>
+        </div>
+        <Field name="folder" label={m.folder_path()} autocomplete="off" bind:value={path} />
+      </Form>
+    </div>
   {/if}
 </Dialog>
 
 <style>
   ul {
     margin-top: var(--rf-space-m);
-    height: 40vh;
-    height: 40svh;
+    /* It ends in the middle of a row, so that everyone sees that it goes on. */
+    height: calc(2.5 * var(--rf-target));
     overflow-y: auto;
     border: 1px solid var(--rf-line);
     border-radius: var(--rf-radius);
@@ -143,7 +158,28 @@
     color: var(--rf-quiet);
   }
 
-  .error {
-    margin-block: var(--rf-space-s) var(--rf-space-m);
+  @media (min-height: 40rem) {
+    ul {
+      height: calc(5.5 * var(--rf-target));
+    }
+  }
+
+  @media (min-height: 56rem) {
+    ul {
+      height: calc(8.5 * var(--rf-target));
+    }
+  }
+
+  /* In sight however long the rest is, for which all of it is in the form. Over the space at its end too. */
+  .form :global(.buttons) {
+    position: sticky;
+    bottom: calc(-1 * var(--rf-space-l));
+    padding-block: var(--rf-space-s) var(--rf-space-l);
+    margin-block: calc(-1 * var(--rf-space-s)) calc(-1 * var(--rf-space-l));
+    background: var(--rf-raised);
+  }
+
+  .error:not(:empty) {
+    margin-top: var(--rf-space-s);
   }
 </style>

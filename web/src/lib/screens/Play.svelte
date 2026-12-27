@@ -1,11 +1,12 @@
 <!-- A film while it plays, over the whole window, with the browser's own controls. -->
 <script lang="ts">
   import type { PlaybackEnding, PlaybackPass } from "@rustfin/toolkit";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
-  import { Player } from "../films/player.ts";
+  import { goBack } from "../films/back.ts";
+  import { isApple, Player } from "../films/player.ts";
   import { wall } from "../films/wall.svelte.ts";
   import { isTv } from "../layout.ts";
   import { refusalOf } from "../problem.ts";
@@ -26,10 +27,12 @@
   /** Why it doesn't play, and what the button does about it. */
   let stopped = $state.raw<{ message: string; button?: string; again?: () => unknown }>();
   let panel = $state<HTMLElement>();
+  let bar: HTMLElement;
   /** Someone did something a moment ago, so the way back is in sight, as the controls are. */
   let isAwake = $state(true);
   let sleep: ReturnType<typeof setTimeout> | undefined;
-  let isLeft = false;
+  /** Goes up when the playback is let go of. What was asked for before that must not start it again. */
+  let turn = 0;
   let isAsking = false;
   /** The second it was at. A player that failed forgets it. */
   let at = 0;
@@ -39,11 +42,10 @@
   const HOPELESS = ["not_found", "file_broken", "ffmpeg_missing"];
 
   onMount(() => {
-    player = new Player(video, () => void goOn());
+    player = new Player(video, (code) => void (code ? notNow(code) : goOn()));
     void start();
     wake();
     return () => {
-      isLeft = true;
       clearTimeout(sleep);
       player.close();
       end();
@@ -60,11 +62,7 @@
     isFromFilm = come.from?.url.pathname === `/film/${id}` && !isBackwards;
   });
 
-  function leave(event: MouseEvent) {
-    if (!isFromFilm || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.preventDefault();
-    history.back();
-  }
+  const leave = (event: MouseEvent) => isFromFilm && goBack(event);
 
   function wake() {
     isAwake = true;
@@ -72,11 +70,22 @@
     sleep = setTimeout(() => (isAwake = false), 3_000);
   }
 
-  /** Lets go of the playback session, so the server stops converting. Also while the tab closes. */
-  function end(pass = playback) {
-    if (!pass) return;
+  // They may not see it any more. The browser can have the rest of a small film already, and would go on.
+  $effect(() => {
+    if (film.problem?.code === "not_found") untrack(() => !stopped && void goOn());
+  });
+
+  /** Lets go of the playback session. Also while the tab closes. */
+  function end() {
+    turn += 1;
+    isAsking = false;
+    if (playback) giveBack(playback);
     playback = undefined;
-    void refusalOf(() => ask((client) => client.stopPlayback(pass.id, { keepalive: true })));
+  }
+
+  /** So the server stops converting. */
+  function giveBack({ id }: PlaybackPass) {
+    void refusalOf(() => ask((client) => client.stopPlayback(id, { keepalive: true })));
   }
 
   /** Shows this in place of the film. */
@@ -93,17 +102,26 @@
     playback = pass;
     isReady = false;
     stopped = undefined;
-    if (!(await player.open(pass, at, wasPaused))) await stop(m.play_old_browser());
+    try {
+      if (await player.open(pass, at, wasPaused)) return;
+      end();
+      await stop(m.play_old_browser());
+    } catch {
+      end();
+      // A browser can remember that a script didn't come, and after an update it has another address.
+      await stop(m.play_failed(), m.try_again(), () => location.reload());
+    }
   }
 
   async function start() {
     stopped = undefined;
+    const mine = turn;
     const problem = await refusalOf(async () => {
       const pass = await ask((client) => client.startPlayback({ title_id: id }));
-      if (isLeft) return end(pass);
+      if (mine !== turn) return giveBack(pass);
       await open(pass);
     });
-    if (!problem || isLeft) return;
+    if (!problem || mine !== turn) return;
     if (HOPELESS.includes(problem.code)) await stop(problem.message);
     else await stop(problem.message, m.try_again(), start);
   }
@@ -112,26 +130,36 @@
   async function goOn() {
     if (!playback || isAsking) return;
     isAsking = true;
-    const { id } = playback;
+    const mine = turn;
+    const { id, kind } = playback;
     const wasPaused = !stopped && player.isPaused;
     const problem = await refusalOf(async () => {
       const { ended } = await ask((client) => client.getPlayback(id));
-      if (isLeft) return;
+      if (mine !== turn) return;
       if (ended === "silence" || ended === "time_limit") {
-        return open(await ask((client) => client.renewPass(id)), wasPaused);
+        const pass = await ask((client) => client.renewPass(id));
+        return mine === turn ? open(pass, wasPaused) : giveBack(pass);
       }
       if (ended) return over(ended);
       // It works as far as the server knows, so once without a word: the connection was away for a moment.
-      if (Date.now() - triedAt < 30_000) return stop(m.play_failed(), m.try_again(), tryAgain);
+      if (Date.now() - triedAt < 30_000) {
+        const isUnclear = kind === "hls" && !player.hearsWhy;
+        return stop(isUnclear ? m.play_failed_unclear() : m.play_failed(), m.try_again(), tryAgain);
+      }
       triedAt = Date.now();
       await open(playback!, wasPaused);
     });
+    if (mine !== turn) return;
     isAsking = false;
-    if (!problem || isLeft) return;
+    if (!problem) return;
     // The server forgets a playback session after a week.
     if (problem.code === "not_found") await over();
     else await stop(problem.message, m.try_again(), goOn);
   }
+
+  /** The server can't convert the next part right now. The pass still works. */
+  const notNow = (code: string) =>
+    stop(code === "disk_full" ? m.play_disk_full() : m.play_too_many(), m.try_again(), tryAgain);
 
   function tryAgain() {
     triedAt = 0;
@@ -165,22 +193,47 @@
     else video.pause();
   }
 
-  let wasPaused = false;
-  /** Chrome does this by itself, also when it is told not to, and Safari doesn't. */
-  function letGo({ key }: KeyboardEvent) {
-    if (key === " ") setTimeout(() => video.paused === wasPaused && flip());
+  function switchFullscreen() {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    // Not every browser has it, and one can refuse.
+    else void video.requestFullscreen?.().catch(() => {});
   }
 
-  /** The same keys in every browser. */
+  /** Someone went on to the player's own buttons, which have their own keys. The page can't see which one it is. */
+  let isAtButton = false;
+
+  /**
+   * The same keys in every browser, before the player sees them: Chrome's own would do its part too, and jump
+   * twice.
+   */
   function press(event: KeyboardEvent) {
-    const step = { ArrowLeft: -10, ArrowRight: 10 }[event.key];
-    if (step) video.currentTime = Math.max(video.currentTime + step, 0);
-    else if (event.key === "Enter") flip();
-    else if (event.key === " ") wasPaused = video.paused;
-    else return;
+    if (event.target !== video || event.ctrlKey || event.metaKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "tab") isAtButton = true;
+    if (isAtButton && !"fm".includes(key)) return;
+    const step = { arrowleft: -10, arrowright: 10 }[key];
+    const act = {
+      enter: flip,
+      " ": flip,
+      f: switchFullscreen,
+      m: () => (video.muted = !video.muted),
+      // The bar is over the film, so nothing is above it for the arrow keys. Elsewhere this is for the sound.
+      ...(isTv() && { arrowup: () => bar.querySelector("a")?.focus() }),
+    }[key];
+    if (!step && !act) return;
     event.preventDefault();
-    // The arrow keys of the TV layout would go on to the next button.
+    // Nor the arrow keys of the TV layout, which would go on to the next button.
     event.stopPropagation();
+    if (event.type === "keyup") return;
+    if (step) video.currentTime = Math.max(video.currentTime + step, 0);
+    else if (!event.repeat) act?.();
+  }
+
+  function leaveBar(event: KeyboardEvent) {
+    if (!isTv() || event.key !== "ArrowDown") return;
+    event.preventDefault();
+    event.stopPropagation();
+    video.focus();
   }
 </script>
 
@@ -193,12 +246,18 @@
   onpageshow={({ persisted }) => persisted && void start()}
 />
 
-<main class={{ isAsleep: !isAwake && !isPaused && !stopped }}>
+<main class={{ isAsleep: !isAwake && !isPaused && !stopped, isApple }}>
   <h1 class="unseen">{name}</h1>
-  <div class="bar" onfocusin={wake}>
-    <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>
-      {m.play_back()}
-    </a>
+  <!-- When it can't play, the way back is with what is said about that. -->
+  <div
+    class="bar"
+    role="presentation"
+    bind:this={bar}
+    hidden={!!stopped}
+    onfocusin={wake}
+    onkeydown={leaveBar}
+  >
+    {@render back()}
     {#if playback?.reasons.length}
       <button class="quiet" type="button" popovertarget={why}>{m.play_why()}</button>
       <div class="why" id={why} popover="auto">
@@ -209,7 +268,7 @@
       </div>
     {/if}
   </div>
-  <div class="screen">
+  <div class="screen" role="presentation" onkeydowncapture={press} onkeyupcapture={press}>
     <!-- svelte-ignore a11y_media_has_caption (subtitles come with the next piece) -->
     <video
       bind:this={video}
@@ -217,6 +276,8 @@
       playsinline
       aria-label={name}
       hidden={!!stopped}
+      onfocus={() => (isAtButton = false)}
+      onpointerdown={() => (isAtButton = false)}
       onloadedmetadata={ready}
       ontimeupdate={remember}
       onseeking={remember}
@@ -224,8 +285,6 @@
       onplay={() => (isPaused = false)}
       onpause={() => (isPaused = true)}
       onerror={() => void goOn()}
-      onkeydown={press}
-      onkeyup={letGo}
     ></video>
     {#if stopped}
       <div class="panel" bind:this={panel}>
@@ -233,9 +292,7 @@
         {#if stopped.again}
           <button type="button" onclick={stopped.again}>{stopped.button}</button>
         {/if}
-        <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>
-          {m.play_leave()}
-        </a>
+        {@render back()}
       </div>
     {:else if !isReady}
       <div class="panel isWaiting">
@@ -245,22 +302,43 @@
   </div>
 </main>
 
+{#snippet back()}
+  <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>{m.play_back()}</a>
+{/snippet}
+
 <style>
   main {
     position: fixed;
     inset: 0;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
     background: var(--rf-player);
   }
 
-  /* A line of its own, because Safari has buttons in the corners of the film. */
-  .bar {
+  /* Over the film, which has the whole window. Beside its buttons a press is still one on the film. */
+  .bar:not([hidden]) {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 1;
     display: flex;
-    gap: var(--rf-space-m);
+    flex-wrap: wrap;
+    gap: var(--rf-space-s) var(--rf-space-m);
     justify-content: space-between;
-    padding: var(--rf-space-xs) var(--rf-edge-x);
+    padding: var(--rf-space-s) var(--rf-edge-x);
+    pointer-events: none;
     transition: opacity 0.2s;
+  }
+
+  .isApple .bar {
+    justify-content: center;
+  }
+
+  /* Dark behind the words, or they would be lost on a bright film. */
+  .bar .quiet {
+    padding-inline: var(--rf-space-m);
+    margin-inline: 0;
+    pointer-events: auto;
+    background: var(--rf-backdrop);
+    border-radius: var(--rf-radius-button);
   }
 
   .isAsleep {
@@ -268,8 +346,11 @@
   }
 
   .isAsleep .bar:not(:focus-within, :has(:popover-open)) {
-    pointer-events: none;
     opacity: 0;
+
+    .quiet {
+      pointer-events: none;
+    }
   }
 
   .screen {
@@ -308,18 +389,19 @@
 
   .why {
     position: fixed;
-    inset: calc(var(--rf-target) + var(--rf-space-s)) var(--rf-edge-x) auto auto;
+    inset: calc(var(--rf-target) + 2 * var(--rf-space-s)) var(--rf-edge-x) auto auto;
     width: min(100% - 2 * var(--rf-edge-x), var(--rf-form-width));
     padding: var(--rf-space-m);
     margin: 0;
     color: inherit;
+    pointer-events: auto;
     background: var(--rf-raised);
     border: 1px solid var(--rf-field-edge);
     border-radius: var(--rf-radius);
   }
 
   .why li {
-    text-wrap: balance;
+    text-wrap: pretty;
     margin-top: var(--rf-space-s);
     color: var(--rf-quiet);
   }

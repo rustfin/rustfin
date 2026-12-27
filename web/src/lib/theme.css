@@ -67,9 +67,16 @@
   }
 }
 
+@media (min-width: 100rem) {
+  :root {
+    --rf-poster-width: 13rem;
+  }
+}
+
 :root[data-layout="tv"] {
   /* TV browsers call the same screen anything from 960 to 1920 px wide, so sizes follow the width. */
   --rf-scale: 1.5vw;
+  --rf-poster-width: 10.5rem;
   /* Some TVs cut off the outer 5%. */
   --rf-edge-x: 5vw;
   --rf-edge-y: 5vh;

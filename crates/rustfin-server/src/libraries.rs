@@ -233,24 +233,25 @@ async fn add(
     Ok((StatusCode::CREATED, Json(library)))
 }
 
+/// What to change. Everything left out stays as it is.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct LibraryChange {
     #[schema(min_length = 1, max_length = 64)]
-    name: String,
+    name: Option<String>,
     /// All of them, not only new ones. Those that the library has already stay as they are: `confirmFolder`
     /// confirms one that isn't confirmed.
     #[schema(min_items = 1, max_items = 20)]
-    folders: Vec<String>,
+    folders: Option<Vec<String>>,
 }
 
-/// Change the name and the folders of a library, and look through it again. For admins, after their own
-/// password.
+/// Change the name or the folders of a library. With folders, the server looks through it again. For admins,
+/// after their own password.
 ///
 /// A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
 /// does the film, with what is known about it.
 #[utoipa::path(
-    put,
+    patch,
     path = "/libraries/{id}",
     operation_id = "changeLibrary",
     params(("id" = String, Path)),
@@ -271,7 +272,7 @@ async fn change(
     Input(new): Input<LibraryChange>,
 ) -> Result<Json<Library>, Failure> {
     name_of(&mut *app.db.acquire().await?, &id).await?;
-    let name = clean_name(&new.name)?;
+    let name = new.name.as_deref().map(clean_name).transpose()?;
     // One that is offline or not confirmed must not stand in the way of another change.
     let known: Vec<String> =
         sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id = ?")
@@ -279,31 +280,39 @@ async fn change(
             .fetch_all(&app.db)
             .await?;
     let known: HashSet<String> = known.into_iter().collect();
-    let folders = check_folders(&app, new.folders, known.clone()).await?;
+    let folders = match new.folders {
+        Some(folders) => Some(check_folders(&app, folders, known.clone()).await?),
+        None => None,
+    };
     let mut change = Change::start(&app, &by).await?;
-    let library =
-        sqlx::query_as("UPDATE libraries SET name = ? WHERE id = ? RETURNING id, name, kind")
-            .bind(&name)
-            .bind(&id)
-            .fetch_optional(&mut **change)
-            .await?;
-    let library: Library = library.ok_or_else(no_library)?;
-    set_folders(&mut change, &id, &folders, &known).await?;
-    let now = app.clock.now();
-    sqlx::query(
-        "UPDATE files SET missing_since = ?1 WHERE library_id = ?2 AND missing_since IS NULL
-             AND folder NOT IN (SELECT path FROM library_folders WHERE library_id = ?2)",
-    )
-    .bind(now)
-    .bind(&id)
-    .execute(&mut **change)
-    .await?;
-    titles::follow_files(&mut change, &id, now).await?;
-    jobs::want(&mut **change, scan::JOB).await?;
-    change.save(What::LibraryChanged, (&id, &name)).await?;
-    app.jobs.start_wanted(scan::JOB);
+    let library = sqlx::query_as(
+        "UPDATE libraries SET name = coalesce(?, name) WHERE id = ? RETURNING id, name, kind",
+    );
+    let library = library.bind(&name).bind(&id);
+    let library: Option<Library> = library.fetch_optional(&mut **change).await?;
+    let library = library.ok_or_else(no_library)?;
+    if let Some(folders) = &folders {
+        set_folders(&mut change, &id, folders, &known).await?;
+        let now = app.clock.now();
+        sqlx::query(
+            "UPDATE files SET missing_since = ?1 WHERE library_id = ?2 AND missing_since IS NULL
+                 AND folder NOT IN (SELECT path FROM library_folders WHERE library_id = ?2)",
+        )
+        .bind(now)
+        .bind(&id)
+        .execute(&mut **change)
+        .await?;
+        titles::follow_files(&mut change, &id, now).await?;
+        jobs::want(&mut **change, scan::JOB).await?;
+    }
+    change
+        .save(What::LibraryChanged, (&id, &library.name))
+        .await?;
+    if folders.is_some() {
+        app.jobs.start_wanted(scan::JOB);
+        app.live.titles_changed();
+    }
     app.live.libraries_changed();
-    app.live.titles_changed();
     Ok(Json(library))
 }
 
@@ -841,7 +850,7 @@ mod tests {
         let what = format!("/v1/libraries/{library}");
         let put = async |name: &str, folders: &[&PathBuf]| {
             let new = json!({"name": name, "folders": folders});
-            let answer = server.ask(&admin, &format!("PUT {what}"), new).await;
+            let answer = server.ask(&admin, &format!("PATCH {what}"), new).await;
             assert!(answer.status != 200 || is_wanted(&server).await);
             answer
         };
@@ -849,6 +858,28 @@ mod tests {
         let expected = json!({"id": library, "name": "Movies", "kind": "films"});
         assert_eq!((changed.status, changed.body), (200, expected));
         assert_eq!(films().await, 2);
+        // Two admins at once: what one of them leaves out is what the other one made it.
+        for (new, name, folders, looks) in [
+            (json!({"name": "Films"}), "Films", 2, false),
+            (json!({"folders": [&first]}), "Films", 1, true),
+            (json!({}), "Films", 1, false),
+            (json!({"folders": [&first, &second]}), "Films", 2, true),
+            (json!({"name": "Movies"}), "Movies", 2, false),
+        ] {
+            let changed = server.ask(&admin, &format!("PATCH {what}"), new).await;
+            assert_eq!((changed.status, &changed.body["name"]), (200, &json!(name)));
+            let now = details(&server, &admin).await;
+            let count = now[0]["folders"].as_array().unwrap().len();
+            assert_eq!(
+                (count, is_wanted(&server).await),
+                (folders, looks),
+                "{name}"
+            );
+        }
+        for empty in [json!({"name": ""}), json!({"folders": []})] {
+            let changed = server.ask(&admin, &format!("PATCH {what}"), empty).await;
+            assert_eq!(changed.status, 422);
+        }
         set("UPDATE titles SET match = 'matched' WHERE id = 'one';
              UPDATE files SET broken = 'unreadable' WHERE id = 'two'")
         .await;
@@ -907,7 +938,7 @@ mod tests {
         assert!(is_wanted(&server).await);
         for (what, body) in [
             (
-                "PUT /v1/libraries/none",
+                "PATCH /v1/libraries/none",
                 json!({"name": "x", "folders": [second]}),
             ),
             ("POST /v1/libraries/none/look", Value::Null),
@@ -955,7 +986,7 @@ mod tests {
         // Any other change leaves it as it is, and a new one is confirmed: an admin named it.
         let put = async |folders: &[&Path]| {
             let new = json!({"name": "Films", "folders": folders});
-            let what = format!("PUT /v1/libraries/{library}");
+            let what = format!("PATCH /v1/libraries/{library}");
             assert_eq!(server.ask(&admin, &what, new).await.status, 200);
         };
         put(&[&first, &second]).await;

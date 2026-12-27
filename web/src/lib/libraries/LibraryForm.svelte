@@ -1,6 +1,7 @@
 <!-- The form for a new library, and for the name and folders of one that is there. -->
 <script lang="ts">
   import type { LibraryDetails } from "@rustfin/toolkit";
+  import { onDestroy } from "svelte";
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
@@ -18,9 +19,17 @@
 
   const id = $props.id();
   // svelte-ignore state_referenced_locally (typing must not be lost when the library is loaded again)
-  let name = $state(library?.name ?? "");
-  // svelte-ignore state_referenced_locally
-  let folders = $state(library?.folders.map(({ path }) => path) ?? []);
+  const nameBefore = library?.name ?? "";
+  let name = $state(nameBefore);
+  // Only what was changed here, or saving would take back what another admin does in the meantime.
+  let added = $state<string[]>([]);
+  let leftOut = $state<string[]>([]);
+  let folders = $derived.by(() => {
+    const own = library?.folders.map(({ path }) => path) ?? [];
+    return [...new Set([...own, ...added])].filter((path) => !leftOut.includes(path));
+  });
+  let isGone = false;
+  onDestroy(() => (isGone = true));
   let problem = $state("");
   let picker: FolderPicker;
   let choose: HTMLElement;
@@ -31,22 +40,29 @@
   }
 
   function add(path: string) {
-    if (!folders.includes(path)) folders.push(path);
+    leftOut = leftOut.filter((folder) => folder !== path);
+    added.push(path);
   }
 
   function leaveOut(path: string) {
-    folders = folders.filter((folder) => folder !== path);
+    added = added.filter((folder) => folder !== path);
+    leftOut.push(path);
     // The button is gone with its line, and the focus would be nowhere.
     choose.focus();
   }
 
   async function send() {
     if (folders.length === 0) throw new Problem("unprocessable_entity", m.library_no_folder());
+    const changed = {
+      ...(name !== nameBefore && { name }),
+      ...(added.length + leftOut.length > 0 && { folders }),
+    };
     const refusal = await refusalOf(async () => {
       const saved = library
-        ? await ask((client) => client.changeLibrary(library.id, { name, folders }))
+        ? await ask((client) => client.changeLibrary(library.id, changed))
         : await ask((client) => client.addLibrary({ name, folders, kind: "films" }));
-      await onsaved(saved.name);
+      // It was closed in the meantime, and may be open again for something else.
+      if (!isGone) await onsaved(saved.name);
     });
     if (!refusal) return;
     // Which of the folders it is about.

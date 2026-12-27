@@ -21,7 +21,7 @@
   };
   let { button, busy, missing, faults = {}, send, oncancel, children }: Props = $props();
 
-  let form: HTMLFormElement;
+  let form: HTMLFormElement | undefined;
   let isBusy = $state(false);
   let error = $state("");
   let wrong = $state<string>();
@@ -40,7 +40,8 @@
   function refuse(message: string, field?: string) {
     error = message;
     wrong = field;
-    if (!field) return;
+    // The form can be gone by the time the server answers.
+    if (!field || !form) return;
     // The first answer, when it is a question.
     const at = form.querySelector<HTMLInputElement>(`[name="${field}"]`)!;
     at.focus();
@@ -61,7 +62,7 @@
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (isBusy) return;
-    const empty = form.querySelector<HTMLInputElement>("input:invalid");
+    const empty = form!.querySelector<HTMLInputElement>("input:invalid");
     if (empty) return refuse(missing, empty.name);
     isBusy = true;
     try {
@@ -125,7 +126,8 @@
 
   .buttons {
     display: flex;
-    gap: var(--rf-space-l);
+    flex-wrap: wrap;
+    gap: 0 var(--rf-space-l);
   }
 
   [type="submit"] {

@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
+  ALEX,
   button,
   COMPUTER,
   expectAccessible,
@@ -46,21 +47,23 @@ async function begin(own: Server, page: Page) {
   return own.app();
 }
 
-/** Waits until no look goes on, and none is about to. */
-async function lookedThrough(app: Client) {
-  const looks = async () => {
-    const jobs = await app.listJobs();
-    if (jobs.status !== 200) throw new Error(jobs.data.error);
-    return jobs.data.find(({ name }) => name === "look through the libraries")!.is_running;
-  };
-  await expect.poll(looks, { timeout: 30_000 }).toBe(false);
+/**
+ * Waits until no look goes on, and none is about to. From the database, because `listJobs` says that nothing runs
+ * for a moment between two looks, and the second one would take films that a test made up for gone.
+ */
+async function lookedThrough(own: Server) {
+  const isDone = `SELECT count(*) AS count FROM jobs
+    WHERE name = 'look through the libraries' AND NOT is_wanted AND finished_at IS NOT NULL`;
+  await expect
+    .poll(() => own.change((db) => db.query(isDone).get()), { timeout: 30_000 })
+    .toEqual({ count: 1 });
 }
 
 /** Films that are only in the database: `film 00000` and on. The next look takes them for gone. */
 async function addMany(own: Server, app: Client, count: number) {
   const added = await own.addLibrary(app, "Many");
   if (added.status !== 201) throw new Error(added.data.error);
-  await lookedThrough(app);
+  await lookedThrough(own);
   own.change((db) => {
     const add = db.prepare(
       `INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
@@ -87,6 +90,12 @@ async function addRobin(app: Client) {
   return added.data.id;
 }
 
+/** Alex again, in a tab where nobody was: a page that was still open would go away by itself just then. */
+async function comeBack(page: Page) {
+  await page.goto("about:blank");
+  await signIn(page);
+}
+
 /** Signs in on the page that is open. */
 async function typeSignIn(page: Page, { name, password }: typeof ROBIN) {
   await field(page, "Name").fill(name);
@@ -100,9 +109,50 @@ async function hold(page: Page, address: string) {
   const held = new Promise<void>((resolve) => (free = resolve));
   await page.route(address, async (route) => {
     await held;
-    await route.continue();
+    await route.fallback();
   });
   return free;
+}
+
+/** Notes every answer of the server that the page has read and dealt with: see `dealtWith`. */
+const noteAnswers = (page: Page) =>
+  page.addInitScript(() => {
+    const answers: string[] = [];
+    Object.assign(window, { answers });
+    const read = Response.prototype.text;
+    Response.prototype.text = async function () {
+      const text = await read.call(this);
+      // Everything that the page does with it at once comes first.
+      setTimeout(() => answers.push(new URL(this.url).pathname));
+      return text;
+    };
+  });
+
+/**
+ * Lets answers go that a test holds back, and waits until the page has dealt with so many from this address: when
+ * nothing has happened by then, nothing will.
+ */
+async function dealtWith(page: Page, address: string, free: () => void, count = 1) {
+  const answers = () =>
+    page.evaluate((address) => {
+      const { answers } = window as unknown as { answers: string[] };
+      return answers.filter((answer) => answer === address).length;
+    }, address);
+  const before = await answers();
+  free();
+  await expect.poll(answers).toBeGreaterThanOrEqual(before + count);
+}
+
+/** Ends every sign-in of theirs but this app's, as they or an admin can from another device. */
+async function signOutOthers(app: Client) {
+  const devices = (await app.listMyDevices()).data as Device[];
+  for (const { id, this_one } of devices) if (!this_one) await app.signOutMyDevice(id);
+}
+
+/** Does this with a library, from its menu. */
+async function choose(page: Page, library: string, what: string) {
+  await button(page, `More for ${library}`).click();
+  await button(page, what).click();
 }
 
 const jump = (page: Page, to: number) =>
@@ -188,7 +238,7 @@ test("a folder that can't be read says so", async ({ page, own }) => {
   await page.goto("/libraries");
   await button(page, "Add a library").click();
   await button(page, "Choose a folder").click();
-  const picker = page.getByRole("dialog");
+  const picker = page.getByRole("dialog", { name: "Choose a folder" });
   await picker.getByRole("textbox").fill(folder);
   await picker.getByRole("textbox").press("Enter");
   await expect(problem(picker)).toContainText("The server may not read this folder.");
@@ -457,10 +507,11 @@ test("nobody sees the films of whoever was here before", async ({ page, own }) =
 });
 
 for (const where of ["film", "play"]) {
-  test(`whoever signs in on the /${where} page of someone else's film never reads its name`, async ({
+  test(`whoever signs in after someone left the /${where} page never reads the film's name`, async ({
     page,
     own,
   }) => {
+    await noteAnswers(page);
     const app = await begin(own, page);
     await app.addAccount({ ...ROBIN, role: "regular" });
     const ids = await own.addFilms(app, "Films", [{ name: "Not for Robin", year: 1998, seconds: 20 }]);
@@ -490,11 +541,8 @@ for (const where of ["film", "play"]) {
     await expect(page).toHaveTitle("Not for Robin - Rustfin");
 
     // Alex's sign-in ends, and the page hears of it.
-    const devices = (await app.listMyDevices()).data as Device[];
-    for (const { id, this_one } of devices) if (!this_one) await app.signOutMyDevice(id);
-    await expect(page).toHaveURL(`/sign-in?next=${encodeURIComponent(`/${where}/${id}`)}`, {
-      timeout: 15_000,
-    });
+    await signOutOthers(app);
+    await expect(title(page)).toHaveText("Sign in", { timeout: 15_000 });
     // Everything that is said from here on, also for a moment.
     await page.evaluate(() => {
       const said: string[] = [];
@@ -506,29 +554,150 @@ for (const where of ["film", "play"]) {
         characterData: true,
       });
     });
-    const answer = await hold(page, `**/v1/titles/${id}`);
-    const asked = page.waitForRequest(`**/v1/titles/${id}`);
+    // Robin's own answers come at once, and alex's after them.
+    isLate = false;
     await typeSignIn(page, ROBIN);
-    await asked;
-    const signsIn: string[] = [];
-    page.on("request", (request) => request.url().endsWith("/v1/setup") && signsIn.push("again"));
-    for (const go of free) go();
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
-    answer();
-    if (where === "film") await expect(title(page)).toHaveText("No such film");
-    else await expect(problem(page)).toBeVisible();
-    await expect(page).not.toHaveTitle(/Robin/);
-    expect(signsIn).toEqual([]);
+    await expect(title(page)).toHaveText("No films yet");
+    const asked: string[] = [];
+    page.on("request", (request) => asked.push(new URL(request.url()).pathname));
+    await dealtWith(page, "/v1/titles", () => free.forEach((go) => go()), free.length);
+    await expect(title(page)).toHaveText("No films yet");
+    await expect(page).toHaveURL("/");
+    // Robin isn't asked to sign in again.
+    expect(asked).not.toContain("/v1/setup");
     const said = await page.evaluate(() => (window as unknown as { said: string[] }).said);
     expect(said.length).toBeGreaterThan(0);
     expect(said.filter((html) => html.includes("Not for Robin"))).toEqual([]);
-    // Nor on the wall, whatever came late.
-    isLate = false;
-    if (where === "play") await link(page, "Back to the film").click();
-    await link(page, "All films").click();
-    await expect(title(page)).toHaveText("No films yet");
   });
 }
+
+test("whoever signs in next starts on the wall, and the same person where they were", async ({
+  page,
+  own,
+}) => {
+  test.slow();
+  await noteAnswers(page);
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }, { name: "Meadow" }]);
+  // Robin may see both.
+  await addRobin(app);
+  const started: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/v1/me/playback") && request.method() === "POST") started.push("");
+  });
+  const play = `/play/${ids["Harbour"]}`;
+  for (const address of [play, "/?search=harb"]) {
+    for (const who of [ROBIN, ALEX]) {
+      await comeBack(page);
+      await page.goto(address);
+      if (address === play) await expect(video(page)).toHaveJSProperty("readyState", 4);
+      else await expect(films(page)).toHaveCount(1);
+      await signOutOthers(app);
+      await expect(title(page)).toHaveText("Sign in", { timeout: 15_000 });
+      started.length = 0;
+      // The page has forgotten who was there.
+      await page.reload();
+      await typeSignIn(page, who);
+      await expect(page).toHaveURL(who === ALEX ? address : "/");
+      if (who === ROBIN) {
+        await expect(films(page)).toHaveCount(2);
+        expect(started).toEqual([]);
+        await expect(page.getByRole("searchbox")).toHaveValue("");
+      } else if (address === play) await expect(video(page)).toHaveJSProperty("readyState", 4);
+    }
+  }
+
+  // Alex signs out on a film's page. Going back from there asks who is there first.
+  await page.goto(`/film/${ids["Harbour"]}`);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await button(page, "Sign out").click();
+  await expect(title(page)).toHaveText("Sign in");
+  await dealtWith(page, "/v1/me", () => void page.goBack());
+  await expect(title(page)).toHaveText("Sign in");
+  await typeSignIn(page, ROBIN);
+  await expect(page).toHaveURL("/");
+  await expect(films(page)).toHaveCount(2);
+
+  // In another tab, which has the same cookie.
+  await page.goto(play);
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  started.length = 0;
+  await signIn(page);
+  await own.startAgain();
+  await expect(page).toHaveURL("/", { timeout: 15_000 });
+  await expect(films(page)).toHaveCount(2);
+  expect(started).toEqual([]);
+});
+
+test("a question for the password is only for whoever asked for something that needs it", async ({
+  page,
+  own,
+}) => {
+  await noteAnswers(page);
+  const app = await begin(own, page);
+  await app.addAccount({ ...ROBIN, role: "regular" });
+  const SAM = { name: "sam", password: "nine quiet boats near the old pier" };
+  expect((await app.addAccount({ ...SAM, role: "admin" })).status).toBe(201);
+  const robin = (await app.listAccounts()).data as { id: string; name: string }[];
+  const switchOff = `/v1/accounts/${robin.find(({ name }) => name === "robin")!.id}/switch-off`;
+  const sent: string[] = [];
+  page.on("request", (request) => request.url().endsWith(switchOff) && sent.push(switchOff));
+  const leave = async () => {
+    await signOutOthers(app);
+    await expect(title(page)).toHaveText("Sign in", { timeout: 15_000 });
+  };
+  const holdOnce = async (address: string) => {
+    let free = () => {};
+    const held = new Promise<void>((resolve) => (free = resolve));
+    const isHeld = page.waitForRequest(`**${address}`);
+    await page.route(
+      `**${address}`,
+      async (route) => {
+        const answer = await route.fetch();
+        await held;
+        await route.fulfill({ response: answer });
+      },
+      { times: 1 },
+    );
+    return { free, isHeld };
+  };
+
+  // The server wants alex's password, and says so when sam is there.
+  const question = await holdOnce(switchOff);
+  await page.goto("/account");
+  own.letTimePass();
+  await button(page, "Switch off robin").click();
+  await question.isHeld;
+  await leave();
+  await typeSignIn(page, SAM);
+  await expect(page).toHaveURL("/");
+  await expect(title(page)).toHaveText("Add your films");
+  await dealtWith(page, switchOff, question.free);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(sent).toHaveLength(1);
+
+  // Alex typed it, and the answer comes while sam is asked for theirs.
+  const confirm = "/v1/me/confirm";
+  const typed = await holdOnce(confirm);
+  await comeBack(page);
+  await page.goto("/account");
+  own.letTimePass();
+  await button(page, "Switch off robin").click();
+  await field(page, "Password").fill(ALEX.password);
+  await button(page, "Continue").click();
+  await typed.isHeld;
+  await leave();
+  await typeSignIn(page, SAM);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await link(page, "Account").click();
+  own.letTimePass();
+  await button(page, "Switch off robin").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  sent.length = 0;
+  await dealtWith(page, confirm, typed.free);
+  await expect(page.getByRole("dialog")).toBeVisible();
+  expect(sent).toEqual([]);
+});
 
 test("the page starts over when it hears that someone else is here", async ({ page, own }) => {
   const app = await begin(own, page);
@@ -554,6 +723,7 @@ test("a film that someone may not see any more goes, whatever answer comes last"
   page,
   own,
 }) => {
+  await noteAnswers(page);
   const app = await begin(own, page);
   const ids = await own.addFilms(app, "Films", [{ name: "Harbour", age: 12 }, { name: "Meadow", age: 6 }]);
   const robin = await addRobin(app);
@@ -583,10 +753,7 @@ test("a film that someone may not see any more goes, whatever answer comes last"
   await expect.poll(() => count).toBe(1);
   expect((await allowed(6)).status).toBeLessThan(300);
   await expect(title(page)).toHaveText("No such film", { timeout: 15_000 });
-  const late = page.waitForResponse(`**/v1/titles/${ids["Harbour"]}`);
-  free();
-  await late;
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  await dealtWith(page, `/v1/titles/${ids["Harbour"]}`, free);
   await expect(title(page)).toHaveText("No such film");
 
   // The wall still has its name from before the change. The playing page doesn't use that.
@@ -602,6 +769,112 @@ test("a film that someone may not see any more goes, whatever answer comes last"
   await page.goForward();
   await expect(problem(page)).toContainText("There is no such title");
   await expect(page).toHaveTitle("Films - Rustfin");
+});
+
+test("what someone may not see any more goes at once, also when the server is slow or fails", async ({
+  page,
+  own,
+}) => {
+  test.slow();
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [
+    { name: "Harbour", age: 12, seconds: 60 },
+    { name: "Meadow", age: 6 },
+  ]);
+  const robin = await addRobin(app);
+  await signIn(page, ROBIN);
+  const libraries = (await detailsOf(app)).map(({ id }) => id);
+  const allow = async (change: { rating_cap: number } | { libraries: string[] }) =>
+    expect((await app.changeAccount(robin, change)).status).toBe(200);
+  /** Does this, and waits until the page has heard what they may see now. */
+  const heard = async (work: () => Promise<unknown>) => {
+    const answer = page.waitForResponse((answer) => answer.url().endsWith("/v1/me") && answer.ok());
+    await work();
+    await (await answer).finished();
+  };
+
+  // On the page of another film. The way back shows nothing until the new list is there. The first time the
+  // server doesn't even say who they are.
+  await allow({ rating_cap: 12 });
+  await page.goto("/");
+  await expect(films(page)).toHaveCount(2);
+  await link(page, /Meadow/).click();
+  await expect(link(page, "Play")).toBeVisible();
+  await page.route("**/v1/me", (route) => route.abort(), { times: 1 });
+  await heard(() => allow({ rating_cap: 6 }));
+  const free = await hold(page, "**/v1/titles?*");
+  await link(page, "All films").click();
+  await expect(page.locator("ul[aria-busy=true]")).toBeVisible();
+  await expect(link(page, /Harbour/)).toHaveCount(0);
+  free();
+  await expect(films(page)).toHaveText([/Meadow/]);
+  await page.unroute("**/v1/titles?*");
+
+  // On its own page, and then without its library.
+  const lose = [() => allow({ rating_cap: 6 }), () => allow({ libraries: [] })];
+  for (const less of lose) {
+    await allow({ rating_cap: 12 });
+    await page.goto(`/film/${ids["Harbour"]}`);
+    await expect(title(page)).toHaveText("Harbour");
+    await page.route("**/v1/titles/*", (route) => route.abort());
+    await heard(less);
+    await expect(title(page)).toHaveText("This film didn't load");
+    await expect(page).not.toHaveTitle(/Harbour/);
+    await page.unroute("**/v1/titles/*");
+  }
+  await allow({ libraries });
+
+  // While it plays, and the browser has all of it already.
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await allow({ rating_cap: 6 });
+  await expect(problem(page)).toContainText("You can't watch this film any more.", {
+    timeout: 15_000,
+  });
+  await expect(page).toHaveTitle("Films - Rustfin");
+
+  // More rights take nothing away, not even for a moment.
+  await allow({ rating_cap: 12 });
+  await page.goto("/");
+  await expect(films(page)).toHaveCount(2);
+  await hold(page, "**/v1/titles?*");
+  await heard(() => allow({ rating_cap: 16 }));
+  await expect(films(page)).toHaveCount(2);
+});
+
+test("another film at the same kind of address is another page", async ({ page, own }) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [
+    { name: "Harbour", seconds: 60 },
+    { name: "Meadow", seconds: 60 },
+  ]);
+  const playing = async () => {
+    const all = (await app.listPlayback()).data as { title_id: string }[];
+    return all.map(({ title_id }) => title_id);
+  };
+  /** As a link on the page itself would. */
+  const go = (address: string) =>
+    page.evaluate((address) => {
+      const link = Object.assign(document.createElement("a"), { href: address });
+      document.body.append(link);
+      link.click();
+      link.remove();
+    }, address);
+  await page.goto(`/film/${ids["Harbour"]}`);
+  await expect(title(page)).toHaveText("Harbour");
+  await go(`/film/${ids["Meadow"]}`);
+  await expect(title(page)).toHaveText("Meadow");
+  await expect(link(page, "Play")).toHaveAttribute("href", `/play/${ids["Meadow"]}`);
+  await page.goBack();
+  await expect(title(page)).toHaveText("Harbour");
+
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await expect.poll(playing).toEqual([ids["Harbour"]]);
+  await go(`/play/${ids["Meadow"]}`);
+  await expect(page).toHaveTitle("Meadow - Rustfin");
+  await expect.poll(playing).toEqual([ids["Meadow"]]);
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
 });
 
 test("a film says what it is, or why it doesn't play, to an admin and to others", async ({
@@ -689,16 +962,26 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await expect(video(page)).toHaveJSProperty("paused", true);
   await expectAccessible(page);
   const before = await now(page);
+  // Not a moment more: a browser's own keys would jump by a part of the film.
   await page.keyboard.press("ArrowRight");
-  await expect.poll(() => now(page)).toBeGreaterThan(before + 9);
+  await expect.poll(() => now(page)).toBeCloseTo(before + 10, 2);
+  await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowLeft");
-  await expect.poll(() => now(page)).toBeLessThan(before + 2);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => now(page)).toBeCloseTo(before, 2);
+  await page.keyboard.press("m");
+  await expect(video(page)).toHaveJSProperty("muted", true);
+  await page.keyboard.press("m");
+  await expect(video(page)).toHaveJSProperty("muted", false);
 
   await video(page).evaluate((node: HTMLVideoElement) => void (node.currentTime = 45));
   await page.keyboard.press(" ");
   await expect.poll(() => now(page)).toBeGreaterThan(45.3);
+  // The film has the whole window, and the way back is over it.
+  const { width, height } = page.viewportSize()!;
+  expect(await video(page).boundingBox()).toEqual({ x: 0, y: 0, width, height });
   await back.click();
-  await expect(title(page)).toHaveText("Harbour");
+  await expect(link(page, "Play")).toBeFocused();
   await expect.poll(playing).toEqual([]);
 
   // Going back from there leads to the wall, and starts nothing again.
@@ -722,6 +1005,41 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await expect.poll(playing).toHaveLength(1);
   await page.goto("about:blank");
   await expect.poll(playing).toEqual([]);
+});
+
+test("every way back leads to where someone was, with what they searched for", async ({ page, own }) => {
+  const app = await begin(own, page);
+  await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }, { name: "Meadow" }]);
+  await page.goto("/?search=harb");
+  await films(page).click();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/?search=harb");
+  await expect(films(page)).toBeFocused();
+  await films(page).click();
+  await link(page, "Play").click();
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  // Here, because Firefox only allows it as long as no other tab was opened, which the check for accessibility does.
+  await video(page).focus();
+  const isFull = () => page.evaluate(() => document.fullscreenElement?.tagName);
+  await page.keyboard.press("f");
+  await expect.poll(isFull).toBe("VIDEO");
+  await page.keyboard.press("f");
+  await expect.poll(isFull).toBeUndefined();
+  await link(page, "Back").click();
+  await expect(link(page, "Play")).toBeFocused();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/?search=harb");
+  await expect(page.getByRole("searchbox")).toHaveValue("harb");
+  await page.goForward();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/?search=harb");
+  // Without the wall before it, there is only the link.
+  await films(page).click();
+  await expect(link(page, "Play")).toBeVisible();
+  await page.reload();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/");
+  await expect(films(page)).toHaveCount(2);
 });
 
 test("a pass that ended is renewed without a word, or the page says why it can't go on", async ({
@@ -793,7 +1111,8 @@ test("a film that can't start says why, and leads back", async ({ page, own }) =
   await page.goto(`/play/${ids["Broken"]}`);
   await expect(problem(page)).toContainText("The file of this film is damaged");
   await expect(button(page, "Try again")).toHaveCount(0);
-  await expect(link(page, "Back to the film")).toBeFocused();
+  await expect(link(page, "Back")).toHaveCount(1);
+  await expect(link(page, "Back")).toBeFocused();
   await expectAccessible(page);
 
   const message = "The server converts as many films as it can right now. Try again in a while.";
@@ -865,6 +1184,8 @@ test("a film that has to be converted plays, and lands on the right second after
 
   await button(page, "Why is it converted?").click();
   await expect(page.locator(".why li")).toHaveText([/HEVC/, /Dolby Digital/, /MKV/]);
+  // The bar comes back in a moment, and until then the check takes the words for faint.
+  await expect(page.locator(".bar")).toHaveCSS("opacity", "1");
   await expectAccessible(page);
 });
 
@@ -907,6 +1228,145 @@ test("above the limit of conversions the page says so, and an admin's stop is sa
   await expect.poll(() => now(page), { timeout: 30_000 }).toBeGreaterThan(0.5);
   await expect(problem(page)).toHaveCount(0);
   await other.close();
+});
+
+/** Answers as if this film was converted, with a playlist of the test's own at `/s/test/`. */
+async function pretendToConvert(page: Page) {
+  await page.route("**/v1/me/playback", async (route) => {
+    const pass = (await (await route.fetch()).json()) as PlaybackPass;
+    const converted = { address: "/s/test/index.m3u8", kind: "hls", way: "both" };
+    await route.fulfill({ status: 201, json: { ...pass, ...converted } });
+  });
+}
+
+test("nothing plays after someone has left, whatever comes back late", async ({ page, own }) => {
+  await noteAnswers(page);
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/s/")) asked.push(pathname);
+  });
+
+  // While the new pass is on its way.
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route("**/v1/me/playback/*/pass", async (route) => {
+    const answer = await route.fetch();
+    await held;
+    await route.fulfill({ response: answer });
+  });
+  own.change((db) => db.run("UPDATE playbacks SET pass_made_at = 0"));
+  const renewing = page.waitForRequest("**/pass");
+  await video(page).evaluate((node: HTMLVideoElement) => {
+    node.src = `${node.src}?again`;
+  });
+  const address = new URL((await renewing).url()).pathname;
+  await link(page, "Back").first().click();
+  await expect(link(page, "Play")).toBeVisible();
+  asked.length = 0;
+  await dealtWith(page, address, free);
+  expect(asked).toEqual([]);
+  await expect.poll(async () => (await app.listPlayback()).data).toEqual([]);
+
+  // While the script that plays converted films is.
+  await pretendToConvert(page);
+  let isHeld = false;
+  const scripts: string[] = [];
+  let go = () => {};
+  const loading = new Promise<void>((resolve) => (go = resolve));
+  await page.route("**/*.js", async (route) => {
+    if (isHeld) {
+      scripts.push(route.request().url());
+      await loading;
+    }
+    await route.continue();
+  });
+  page.on("response", (answer) => {
+    if (answer.url().endsWith("/v1/me/playback")) isHeld = true;
+  });
+  await link(page, "Play").click();
+  await expect.poll(() => scripts.length).toBeGreaterThan(0);
+  await expect(page.getByText("Converting the first part.")).toBeVisible();
+  await link(page, "Back").first().click();
+  await expect(link(page, "Play")).toBeVisible();
+  go();
+  // The page gets them before this does, because it asked first.
+  await page.evaluate(async (scripts) => {
+    await Promise.all(scripts.map((script) => import(script)));
+    await new Promise((resolve) => setTimeout(resolve));
+  }, scripts);
+  expect(asked).toEqual([]);
+});
+
+test("without the script that plays converted films the page says so, and can try again", async ({
+  page,
+  own,
+}) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
+  await pretendToConvert(page);
+  let isBroken = false;
+  page.on("response", (answer) => {
+    if (answer.url().endsWith("/v1/me/playback")) isBroken = true;
+  });
+  await page.route("**/*.js", (route) =>
+    isBroken
+      ? route.fulfill({ contentType: "text/javascript", body: 'throw new Error("cut off")' })
+      : route.continue(),
+  );
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(problem(page)).toHaveText(
+    "The player can't go on. Check your connection, then try again.",
+  );
+  await expect.poll(async () => (await app.listPlayback()).data).toEqual([]);
+  await page.unroute("**/*.js");
+  await page.unroute("**/v1/me/playback");
+  await button(page, "Try again").click();
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+});
+
+test("when a part can't be converted right now the page says why, and can try again", async ({
+  page,
+  own,
+}) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
+  await pretendToConvert(page);
+  const parts = ["#EXTINF:4,", "0.ts", "#EXTINF:4,", "1.ts", "#EXT-X-ENDLIST"];
+  const body = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4", ...parts].join("\n");
+  await page.route("**/s/test/index.m3u8", (route) =>
+    route.fulfill({ contentType: "application/vnd.apple.mpegurl", body }),
+  );
+  let error = "too_many_conversions";
+  await page.route("**/s/test/*.ts", (route) =>
+    route.fulfill({ status: 409, json: { error, message: "" } }),
+  );
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(problem(page)).toHaveText(
+    "Too many films are being converted right now. Try again when someone else has stopped.",
+  );
+  await expect(button(page, "Try again")).toBeFocused();
+  await expectAccessible(page);
+  // The pass still works, and is asked for again.
+  expect((await app.listPlayback()).data).toHaveLength(1);
+  error = "disk_full";
+  await button(page, "Try again").click();
+  await expect(problem(page)).toContainText("because its disk is full");
+
+  // A player that plays this by itself, as an iPhone's does, never says why.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "vendor", { value: "Apple Computer, Inc." });
+    HTMLMediaElement.prototype.canPlayType = () => "maybe";
+  });
+  await page.route("**/s/test/index.m3u8", (route) =>
+    route.fulfill({ status: 409, json: { error, message: "" } }),
+  );
+  await page.reload();
+  await expect(problem(page)).toContainText("Too many films may be converted right now, or");
 });
 
 test("a conversion that can't go on says why", async ({ page, own }) => {
@@ -989,11 +1449,11 @@ test("a library's folders are confirmed, emptied and left out, each by its own b
   await button(page, "Continue").click();
   await expect(page.getByText("Files: 1")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Films", exact: true })).toBeFocused();
-  await lookedThrough(app);
+  await lookedThrough(own);
 
   const [{ folders }] = (await detailsOf(app)) as [LibraryDetails];
   for (const file of readdirSync(folders[0]!.path)) rmSync(join(folders[0]!.path, file));
-  await button(page, "Look again through Films").click();
+  await choose(page, "Films", "Look again through Films");
   await expect(page.getByText("Not reachable, or suddenly empty.")).toBeVisible();
   await expect(page.getByText("Films: 1")).toBeVisible();
   await page.getByRole("button", { name: /^It really is empty: / }).click();
@@ -1002,17 +1462,140 @@ test("a library's folders are confirmed, emptied and left out, each by its own b
   await button(page, "It really is empty").click();
   await expect(page.getByText("Films: 0")).toBeVisible();
 
-  await button(page, "Change Films").click();
+  await choose(page, "Films", "Change Films");
   await field(page, "Name").fill("Old films");
   await button(page, "Save").click();
   await expect(page.getByRole("heading", { name: "Old films", exact: true })).toBeVisible();
-  await button(page, "Look again through Old films").click();
+  await choose(page, "Old films", "Look again through Old films");
   await expect(page.getByText("The server looks through all libraries.")).toBeVisible();
-  await button(page, "Remove Old films").click();
+  await choose(page, "Old films", "Remove Old films");
   await expect(page.getByRole("dialog")).toContainText("The files stay where they are.");
   await button(page, "Remove").click();
   await expect(page.getByRole("heading", { name: "Old films", exact: true })).toHaveCount(0);
   await expect(button(page, "Add a library")).toBeFocused();
+});
+
+test("two admins who change one library at once both get what they changed", async ({ page, own }) => {
+  const app = await begin(own, page);
+  await own.addLibrary(app, "Films");
+  const newFolder = () => {
+    const folder = join(own.media, crypto.randomUUID());
+    mkdirSync(folder);
+    return folder;
+  };
+  const [first, second, third, fourth] = [
+    (await detailsOf(app))[0]!.folders[0]!.path,
+    newFolder(),
+    newFolder(),
+    newFolder(),
+  ];
+  const { id } = (await detailsOf(app))[0]!;
+  const now = async () => {
+    const [{ name, folders }] = (await detailsOf(app)) as [LibraryDetails];
+    return [name, ...folders.map(({ path }) => path).sort()];
+  };
+  const other = async (change: { name?: string; folders?: string[] }) =>
+    expect((await app.changeLibrary(id, change)).status).toBe(200);
+  // Nobody tells this page: the two are at it in the same second.
+  await page.route("**/v1/live", (route) => route.abort());
+  await page.goto("/libraries");
+  await choose(page, "Films", "Change Films");
+  await other({ folders: [first, second] });
+  await field(page, "Name").fill("Old films");
+  await button(page, "Save").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await now()).toEqual(["Old films", ...[first, second].sort()]);
+
+  await choose(page, "Old films", "Change Old films");
+  await other({ name: "Older films" });
+  await button(page, `Leave out ${second}`).click();
+  await button(page, "Save").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await now()).toEqual(["Older films", first]);
+
+  // And when it is told, it takes in the other's folders while the form is open.
+  await page.unroute("**/v1/live");
+  await page.reload();
+  await choose(page, "Older films", "Change Older films");
+  await button(page, "Choose a folder").click();
+  const picker = page.getByRole("dialog", { name: "Choose a folder" });
+  await picker.getByRole("textbox").fill(third);
+  await picker.getByRole("textbox").press("Enter");
+  await expect(picker).toBeHidden();
+  await other({ folders: [first, fourth] });
+  await expect(page.getByRole("dialog").getByText(fourth)).toBeVisible({ timeout: 15_000 });
+  await button(page, "Save").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await now()).toEqual(["Older films", ...[first, third, fourth].sort()]);
+});
+
+test("nothing that was asked before the folder list was closed counts after that", async ({
+  page,
+  own,
+}) => {
+  await noteAnswers(page);
+  await begin(own, page);
+  const folder = join(own.media, "films");
+  mkdirSync(folder, { recursive: true });
+  await page.goto("/libraries");
+  await button(page, "Add a library").click();
+  const picker = page.getByRole("dialog", { name: "Choose a folder" });
+  const steps = [
+    () => picker.locator("ul button").first().click(),
+    async () => {
+      await picker.getByRole("textbox").fill(folder);
+      await picker.getByRole("button", { name: "Use this folder" }).click();
+    },
+  ];
+  for (const step of steps) {
+    await button(page, "Choose a folder").click();
+    await expect(picker).toBeVisible();
+    const free = await hold(page, "**/v1/server-folders?path=*");
+    await step();
+    await picker.getByRole("button", { name: "Cancel" }).click();
+    await expect(picker).toBeHidden();
+    await dealtWith(page, "/v1/server-folders", free);
+    await expect(picker).toBeHidden();
+    await expect(page.getByText(folder)).toHaveCount(0);
+    await page.unroute("**/v1/server-folders?path=*");
+  }
+});
+
+test("the form of a library brings up no keyboard, and its folders fit in a low window", async ({
+  page,
+  own,
+}) => {
+  await page.addInitScript(() => {
+    const ask = window.matchMedia;
+    window.matchMedia = (query) =>
+      query === "(pointer: coarse)" ? ({ matches: true } as MediaQueryList) : ask(query);
+  });
+  await begin(own, page);
+  await page.goto("/libraries");
+  await button(page, "Add a library").click();
+  await expect(page.getByRole("heading", { name: "Add a library" })).toBeFocused();
+  await button(page, "Choose a folder").click();
+  const picker = page.getByRole("dialog", { name: "Choose a folder" });
+  await expect(picker).toBeVisible();
+  const list = picker.locator("ul");
+  // The second one is the first at 200%.
+  for (const [width, height] of [[1280, 800], [640, 400], [390, 844], [320, 568]] as const) {
+    await page.setViewportSize({ width, height });
+    await picker.evaluate((node) => node.scrollTo(0, 0));
+    for (const name of ["Use this folder", "Cancel"])
+      await expect(picker.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+    const last = await picker.evaluate((node) => {
+      const button = node.querySelector("[type=submit]")!.getBoundingClientRect();
+      return Math.round(node.getBoundingClientRect().bottom - button.bottom);
+    });
+    // The space at the end of the dialog and its edge, so nothing is covered for nothing.
+    expect(last).toBe(25);
+    const rows = await list.evaluate((node) => {
+      const [first] = node.children;
+      return node.clientHeight / first!.getBoundingClientRect().height;
+    });
+    expect(Math.abs((rows % 1) - 0.5)).toBeLessThan(0.1);
+  }
 });
 
 test("the page of the libraries only says what an owner doesn't know yet", async ({ page, own }) => {
@@ -1024,11 +1607,11 @@ test("the page of the libraries only says what an owner doesn't know yet", async
   await expect(page.getByText("Films: 2")).toBeVisible();
   await expect(page.getByText("Files that can't be read: 1")).toBeVisible();
   // Without a key no film has information, and this says what to do.
-  await expect(page.getByText("With a free key from TMDb")).toBeVisible();
-  await expect(page.getByText("Without information from TMDb")).toHaveCount(0);
+  await expect(page.getByText("With a free key from TMDB")).toBeVisible();
+  await expect(page.getByText("Without information from TMDB")).toHaveCount(0);
   has_key = true;
   await page.reload();
-  await expect(page.getByText("Without information from TMDb: 2")).toBeVisible();
+  await expect(page.getByText("Without information from TMDB: 2")).toBeVisible();
   await expect(page.getByText("in the file's name, such as")).toBeVisible();
   await expectAccessible(page);
 
@@ -1048,29 +1631,55 @@ test("the page of the libraries only says what an owner doesn't know yet", async
   await expect(page.getByText(/Films: |Files: /)).toHaveCount(0);
 });
 
-test("the key for TMDb is saved or refused, and never shown again", async ({ page, own }) => {
+test("the key for TMDB is saved or refused, and never shown again", async ({ page, own }) => {
+  await noteAnswers(page);
   await begin(own, page);
-  // No test asks TMDb itself.
+  // No test asks TMDB itself.
   let has_key = false;
   await page.route("**/v1/tmdb", (route) => route.fulfill({ json: { has_key, problem: null } }));
-  await page.route("**/v1/tmdb/key", (route) => {
-    const refusal = { error: "conflict", message: "TMDb doesn't take this key." };
+  let held = Promise.resolve();
+  await page.route("**/v1/tmdb/key", async (route) => {
+    await held;
+    const refusal = { error: "conflict", message: "TMDB doesn't take this key." };
     if (route.request().method() === "PUT" && !route.request().postData()!.includes("good"))
       return route.fulfill({ status: 409, json: refusal });
     has_key = route.request().method() === "PUT";
     return route.fulfill({ status: 204 });
   });
   await page.goto("/libraries");
-  await expect(link(page, "API settings at TMDb")).toBeVisible();
+  await expect(link(page, "API settings at TMDB")).toBeVisible();
   await button(page, "Add your key").click();
   await field(page, "Key").fill("wrong");
   await button(page, "Save").click();
-  await expect(problem(page)).toHaveText("TMDb doesn't take this key.");
+  await expect(problem(page)).toHaveText("TMDB doesn't take this key.");
   await expect(field(page, "Key")).toBeFocused();
   await field(page, "Key").fill("good");
   await button(page, "Save").click();
   await expect(page.getByText("The key works.")).toBeVisible();
+  // Also not in the field, which isn't in the text of the page.
+  await button(page, "Use another key").click();
+  await expect(field(page, "Key")).toHaveValue("");
   await expect(page.locator("body")).not.toContainText("good");
+  await field(page, "Key").fill("good, but not now");
+  await button(page, "Cancel").click();
+  await button(page, "Use another key").click();
+  await button(page, "Show password").click();
+  await expect(field(page, "Key")).toHaveValue("");
+
+  // The answer to a form that was closed does nothing to the next one.
+  // After a yes the form asks for this part of the page again before it goes.
+  for (const [late, last] of [["wrong", "/v1/tmdb/key"], ["good", "/v1/tmdb"]] as const) {
+    await field(page, "Key").fill(late);
+    let free = () => {};
+    held = new Promise((resolve) => (free = resolve));
+    await button(page, "Save").click();
+    await button(page, "Cancel").click();
+    await button(page, "Use another key").click();
+    await field(page, "Key").fill("the next one");
+    await dealtWith(page, last, free);
+    await expect(field(page, "Key")).toHaveValue("the next one");
+  }
+  await button(page, "Cancel").click();
   await button(page, "Remove the key").click();
   await expect(button(page, "Add your key")).toBeVisible();
 });
@@ -1135,13 +1744,87 @@ for (const [size, layout] of [
       await check();
     }
     await page.goto("/libraries");
-    await button(page, "Change Films").click();
+    await choose(page, "Films", "Change Films");
     await check();
     await button(page, "Choose a folder").click();
     await expect(page.getByRole("dialog", { name: "Choose a folder" })).toBeVisible();
     await check();
   });
 }
+
+test("with text twice as large everything still fits on the smallest phone", async ({ page, own }) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "The Quiet Harbour", year: 1998 }]);
+  const size = { width: 320, height: 568 };
+  await page.setViewportSize(size);
+  const fits = async () =>
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(size.width);
+  for (const address of ["/", `/film/${ids["The Quiet Harbour"]}`, "/libraries", "/account", "/about"]) {
+    await page.goto(address);
+    await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+    await expect(title(page)).toBeVisible();
+    await fits();
+  }
+  // Its button is there too.
+  await page.getByRole("button", { name: "Menu" }).click();
+  const menu = page.locator("nav");
+  await expect(menu).toBeVisible();
+  for (const row of await menu.locator("a, button").all()) {
+    await row.focus();
+    const { x, y, width, height } = (await row.boundingBox())!;
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(x + width).toBeLessThanOrEqual(size.width);
+    expect(y + height).toBeLessThanOrEqual(size.height);
+    expect(await row.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+  }
+});
+
+test("the wall and its bar keep their shape at every width, and when the page is scrolled", async ({
+  page,
+  own,
+}) => {
+  const app = await begin(own, page);
+  await addMany(own, app, 300);
+  own.change((db) => db.run("UPDATE titles SET name = 'A long name that takes more than two lines on a tile' WHERE id LIKE '%2'"));
+  const search = page.getByRole("searchbox");
+  const menu = page.getByRole("button", { name: "Menu" });
+  const boxOf = async (what: typeof search) => (await what.boundingBox())!;
+  await page.goto("/");
+  for (const [width, columns] of [[320, 2], [390, 3], [640, 0], [663, 0], [1280, 0], [1920, 8]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    const shape = () =>
+      page.locator("ul[role=list]").evaluate((node) => {
+        const heights = [...node.children].map((tile) => Math.round(tile.getBoundingClientRect().height));
+        return { columns: getComputedStyle(node).gridTemplateColumns.split(" ").length, heights };
+      });
+    const { columns: now, heights } = await shape();
+    if (columns) expect(now).toBe(columns);
+    expect(new Set(heights).size).toBe(1);
+    for (const words of [page.locator("header .name"), menu]) {
+      expect((await boxOf(words)).height).toBe(48);
+      expect(await words.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    await page.evaluate(() => scrollTo(0, 2_000));
+    for (const part of [search, menu]) {
+      await expect(part).toBeInViewport({ ratio: 1 });
+      await expect.poll(async () => (await boxOf(part)).y).toBe(8);
+    }
+    // Below its button, wherever that is.
+    await menu.click();
+    expect((await boxOf(page.locator("nav"))).y).toBe(56);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => scrollTo(0, 0));
+  }
+});
+
+test("in a low window the name of a film is in sight", async ({ page, own }) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "The Quiet Harbour", backdrop: PICTURE }]);
+  // A computer's window at 200%.
+  await page.setViewportSize({ width: 640, height: 360 });
+  await page.goto(`/film/${ids["The Quiet Harbour"]}`);
+  await expect(title(page)).toBeInViewport({ ratio: 1 });
+});
 
 test("with a remote a film is a few presses away", async ({ page, own }) => {
   const app = await begin(own, page);
@@ -1174,6 +1857,9 @@ test("with a remote a film is a few presses away", async ({ page, own }) => {
   await expect.poll(() => now(page)).toBeGreaterThan(before + 9);
   await page.keyboard.press("ArrowUp");
   await expect(link(page, "Back")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(video(page)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   await expect(title(page)).toHaveText("One");
 });

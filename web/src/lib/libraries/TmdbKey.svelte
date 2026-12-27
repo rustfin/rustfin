@@ -2,26 +2,17 @@
 <script lang="ts">
   import type { Tmdb } from "@rustfin/toolkit";
   import { m } from "#messages";
-  import Field from "../Field.svelte";
-  import Form from "../Form.svelte";
   import { refusalOf } from "../problem.ts";
   import Reveal from "../Reveal.svelte";
   import { once } from "../Row.svelte";
   import { ask, type Loaded } from "../session.svelte.ts";
+  import KeyForm from "./KeyForm.svelte";
   import TmdbNotice from "./TmdbNotice.svelte";
 
   let { tmdb }: { tmdb: Loaded<Tmdb> } = $props();
 
-  let key = $state("");
   let problem = $state("");
   let heading: HTMLElement;
-
-  async function save(close: (said: string) => unknown) {
-    await ask((client) => client.setTmdbKey({ key }));
-    key = "";
-    await tmdb.load();
-    close(m.tmdb_saved());
-  }
 
   async function remove() {
     const refusal = await refusalOf(() => ask((client) => client.removeTmdbKey()));
@@ -46,23 +37,7 @@
     <div class="buttons">
       <Reveal label={tmdb.data.has_key ? m.tmdb_change() : m.tmdb_add()}>
         {#snippet children(close)}
-          <Form
-            button={m.tmdb_save()}
-            busy={m.tmdb_busy()}
-            missing={m.tmdb_missing()}
-            faults={{ conflict: "key", unprocessable_entity: "key" }}
-            send={() => save(close)}
-            oncancel={() => close()}
-          >
-            <Field
-              name="key"
-              label={m.tmdb_key()}
-              hint={m.tmdb_key_hint()}
-              type="password"
-              autocomplete="off"
-              bind:value={key}
-            />
-          </Form>
+          <KeyForm onsaved={() => tmdb.load()} {close} />
         {/snippet}
       </Reveal>
       {#if tmdb.data.has_key}

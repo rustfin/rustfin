@@ -6,17 +6,22 @@
  * OpenAPI spec version: 1
  */
 
+/**
+ * What to change. Everything left out stays as it is.
+ */
 export interface LibraryChange {
   /**
      * All of them, not only new ones. Those that the library has already stay as they are: `confirmFolder`
      * confirms one that isn't confirmed.
      * @minItems 1
      * @maxItems 20
+     * @nullable
      */
-  folders: string[];
+  folders?: string[] | null;
   /**
      * @minLength 1
      * @maxLength 64
+     * @nullable
      */
-  name: string;
+  name?: string | null;
 }

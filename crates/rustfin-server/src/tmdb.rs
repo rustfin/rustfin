@@ -116,10 +116,10 @@ impl Problem {
     pub fn message(self) -> &'static str {
         match self {
             Self::KeyRefused => {
-                "TMDb doesn't take this key. Copy it again from the page \"API\" in your settings at TMDb. Both kinds there work."
+                "TMDB doesn't take this key. Copy it again from the page \"API\" in your settings at TMDB. Both kinds there work."
             }
             Self::NoAnswer => {
-                "The server gets no useful answer from TMDb. It tries again by itself. Check that it can reach api.themoviedb.org."
+                "The server gets no useful answer from TMDB. It tries again by itself. Check that it can reach api.themoviedb.org."
             }
         }
     }
