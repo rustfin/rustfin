@@ -14,7 +14,8 @@
   let shown = $state.raw<ServerFolder>();
   let path = $state("");
   let problem = $state("");
-  let isBusy = false;
+  /** Goes up with everything that is asked, and when the dialog closes: only an answer to the last thing counts. */
+  let turn = 0;
   let list = $state<HTMLElement>();
 
   const look = (path?: string) =>
@@ -28,18 +29,26 @@
   /** Throws what kept it from opening: the server may want the password first. */
   export async function open() {
     problem = "";
-    show(await look());
+    const mine = ++turn;
+    const folder = await look();
+    if (mine === turn) show(folder);
+  }
+
+  function close() {
+    turn += 1;
+    shown = undefined;
   }
 
   const inside = (name: string) => `${shown!.path.replace(/\/$/, "")}/${name}`;
 
   async function go(to: string) {
-    if (isBusy) return;
-    isBusy = true;
-    const refusal = await refusalOf(async () => show(await look(to)));
+    const mine = ++turn;
+    let folder: ServerFolder | undefined;
+    const refusal = await refusalOf(async () => (folder = await look(to)));
+    if (mine !== turn) return;
     problem = refusal?.message ?? "";
-    isBusy = false;
-    if (refusal) return;
+    if (!folder) return;
+    show(folder);
     // The button that was pressed is gone.
     await tick();
     list?.scrollTo(0, 0);
@@ -47,14 +56,16 @@
   }
 
   async function use() {
+    const mine = ++turn;
     const folder = await look(path.trim());
+    if (mine !== turn) return;
     if (!folder.is_readable) throw new Problem("conflict", m.folder_unreadable());
     onpick(folder.path);
-    shown = undefined;
+    close();
   }
 </script>
 
-<Dialog isOpen={!!shown} title={m.folder_title()} onclose={() => (shown = undefined)}>
+<Dialog isOpen={!!shown} title={m.folder_title()} onclose={close}>
   {#if shown}
     <p class="unseen" role="status">
       {m.folder_inside({ path: shown.path, count: shown.folders.length })}
@@ -91,7 +102,7 @@
       missing={m.folder_missing()}
       faults={{ not_found: "folder", unprocessable_entity: "folder", conflict: "folder" }}
       send={use}
-      oncancel={() => (shown = undefined)}
+      oncancel={close}
     >
       <Field name="folder" label={m.folder_path()} autocomplete="off" bind:value={path} />
     </Form>
