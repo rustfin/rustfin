@@ -145,7 +145,9 @@ async fn find_sound_length(app: &App, film: &File, sound: u32, length: i64) -> i
     let start = look("%+#1".to_owned()).await?.0;
     let last = async |from: i64, long: i64| -> io::Result<Option<i64>> {
         let seconds = |time: i64| time as f64 / SECOND as f64;
-        let place = format!("{}%+{}", seconds(start + from), seconds(long));
+        // Not `%+` and how long: that counts from the keyframe before, which can be long before.
+        let (from, to) = (start + from, start + from + long);
+        let place = format!("{}%{}", seconds(from), seconds(to));
         Ok(look(place).await?.1.map(|last| last - start))
     };
     const AT_THE_END: i64 = 5 * SECOND;

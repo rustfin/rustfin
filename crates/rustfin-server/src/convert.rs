@@ -1101,7 +1101,7 @@ fn ends_with_us(command: &mut tokio::process::Command) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, net::SocketAddr, process::Command};
+    use std::{collections::BTreeSet, net::SocketAddr, panic::Location, process::Command};
 
     use axum::{
         body::{Body, Bytes, to_bytes},
@@ -1343,10 +1343,18 @@ mod tests {
         }
     }
 
-    /// A test that hangs here has failed.
-    async fn until(mut is_so: impl AsyncFnMut() -> bool) {
-        while !is_so().await {
-            sleep(Duration::from_millis(20)).await;
+    /// Far longer than it ever takes, so that a test that hangs says where.
+    #[track_caller]
+    fn until(mut is_so: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
+        let place = Location::caller();
+        async move {
+            let looks = async {
+                while !is_so().await {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            };
+            let in_time = timeout(Duration::from_secs(120), looks).await;
+            assert!(in_time.is_ok(), "it never got there: {place}");
         }
     }
 
@@ -1809,23 +1817,37 @@ mod tests {
         }
     }
 
-    /// Ten minutes that are quick to convert.
-    fn long_film(folder: &Path) -> PathBuf {
-        let clip = Clip {
-            name: "long.mp4",
-            size: "64x36",
-            rate: "10",
-            seconds: 600.0,
-            how: &[&X265[..], &["-c:a", "aac"]].concat(),
-            ..Clip::default()
-        };
-        clip.make(folder)
+    /// Ten minutes that are quick to make, and take many seconds to convert: a busy machine has to have the time to
+    /// stop FFmpeg on the way.
+    fn long_film(folder: &Path, sound_ends: f64) -> PathBuf {
+        let path = folder.join("long.mp4");
+        #[rustfmt::skip]
+        run_ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc2=s=480x270:r=24:d=600", "-f", "lavfi", "-i",
+            &format!("sine=d={sound_ends}"), "-c:v", "mpeg4", "-q:v", "9", "-c:a", "aac",
+            path.to_str().unwrap(),
+        ]);
+        path
     }
 
     #[tokio::test]
     async fn it_stays_near_the_viewer() {
         let folder = tempfile::tempdir().unwrap();
-        let player = Player::new(&long_film(folder.path())).await;
+        for sound_ends in [600.0, 279.0] {
+            stays_near_the_viewer(&long_film(folder.path(), sound_ends), sound_ends).await;
+        }
+    }
+
+    async fn stays_near_the_viewer(film: &Path, sound_ends: f64) {
+        let player = Player::new(film).await;
+        let length: i64 = sqlx::query_scalar("SELECT sound_ms FROM files")
+            .fetch_one(&player.server.app.db)
+            .await
+            .unwrap();
+        assert!(
+            (length as f64 / 1000.0 - sound_ends).abs() < 0.1,
+            "{length}"
+        );
         until(async || player.is_waiting()).await;
         let made = player.parts();
         assert!(made.len() <= 17, "{made:?}");
@@ -1860,7 +1882,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_left_of_it_however_it_ends() {
         let folder = tempfile::tempdir().unwrap();
-        let film = long_film(folder.path());
+        let film = long_film(folder.path(), 600.0);
         for how in ["stop", "stop as admin", "access", "unused", "server"] {
             let player = Player::new(&film).await;
             // The harder case: killing alone does nothing to one that waits, unless it is the right signal.
@@ -1915,7 +1937,7 @@ mod tests {
     #[tokio::test]
     async fn one_that_fails_starts_again_once_and_then_says_so() {
         let folder = tempfile::tempdir().unwrap();
-        let film = long_film(folder.path());
+        let film = long_film(folder.path(), 600.0);
         let kill = |player: &Player| {
             for id in player.programs() {
                 // SAFETY: it only sends a signal, to a program that this test started.
@@ -1961,7 +1983,7 @@ mod tests {
     #[tokio::test]
     async fn two_can_watch_and_a_third_has_to_wait() {
         let folder = tempfile::tempdir().unwrap();
-        let mut player = Player::new(&long_film(folder.path())).await;
+        let mut player = Player::new(&long_film(folder.path(), 600.0)).await;
         let first = player.started.clone();
         let second = player.press_play().await;
         assert_eq!(second.status, 201);

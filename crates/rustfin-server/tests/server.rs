@@ -709,6 +709,7 @@ async fn no_conversion_outlives_the_server() {
     let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ffmpeg/ffmpeg");
     let media = TempDir::new().unwrap();
     let film = media.path().canonicalize().unwrap().join("film.mp4");
+    // It takes many seconds to convert, so that a busy machine has the time to stop FFmpeg on the way.
     let made = Command::new(&ffmpeg)
         .args([
             "-v",
@@ -716,16 +717,9 @@ async fn no_conversion_outlives_the_server() {
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=s=64x36:r=10:d=600",
+            "testsrc2=s=480x270:r=24:d=600",
         ])
-        .args([
-            "-c:v",
-            "libx265",
-            "-preset",
-            "ultrafast",
-            "-x265-params",
-            "log-level=none",
-        ])
+        .args(["-c:v", "mpeg4", "-q:v", "9"])
         .arg(&film)
         .status();
     assert!(made.unwrap().success(), "run scripts/ffmpeg.sh first");
@@ -744,7 +738,7 @@ async fn no_conversion_outlives_the_server() {
     let answer = server.sign_in("alex", PASSWORD);
     let token = token(&answer).to_owned();
     let tracks =
-        r#"{"video": {"codec": "hevc", "width": 64, "height": 36, "frames_per_second": 10}}"#;
+        r#"{"video": {"codec": "mpeg4", "width": 480, "height": 270, "frames_per_second": 24}}"#;
     let address = play(&server, dir.path(), &token, &film, tracks).await;
     // Both are harder for one that waits.
     wait_until(|| conversions(dir.path()) == [true]);
