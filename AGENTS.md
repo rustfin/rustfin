@@ -133,7 +133,7 @@ docker build -t rustfin docker
   | `src/lib/layout.ts`, `tv.ts` | Choosing the TV layout, and its arrow keys |
   | `src/lib/session.svelte.ts` | Every call to the server (`ask`), who is signed in, live updates, and which page someone may see |
   | `src/lib/problem.ts` | The words for each refusal, by its code |
-  | `src/lib/Form.svelte`, `Field.svelte`, `Choice.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte`, `Moving.svelte` | What screens are made of |
+  | `src/lib/Form.svelte`, `Field.svelte`, `Choice.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte`, `Menu.svelte`, `Moving.svelte` | What screens are made of |
   | `src/lib/link-secret.ts`, `OpenedLink.svelte` | The secret of a link, and what the page of an invite or a reset link says when it doesn't work |
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
   | `src/lib/account/` | The parts of the account page |
@@ -331,17 +331,18 @@ The server makes one by itself: the look for updates. With a key for TMDb it als
 6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.
 7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. A list that needs the password waits for a press, and loads again with `ask(..., true)`, which never opens the dialog: `Invites.svelte` does. What changes while someone looks at it `follows` a live event: `new Loaded(call, "libraries_changed")`. Pass on the options that `call` gets, or a page that is left open keeps a profile open for good. Never show a status or a code.
 8. Put fields in `Form` and `Field`: they show what went wrong, how long to wait, and which field to correct. A command in a text goes between backticks.
-9. When a button goes away with what it changed, put the focus on the heading of its section. When a page goes on to its next step, give its `Frame` another title: the focus then goes there by itself.
-10. Add the screen and its dialogs to the accessibility and narrow phone tests in `e2e/`.
+9. What can be done with one thing in a list goes in a `Menu`, and what takes it away has the class `danger`. When a button goes away with what it changed, put the focus on the heading of its section. When a page goes on to its next step, give its `Frame` another title: the focus then goes there by itself.
+10. Add the screen and its dialogs to the accessibility and narrow phone tests in `e2e/`. To show that a late answer changes nothing, hold it back and wait with `dealtWith`, never for a time.
 
 Films on screen:
 
-- The wall has only the rows around what is in sight, so every tile has to be as high as the others: one line for each text, and `aspect-ratio` for the picture.
+- The wall has only the rows around what is in sight, so every tile has to be as high as the others: room for two lines of the name and one more, and `aspect-ratio` for the picture.
 - Words over a film's picture stand where it has faded into the page. A white picture is the test: 4.5 to 1, or 3 to 1 for a name in the large size.
 - A film is played by the browser's own player. Safari and every browser on an iPhone play HLS themselves, the others with hls.js, which only `player.ts` loads. Its worker is a file of ours, so the page policy needs `blob:` for `media-src` only.
-- When a player fails, ask `getPlayback` before saying anything: after a long pause the film goes on by itself with a new pass. hls.js gets a 503 for a part that isn't ready and asks again by itself, but a 404 means that the pass has ended. Leaving the page stops the playback session, also when the tab closes.
+- When a player fails, ask `getPlayback` before saying anything: after a long pause the film goes on by itself with a new pass. hls.js gets a 503 for a part that isn't ready and asks again by itself, but a 404 means that the pass has ended, and a 409 that this part can't be converted right now: its code says why, which only hls.js hears. Leaving the page stops the playback session, also when the tab closes.
 - TMDb's notice is word for word what its terms ask for, and its logo is their file, unchanged. Both stay on the page with the key and on the About page.
-- **What stays in memory beyond its screen and is about someone** goes with `forgetWithThem` in `session.svelte.ts` when they do, answers on their way included, as the wall does. A film may be hidden from whoever comes next.
+- **What stays in memory beyond its screen and is about someone** goes with `forgetWithThem` in `session.svelte.ts` when they do, or when they may see less than before, answers on their way included, as the wall and every `Loaded` do. `ask` drops what comes back after someone has gone. An address with a film or a search in it is theirs too: only the same person goes on there.
+- The page handles the keys of a film before the browser's player gets them, or both jump. Those of the player's own buttons stay theirs.
 - Tests get films with `Server.addFilms` in `e2e/server.ts`: small real files, which the server looks through. Only what would come from TMDb is written into the database by hand.
 
 ## Secrets and logs
