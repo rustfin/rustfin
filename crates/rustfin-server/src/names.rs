@@ -100,8 +100,14 @@ pattern!(
     r"director(?u-i:['’])?s(?u-i:['’])? +(?:cut|edition|version)|final +cut|(?:extended|theatrical|unrated)(?: +(?:director(?u-i:['’])?s +)?(?:cut|edition|version|release))?",
     r"|(?:digitally +)?(?:remastered|restored)(?: +(?:edition|version))?",
     r"|(?:\d+(?:st|nd|rd|th) +)?(?:special|ultimate|collector(?u-i:['’])?s|anniversary|limited|deluxe)(?: +(?:collector(?u-i:['’])?s|extended))? +edition",
-    r"|criterion(?: +(?:collection|edition))?|imax(?: +(?:edition|enhanced))?|open +matte|full +movie|hd|1080|2160|proper|repack|rerip|multi|dual +audio",
+    r"|criterion(?: +(?:collection|edition))?|imax(?: +(?:edition|enhanced))?|open +matte|proper|repack|rerip|multi|dual +audio",
     r")[)\]} ]*$"
+);
+
+// Behind a name without a year. In front of one, a number is a part of the name.
+pattern!(
+    LAST_WORDS,
+    r"[-(\[{ ]+(?:full +movie|hd|1080|2160)[)\]} ]*$"
 );
 
 pattern!(YEARS, r"\b(18[89]\d|19\d\d|20\d\d)\b");
@@ -415,7 +421,10 @@ fn split(text: &str, this_year: i32) -> Name {
     }
     let mut name = clean(&name, is_cut);
     // The name is in front of the edition. Without a year, the edition alone is no name.
-    while let Some(found) = EDITION.find(&name) {
+    while let Some(found) = EDITION
+        .find(&name)
+        .or_else(|| LAST_WORDS.find(&name).filter(|_| year.is_none()))
+    {
         if !has_word(&name[..found.start()]) && year.is_some() {
             break;
         }
@@ -601,6 +610,9 @@ mod tests {
         ("The.Matrix.1999.1080.mkv", "The Matrix", 1999, 0, 0),
         ("the matrix 1999 full movie hd.mp4", "the matrix", 1999, 0, 0),
         ("The Matrix (HD).mp4", "The Matrix", 0, 0, 0),
+        ("The Matrix 1080.mkv", "The Matrix", 0, 0, 0),
+        ("Number 1080 (1999).mkv", "Number 1080", 1999, 0, 0),
+        ("THX 2160 HD (1999).mkv", "THX 2160 HD", 1999, 0, 0),
         ("Movie Title.2010.1080p.BluRay.mkv", "Movie Title", 2010, 0, 0),
         ("Sneakers.1992.mkv", "Sneakers", 1992, 0, 0),
         // Editions are the same film.
