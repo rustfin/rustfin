@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1
  */
 import type { ConversionReason } from './conversionReason';
+import type { ErrorCode } from './errorCode';
 import type { PlaybackEnding } from './playbackEnding';
 import type { PlaybackWay } from './playbackWay';
 
@@ -18,6 +19,7 @@ export interface MyPlayback {
   on_chromecast: boolean;
   /** Why it is converted. Empty for `as_is`. */
   reasons: ConversionReason[];
+  refused?: ErrorCode | null;
   /** Milliseconds since 1970. */
   started_at: number;
   title_id: string;

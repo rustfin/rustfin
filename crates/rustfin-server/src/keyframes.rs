@@ -6,13 +6,15 @@
 //! file, lists at most `MOST_KEYFRAMES`, and believes nothing before ffprobe has found the same ones.
 
 use std::{
-    collections::VecDeque, fs::File, io, os::unix::fs::FileExt, process::Stdio, time::Duration,
+    collections::VecDeque, fs::File, io, os::unix::fs::FileExt, process::Stdio, sync::Arc,
+    time::Duration,
 };
 
 use data_encoding::HEXLOWER;
 use sqlx::types;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, BufReader},
+    sync::{Mutex, OwnedMutexGuard},
     task::spawn_blocking,
     time::timeout,
 };
@@ -34,6 +36,8 @@ const MOST_STEPS: usize = 10_000;
 const LONGEST_GAP: i64 = 12 * SECOND;
 /// Some players never start when there is no picture for longer. Converting shows the first one from the start.
 const LATEST_START: i64 = SECOND / 2;
+/// How many files are looked into at once, whoever asks: each takes up to `LARGEST_INDEX` and `LOOK_MEMORY`.
+const AT_ONCE: usize = 4;
 const LOOK_TIME: Duration = Duration::from_secs(10);
 const LOOK_MEMORY: u64 = 256 * 1024 * 1024;
 /// How many keyframes ffprobe looks at beside the first, and how much of each.
@@ -44,10 +48,56 @@ const ROUNDING: i64 = 1_000;
 /// A film that says it is there after more than 30 years says nonsense, and sums with it would not fit.
 const LATEST: i64 = 1_000_000_000 * SECOND;
 
+/// In `Conversions`. Each file has its own one of them, so whoever asks for the same file waits for the first, and
+/// then finds what that one has kept.
+// ponytail: two files can wait for each other while another turn is free. And a disk that hangs keeps a turn. More
+// of them if that ever takes long.
+pub type Turns = [Arc<Mutex<()>>; AT_ONCE];
+
+async fn turn(app: &App, file: &TitleFile) -> OwnedMutexGuard<()> {
+    let sum: usize = file.id.bytes().map(usize::from).sum();
+    let turn = &app.conversions.index_turns[sum % AT_ONCE];
+    turn.clone().lock_owned().await
+}
+
 /// The keyframes at which a file is cut in parts, in microseconds from its start. The first part has all before the
 /// second one, and the first number says when its picture begins. None: it has to be converted.
 /// Found the first time that someone plays it, and then kept in `files.keyframes`.
 pub async fn cuts(app: &App, file: &TitleFile) -> sqlx::Result<Option<Vec<i64>>> {
+    if let Some(known) = known_cuts(app, file).await? {
+        return Ok(Some(known).filter(|cuts| !cuts.is_empty()));
+    }
+    let turn = turn(app, file).await;
+    // Someone else can have found them by now.
+    if let Some(known) = known_cuts(app, file).await? {
+        return Ok(Some(known).filter(|cuts| !cuts.is_empty()));
+    }
+    let (app, file) = (app.clone(), file.clone());
+    to_the_end(turn, async move {
+        let cuts = match find(&app, &file).await? {
+            Ok(cuts) => cuts,
+            Err(error) => {
+                // It can be the disk, so nothing is kept.
+                tracing::warn!(%error, title = file.title_id, "can't read the index of a title's file");
+                return Ok(None);
+            }
+        };
+        // Not if a look has found another version of the file in the meantime.
+        sqlx::query("UPDATE files SET keyframes = ? WHERE id = ? AND size = ? AND modified_at = ?")
+            // None at all: it was looked at, and can't be cut.
+            .bind(types::Json(cuts.as_deref().unwrap_or_default()))
+            .bind(&file.id)
+            .bind(file.size)
+            .bind(file.modified_at)
+            .execute(&app.db)
+            .await?;
+        Ok(cuts)
+    })
+    .await
+}
+
+/// What `cuts` has kept. Empty: it can't be cut.
+async fn known_cuts(app: &App, file: &TitleFile) -> sqlx::Result<Option<Vec<i64>>> {
     let known: Option<Option<types::Json<Vec<i64>>>> =
         sqlx::query_scalar("SELECT keyframes FROM files WHERE id = ?")
             .bind(&file.id)
@@ -60,46 +110,28 @@ pub async fn cuts(app: &App, file: &TitleFile) -> sqlx::Result<Option<Vec<i64>>>
             && cuts.is_sorted_by(|a, b| a < b)
             && cuts.last().copied() < end
     };
-    if let Some(Some(types::Json(cuts))) = known
-        && is_good(&cuts)
-    {
-        return Ok(Some(cuts).filter(|cuts| !cuts.is_empty()));
-    }
-    let (app, file) = (app.clone(), file.clone());
-    to_the_end(async move {
-        let cuts = match find(&app, &file).await? {
-            Ok(cuts) => cuts,
-            Err(error) => {
-                // It can be the disk, so nothing is kept.
-                tracing::warn!(%error, title = file.title_id, "can't read the index of a title's file");
-                return Ok(None);
-            }
-        };
-        sqlx::query("UPDATE files SET keyframes = ? WHERE id = ?")
-            // None at all: it was looked at, and can't be cut.
-            .bind(types::Json(cuts.as_deref().unwrap_or_default()))
-            .bind(&file.id)
-            .execute(&app.db)
-            .await?;
-        Ok(cuts)
-    })
-    .await
+    Ok(known.flatten().map(|cuts| cuts.0).filter(is_good))
 }
 
 /// Goes on when whoever asked gives up, as after the time limit of a request. The next one finds what this keeps,
-/// and doesn't begin again.
+/// and doesn't begin again. The turn is over when the work is, and not before.
 async fn to_the_end<T: Send + 'static>(
+    turn: OwnedMutexGuard<()>,
     work: impl Future<Output = sqlx::Result<T>> + Send + 'static,
 ) -> sqlx::Result<T> {
-    let done = tokio::spawn(work).await;
-    done.map_err(|error| sqlx::Error::Io(io::Error::other(error)))?
+    let done = tokio::spawn(async move {
+        let _turn = turn;
+        work.await
+    });
+    done.await
+        .map_err(|error| sqlx::Error::Io(io::Error::other(error)))?
 }
 
 async fn find(app: &App, file: &TitleFile) -> sqlx::Result<io::Result<Option<Vec<i64>>>> {
     let (Some(video), Some(duration)) = (file.tracks().video, file.duration_ms) else {
         return Ok(Ok(None));
     };
-    let film = match titles::open_path(app, &file.library_id, &file.path).await? {
+    let film = match titles::open_again(app, file).await? {
         Ok(film) => film,
         Err(error) => return Ok(Err(error)),
     };
@@ -125,20 +157,23 @@ async fn find(app: &App, file: &TitleFile) -> sqlx::Result<io::Result<Option<Vec
 /// How long the first sound of a film goes on, in microseconds. As long as the film, if it stops less than a second
 /// sooner. Found the first time that someone plays it, and then kept in `files.sound_ms`.
 pub async fn sound_length(app: &App, file: &TitleFile, film_length: i64) -> sqlx::Result<i64> {
-    let known: Option<Option<i64>> = sqlx::query_scalar("SELECT sound_ms FROM files WHERE id = ?")
-        .bind(&file.id)
-        .fetch_optional(&app.db)
-        .await?;
-    if let Some(Some(known)) = known {
-        return Ok(known.saturating_mul(1000).clamp(0, film_length));
-    }
-    let film = titles::open_path(app, &file.library_id, &file.path).await?;
-    let (Ok(film), Some(sound)) = (film, file.tracks().sound().map(|sound| sound.index)) else {
+    let Some(sound) = file.tracks().sound().map(|sound| sound.index) else {
         return Ok(film_length);
     };
+    if let Some(known) = known_sound_length(app, file, film_length).await? {
+        return Ok(known);
+    }
+    let turn = turn(app, file).await;
+    if let Some(known) = known_sound_length(app, file, film_length).await? {
+        return Ok(known);
+    }
     let (app, file) = (app.clone(), file.clone());
-    to_the_end(async move {
-        let found = match find_sound_length(&app, &film, sound, film_length).await {
+    to_the_end(turn, async move {
+        let found = match titles::open_again(&app, &file).await? {
+            Ok(film) => find_sound_length(&app, &film, sound, film_length).await,
+            Err(error) => Err(error),
+        };
+        let found = match found {
             Ok(found) => found,
             Err(error) => {
                 // It can be the disk, so nothing is kept.
@@ -146,14 +181,29 @@ pub async fn sound_length(app: &App, file: &TitleFile, film_length: i64) -> sqlx
                 return Ok(film_length);
             }
         };
-        sqlx::query("UPDATE files SET sound_ms = ? WHERE id = ?")
+        sqlx::query("UPDATE files SET sound_ms = ? WHERE id = ? AND size = ? AND modified_at = ?")
             .bind(found / 1000)
             .bind(&file.id)
+            .bind(file.size)
+            .bind(file.modified_at)
             .execute(&app.db)
             .await?;
         Ok(found)
     })
     .await
+}
+
+async fn known_sound_length(
+    app: &App,
+    file: &TitleFile,
+    film_length: i64,
+) -> sqlx::Result<Option<i64>> {
+    let known: Option<Option<i64>> = sqlx::query_scalar("SELECT sound_ms FROM files WHERE id = ?")
+        .bind(&file.id)
+        .fetch_optional(&app.db)
+        .await?;
+    let known = known.flatten();
+    Ok(known.map(|known| known.saturating_mul(1000).clamp(0, film_length)))
 }
 
 // ponytail: it takes 2 seconds without any sound data for the end when there is none in the last 5 seconds of the
@@ -446,25 +496,26 @@ fn list_mp4(film: &File, stream: usize) -> io::Result<Option<Vec<i64>>> {
     let length = film.metadata()?.len();
     let mut at = 0;
     for _ in 0..MOST_STEPS {
-        if at + 8 > length {
+        let left = length.saturating_sub(at);
+        if left < 8 {
             return Ok(None);
         }
-        let mut head = read(film, at, 16.min(length - at))?;
+        let mut head = read(film, at, 16.min(left))?;
         head.resize(16, 0);
         let (size, before) = match number(&head[..4]) {
             // The last one.
-            0 => (length - at, 8),
+            0 => (left, 8),
             1 => (number(&head[8..]), 16),
             size => (size, 8),
         };
-        if size < before {
+        if !(before..=left).contains(&size) {
             return Err(nonsense());
         }
         if &head[4..8] == b"moov" {
             let index = read(film, at + before, size - before)?;
             return Ok(times_in_moov(&index, stream));
         }
-        at = at.checked_add(size).ok_or_else(nonsense)?;
+        at += size;
     }
     Ok(None)
 }
@@ -489,7 +540,8 @@ fn times_in_moov(index: &[u8], stream: usize) -> Option<Vec<i64>> {
         let picture = number(keyframe).checked_sub(1)?;
         let (time, _) = lengths.at(picture)?;
         let (_, later) = later.at(picture).unwrap_or_default();
-        let shown = i64::try_from(time).ok()? + i64::from(later as u32 as i32);
+        let shown = i64::try_from(time).ok()?;
+        let shown = shown.checked_add(i64::from(later as u32 as i32))?;
         times.push(to_micros(shown, per_second)?);
     }
     Some(times)
@@ -670,17 +722,14 @@ fn times_in_cues(info: &[u8], tracks: &[u8], cues: &[u8], stream: usize) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-        path::Path,
-    };
+    use std::{fs, path::Path};
 
     use serde_json::{Value, json};
-    use tokio::time::sleep;
+    use tempfile::TempDir;
+    use tokio::{task::JoinHandle, time::sleep};
 
     use super::*;
-    use crate::testing::{self, TestServer, look_into, run_ffmpeg};
+    use crate::testing::{TestServer, look_into, run_ffmpeg};
 
     /// Two minutes with a keyframe every 2.5 seconds, and more sound tracks than one.
     fn film(path: &Path, more: &[&str]) {
@@ -826,57 +875,130 @@ mod tests {
         }
     }
 
+    /// With so many files to ask about, and an ffprobe that says each time that it was asked, and then waits for a
+    /// file `go`.
+    async fn slow_server(films: usize) -> (TempDir, TestServer, Vec<TitleFile>) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("film.mkv");
+        film(&path, &[]);
+        let mut server = TestServer::with_ffmpeg().await;
+        let script = "case \"$*\" in *read_intervals*)\necho >>\"$home/asked\"\n\
+             while [ ! -e \"$home/go\" ]; do sleep 0.01; done\nesac\nexec \"$real\" \"$@\"";
+        server.use_script(folder.path(), "ffprobe", script).await;
+        let library = server.add_library(&server.admin().await, "Films").await;
+        let bytes = fs::read(&path).unwrap();
+        let mut files = Vec::new();
+        for film in 0..films {
+            let (name, about) = (format!("film {film}"), look_into(&path).await);
+            server.add_film(&library, &name, None, &bytes, about).await;
+            let mut db = server.app.db.acquire().await.unwrap();
+            files.append(&mut titles::files_of(&mut db, &[&name]).await.unwrap());
+        }
+        (folder, server, files)
+    }
+
+    fn asked(folder: &TempDir) -> usize {
+        fs::read(folder.path().join("asked")).map_or(0, |asked| asked.len())
+    }
+
+    /// It hangs here when it fails.
+    async fn until(mut is_so: impl AsyncFnMut() -> bool) {
+        while !is_so().await {
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn is_kept(server: &TestServer, what: &str) -> bool {
+        let is_kept = format!("SELECT {what} IS NOT NULL FROM files");
+        let is_kept = sqlx::query_scalar(sqlx::AssertSqlSafe(is_kept));
+        is_kept.fetch_one(&server.app.db).await.unwrap()
+    }
+
+    fn ask(server: &TestServer, what: &str, file: &TitleFile) -> JoinHandle<()> {
+        let (app, file, is_index) = (server.app.clone(), file.clone(), what == "keyframes");
+        tokio::spawn(async move {
+            if is_index {
+                cuts(&app, &file).await.unwrap();
+            } else {
+                sound_length(&app, &file, 120 * SECOND).await.unwrap();
+            }
+        })
+    }
+
     /// A disk can take longer than a request may. Then the next one would begin again, and never get further.
     #[tokio::test]
     async fn what_someone_gave_up_waiting_for_is_kept_for_the_next() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = |name: &str| folder.path().join(name);
-        film(&path("film.mkv"), &[]);
-        let real = testing::ffmpeg();
-        symlink(&real, path("ffmpeg")).unwrap();
-        let script = format!(
-            "#!/bin/sh\ncase \"$*\" in *read_intervals*)\n: >'{0}/asked'\n\
-             while [ ! -e '{0}/go' ]; do /bin/sleep 0.01; done\nesac\nexec '{1}' \"$@\"\n",
-            folder.path().display(),
-            real.with_file_name("ffprobe").display(),
-        );
-        fs::write(path("ffprobe"), script).unwrap();
-        fs::set_permissions(path("ffprobe"), fs::Permissions::from_mode(0o755)).unwrap();
-        let slow = testing::find_ffmpeg(&path("ffmpeg")).await;
-        let server = TestServer::with_this_ffmpeg(slow).await;
-        let library = server.add_library(&server.admin().await, "Films").await;
-        let bytes = fs::read(path("film.mkv")).unwrap();
-        let about = look_into(&path("film.mkv")).await;
-        server.add_film(&library, "film", None, &bytes, about).await;
-        let mut db = server.app.db.acquire().await.unwrap();
-        let file = titles::files_of(&mut db, &["film"])
-            .await
-            .unwrap()
-            .remove(0);
-        drop(db);
+        let (folder, server, files) = slow_server(1).await;
         for what in ["keyframes", "sound_ms"] {
-            let (app, file) = (server.app.clone(), file.clone());
-            let asks = tokio::spawn(async move {
-                match what {
-                    "keyframes" => cuts(&app, &file).await.map(drop),
-                    _ => sound_length(&app, &file, 120 * SECOND).await.map(drop),
-                }
-            });
-            // It hangs here when it fails.
-            while !path("asked").exists() {
-                sleep(Duration::from_millis(5)).await;
-            }
+            let asks = ask(&server, what, &files[0]);
+            until(async || asked(&folder) > 0).await;
             asks.abort();
             assert!(asks.await.unwrap_err().is_cancelled());
-            fs::write(path("go"), "").unwrap();
-            let is_kept = format!("SELECT {what} IS NOT NULL FROM files");
-            let is_kept = || sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(is_kept.clone()));
-            while !is_kept().fetch_one(&server.app.db).await.unwrap() {
-                sleep(Duration::from_millis(5)).await;
-            }
-            fs::remove_file(path("go")).unwrap();
-            fs::remove_file(path("asked")).unwrap();
+            fs::write(folder.path().join("go"), "").unwrap();
+            until(async || is_kept(&server, what).await).await;
+            fs::remove_file(folder.path().join("go")).unwrap();
+            fs::remove_file(folder.path().join("asked")).unwrap();
         }
+    }
+
+    /// A look finds another version of the file while this one is read.
+    #[tokio::test]
+    async fn what_was_found_in_an_older_version_of_a_file_is_not_kept() {
+        let (folder, server, files) = slow_server(1).await;
+        for what in ["keyframes", "sound_ms"] {
+            let asks = ask(&server, what, &files[0]);
+            until(async || asked(&folder) > 0).await;
+            sqlx::raw_sql("UPDATE files SET size = size + 1")
+                .execute(&server.app.db)
+                .await
+                .unwrap();
+            fs::write(folder.path().join("go"), "").unwrap();
+            asks.await.unwrap();
+            assert!(!is_kept(&server, what).await, "{what}");
+            sqlx::raw_sql("UPDATE files SET size = size - 1")
+                .execute(&server.app.db)
+                .await
+                .unwrap();
+            ask(&server, what, &files[0]).await.unwrap();
+            assert!(is_kept(&server, what).await, "{what}");
+            fs::remove_file(folder.path().join("go")).unwrap();
+            fs::remove_file(folder.path().join("asked")).unwrap();
+        }
+    }
+
+    /// Someone starts many films that nobody has played before, each of them three times, and gives up on some.
+    #[tokio::test]
+    async fn only_a_few_files_are_looked_into_at_once_and_each_only_once() {
+        let (folder, server, files) = slow_server(2 * AT_ONCE).await;
+        let turns = &server.app.conversions.index_turns;
+        let has_all = async |count: usize| {
+            // Each one that waits for a turn or has it holds on to it.
+            until(async || turns.iter().map(Arc::strong_count).sum::<usize>() == AT_ONCE + count)
+                .await;
+        };
+        let mut asks = Vec::new();
+        for file in files.iter().chain(&files).chain(&files) {
+            asks.push(ask(&server, "keyframes", file));
+        }
+        has_all(6 * AT_ONCE).await;
+        until(async || asked(&folder) >= AT_ONCE).await;
+        assert_eq!(asked(&folder), AT_ONCE);
+        // Whoever gives up doesn't make place for more, as long as the work for them goes on.
+        for asks in asks.drain(..) {
+            asks.abort();
+            let _ = asks.await;
+        }
+        has_all(AT_ONCE).await;
+        for file in files.iter().chain(&files) {
+            asks.push(ask(&server, "keyframes", file));
+        }
+        has_all(5 * AT_ONCE).await;
+        assert_eq!(asked(&folder), AT_ONCE);
+        fs::write(folder.path().join("go"), "").unwrap();
+        for asks in asks {
+            asks.await.unwrap();
+        }
+        assert_eq!(asked(&folder), files.len());
     }
 
     /// Whatever is in the file: an answer or an error, and never more memory than `LARGEST_INDEX`.
@@ -919,6 +1041,18 @@ mod tests {
             .set_len(1 << 42)
             .unwrap();
         assert!(list(&File::open(&path).unwrap(), 0).is_err());
+        // Something before the index that says it is larger than any file, and one that only goes on after the end.
+        for size in [u64::MAX, u64::MAX - 7, 1 << 63, 100] {
+            let film = [
+                b"\0\0\0\x01free",
+                &size.to_be_bytes()[..],
+                b"\0\0\0\x08moov",
+            ]
+            .concat();
+            fs::write(&path, film).unwrap();
+            let found = list(&File::open(&path).unwrap(), 0);
+            assert!(is_nonsense(&found.unwrap_err()), "{size}");
+        }
     }
 
     /// Lists that name themselves and each other, and claim to be large.
@@ -967,13 +1101,20 @@ mod tests {
             let size = (inside.len() as u32 + 8).to_be_bytes();
             [&size, &name[..], &inside].concat()
         };
-        let index = |count: u32| {
-            let rows: Vec<u8> = (1..=count).flat_map(u32::to_be_bytes).collect();
-            let count = &count.to_be_bytes()[..];
-            let (none, each) = (&[0; 4][..], &1_u32.to_be_bytes()[..]);
-            let keyframes = one(b"stss", &[none, count, &rows]);
-            let lengths = one(b"stts", &[none, each, count, each]);
-            let tables = one(b"minf", &[&one(b"stbl", &[&keyframes, &lengths])]);
+        let index = |keyframes: &[u32], lengths: &[u32], later: &[u32]| {
+            // How many rows there are, and then what is in them.
+            let table = |name, numbers: &[u32], in_row: u32| {
+                let rows = [0, numbers.len() as u32 / in_row];
+                let numbers = rows.iter().chain(numbers);
+                let bytes: Vec<u8> = numbers.flat_map(|number| number.to_be_bytes()).collect();
+                one(name, &[&bytes])
+            };
+            let tables = [
+                table(b"stss", keyframes, 1),
+                table(b"stts", lengths, 2),
+                table(b"ctts", later, 2),
+            ];
+            let tables = one(b"minf", &[&one(b"stbl", &[&tables.concat()])]);
             let head = one(b"mdhd", &[&[0; 12], &1000_u32.to_be_bytes(), &[0; 8]]);
             one(
                 b"moov",
@@ -982,7 +1123,8 @@ mod tests {
         };
         let path = folder.path().join("many.mp4");
         for (count, is_taken) in [(1000, true), (MOST_KEYFRAMES as u32 + 1, false)] {
-            fs::write(&path, index(count)).unwrap();
+            let all: Vec<u32> = (1..=count).collect();
+            fs::write(&path, index(&all, &[count, 1], &[])).unwrap();
             let found = list(&File::open(&path).unwrap(), 0);
             assert_eq!(
                 found.is_ok_and(|times| times.is_some()),
@@ -990,5 +1132,11 @@ mod tests {
                 "{count}"
             );
         }
+        // Shown later than any time that there is.
+        let lengths = [1 << 31, u32::MAX, 2, 1 << 30];
+        let film = index(&[(1 << 31) + 2], &lengths, &[u32::MAX, i32::MAX as u32]);
+        fs::write(&path, film).unwrap();
+        let found = list(&File::open(&path).unwrap(), 0);
+        assert!(found.unwrap().is_none());
     }
 }

@@ -143,6 +143,9 @@ pub struct TitleFile {
     pub title_id: String,
     pub library_id: String,
     pub path: String,
+    /// With `modified_at`: which version of the file all of this is about.
+    pub size: i64,
+    pub modified_at: i64,
     pub container: Option<String>,
     pub duration_ms: Option<i64>,
     tracks: Option<String>,
@@ -183,7 +186,7 @@ impl TitleFile {
 
 pub async fn files_of(db: &mut SqliteConnection, titles: &[&str]) -> sqlx::Result<Vec<TitleFile>> {
     sqlx::query_as(
-        "SELECT id, title_id, library_id, path, container, duration_ms, tracks, broken IS NOT NULL AS is_broken,
+        "SELECT id, title_id, library_id, path, size, modified_at, container, duration_ms, tracks, broken IS NOT NULL AS is_broken,
              (library_id, folder) IN (SELECT library_id, path FROM library_folders
                  WHERE confirmed AND offline_since IS NULL) AS is_ready
          FROM files WHERE missing_since IS NULL AND title_id IN (SELECT value FROM json_each(?))
@@ -261,6 +264,28 @@ pub async fn open_path(app: &App, library: &str, path: &str) -> sqlx::Result<io:
         Ok(file)
     });
     Ok(opened.await.map_err(io::Error::other).flatten())
+}
+
+/// As `open_path`, for a file that was read from the database a while ago. An error if it is of another title by
+/// now, or has something else in it: another film can be at its path since the last look.
+pub async fn open_again(app: &App, file: &TitleFile) -> sqlx::Result<io::Result<File>> {
+    let path: Option<String> = sqlx::query_scalar(
+        "SELECT path FROM files
+         WHERE id = ? AND title_id = ? AND size = ? AND modified_at = ? AND missing_since IS NULL",
+    )
+    .bind(&file.id)
+    .bind(&file.title_id)
+    .bind(file.size)
+    .bind(file.modified_at)
+    .fetch_optional(&app.db)
+    .await?;
+    match path {
+        Some(path) => open_path(app, &file.library_id, &path).await,
+        None => Ok(Err(io::Error::new(
+            ErrorKind::NotFound,
+            "it was removed, or changed since",
+        ))),
+    }
 }
 
 /// A path that leads to this open file and no other, for as long as it is open.
@@ -1076,6 +1101,36 @@ mod tests {
         assert!(!opens(&outside).await);
     }
 
+    #[tokio::test]
+    async fn a_file_that_is_another_one_by_now_isnt_opened_again() {
+        let server = TestServer::new().await;
+        let films = server.add_library(&server.admin().await, "Films").await;
+        for name in ["film", "other"] {
+            server.add_title(&films, name, None, b"film").await;
+        }
+        let mut db = server.app.db.acquire().await.unwrap();
+        let file = files_of(&mut db, &["film"]).await.unwrap().remove(0);
+        drop(db);
+        let opens = async || open_again(&server.app, &file).await.unwrap().is_ok();
+        assert!(opens().await);
+        for (change, back) in [
+            ("title_id = 'other'", "title_id = 'film'"),
+            ("size = size + 1", "size = size - 1"),
+            (
+                "modified_at = modified_at + 1",
+                "modified_at = modified_at - 1",
+            ),
+            ("missing_since = 1", "missing_since = NULL"),
+        ] {
+            for (change, expected) in [(change, false), (back, true)] {
+                let change = format!("UPDATE files SET {change} WHERE id = 'film'");
+                let change = sqlx::raw_sql(sqlx::AssertSqlSafe(change));
+                change.execute(&server.app.db).await.unwrap();
+                assert_eq!(opens().await, expected, "{back}");
+            }
+        }
+    }
+
     /// Between the look and the opening someone puts a link where the file was.
     #[tokio::test]
     async fn a_file_that_was_swapped_for_a_link_is_not_sent() {
@@ -1189,6 +1244,8 @@ mod tests {
                 title_id: "film".to_owned(),
                 library_id: films.clone(),
                 path: file.path.clone(),
+                size: 0,
+                modified_at: 0,
                 container: None,
                 duration_ms: None,
                 is_broken: false,

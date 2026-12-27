@@ -1880,9 +1880,13 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  *
  * With `hls`, the playlist has every part of the film from the start, so a player can go anywhere at once. A part
  * is made when a player asks for it, or a little before: the answer takes a moment then, at most 20 seconds. After
- * that, and when the player has asked for another place in the meantime, it is a 503: ask again. After a long pause
- * it can be a 409, when the server converts twice as many films as its limit says: try again later. Let only
- * one player at a time use the address, because each place that is asked for moves the conversion there.
+ * that, and when the player has asked for another place in the meantime, it is a 503: ask again. Let only one player
+ * at a time use the address, because each place that is asked for moves the conversion there.
+ *
+ * After about 90 seconds without a request the conversion ends, and the next request for a part starts it again. That
+ * can be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`
+ * when its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once
+ * there is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.
  *
  * With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
  * closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
@@ -1904,6 +1908,9 @@ const startPlayback = (newPlayback: NewPlayback, options?: CallOptions) =>
  * `renewPass`. `film_gone` is not the end either: ask again now and then. Once the film's files are back,
  * `ended` is null and the old address works again, or it is one of those two. After anything else, only start
  * again when the person asks for it. It is forgotten about 7 days after its last use.
+ *
+ * When `ended` is null and `refused` isn't, say why, and let the person try again: ask this again then, and once
+ * `refused` is null too, open the same address at the place where they were.
  * @summary Whether one of your playback sessions still goes on, and if not, why. From any of your devices.
  */
 const getPlayback = (id: string, options?: CallOptions) =>
