@@ -249,13 +249,13 @@ started=$("${as_admin[@]}" "$address/v1/me/playback" --json "{\"title_id\": \"$f
 jq -c 'del(.address)' <<<"$started"
 [ "$(jq -r .way <<<"$started")" = both ]
 playlist=$address$(jq -r .address <<<"$started")
-curl -fsS "$playlist" | grep -q '^3\.ts$'
+grep -q '^3\.ts$' <<<"$(curl -fsS "$playlist")"
 # The last one too, for which FFmpeg starts again.
 for part in 0 3; do
   curl -fsS -o "$dir/part" "${playlist%index.m3u8}$part.ts"
-  said=$(docker exec -i smoke ffprobe -v error -show_entries stream=codec_name -of csv=p=0 -f mpegts - <"$dir/part" | sort -u | tr '\n' ' ')
+  said=$(docker exec -i smoke ffprobe -v error -show_entries stream=codec_name -of csv=p=0 -f mpegts - <"$dir/part" | sort -u | xargs)
   echo "part $part: $said"
-  [ "$said" = "aac h264 " ]
+  [ "$said" = "aac h264" ]
 done
 "${as_admin[@]}" -X DELETE "$address/v1/me/playback/$(jq -r .id <<<"$started")"
 [ -z "$(docker exec smoke find /transcode -type f)" ]

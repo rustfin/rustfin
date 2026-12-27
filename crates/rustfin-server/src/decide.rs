@@ -45,7 +45,7 @@ pub enum ReasonCode {
     Hdr,
     /// The picture can't be cut in parts as it is.
     Keyframes,
-    /// The form of the sound, such as DTS.
+    /// The form of the sound, such as DTS, or that the film's own choice isn't the first in its file.
     SoundFormat,
 }
 
@@ -65,8 +65,8 @@ pub fn decide(tracks: &Tracks, container: &str, device: Device) -> (Way, Vec<Rea
     let mut reasons = tracks.video.as_ref().map_or_else(Vec::new, picture_reasons);
     let has_to_convert_picture = !reasons.is_empty();
     let is_mp4 = container.split(',').any(|name| name == "mp4");
-    let sound = tracks.audio.first().filter(|sound| !plays(sound));
-    reasons.extend(sound.map(sound_reason));
+    let sound = tracks.sound();
+    reasons.extend(sound.filter(|sound| !plays(sound)).map(sound_reason));
     if !is_mp4 {
         reasons.push(ReasonCode::Container.because(format!(
             "Browsers can't open {}.",
@@ -77,7 +77,13 @@ pub fn decide(tracks: &Tracks, container: &str, device: Device) -> (Way, Vec<Rea
         return (Way::Both, reasons);
     }
     if reasons.is_empty() {
-        return (Way::AsIs, reasons);
+        let first = tracks.audio.first();
+        if sound.map(|sound| sound.index) == first.map(|first| first.index) {
+            return (Way::AsIs, reasons);
+        }
+        reasons.push(ReasonCode::SoundFormat.because(
+            "The film has more than one sound track, and browsers would not play the main one.",
+        ));
     }
     // What a player gets then has no place to say these.
     if let Some(video) = &tracks.video
@@ -350,6 +356,20 @@ mod tests {
         ] {
             assert_eq!(way(container, change), expected);
         }
+        // The film's own choice counts, and browsers take the first.
+        let second = |tracks: &mut Tracks| {
+            let another = tracks.audio[0].clone();
+            tracks.audio.push(Audio {
+                index: 2,
+                ..another
+            });
+        };
+        assert_eq!(way(MP4, second), (AsIs, vec![]));
+        let chosen = |tracks: &mut Tracks| {
+            second(tracks);
+            tracks.audio[1].is_default = true;
+        };
+        assert_eq!(way(MP4, chosen), (Sound, vec![SoundFormat]));
         let silent = |tracks: &mut Tracks| tracks.audio.clear();
         assert_eq!(way(MP4, silent), (AsIs, vec![]));
         assert_eq!(way("mpegts", silent), (Sound, vec![Container]));

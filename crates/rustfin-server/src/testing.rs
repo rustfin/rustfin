@@ -14,6 +14,7 @@ use axum::{
     http::{HeaderMap, Method, Request},
 };
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 use crate::{
@@ -22,7 +23,7 @@ use crate::{
     convert::Conversions,
     db::random_id,
     ffmpeg::Ffmpeg,
-    probe::{Audio, Tracks, Video},
+    probe::{self, Audio, Tracks, Video},
     settings::{Http, Https, Settings},
     titles,
 };
@@ -71,64 +72,34 @@ pub fn run_ffmpeg(args: &[&str]) {
     assert!(output.status.success(), "{args:?}: {said}");
 }
 
-/// What ffprobe finds in a file that a test made.
-pub fn look_into(path: &Path) -> Film<'static> {
-    let mut command = std::process::Command::new(ffmpeg().with_file_name("ffprobe"));
-    command.args([
-        "-v",
-        "error",
-        "-of",
-        "json",
-        "-show_streams",
-        "-show_format",
-    ]);
-    let output = command.arg(path).output().unwrap();
-    let said: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let text = |of: &Value, name: &str| of[name].as_str().map(str::to_owned);
-    let whole = |of: &Value, name: &str| of[name].as_u64().unwrap_or_default() as u32;
-    let mut tracks = Tracks::default();
-    for stream in said["streams"].as_array().unwrap() {
-        let index = whole(stream, "index");
-        let codec = text(stream, "codec_name").unwrap();
-        let profile = text(stream, "profile");
-        if stream["codec_type"] == "audio" {
-            tracks.audio.push(Audio {
-                index,
-                codec,
-                profile,
-                channels: whole(stream, "channels"),
-                ..Audio::default()
-            });
-            continue;
-        }
-        let rate = text(stream, "avg_frame_rate").unwrap();
-        let (pictures, seconds) = rate.split_once('/').unwrap();
-        let rate = pictures.parse::<f64>().unwrap() / seconds.parse::<f64>().unwrap();
-        let turned = stream["side_data_list"][0]["rotation"].as_i64();
-        let order = text(stream, "field_order");
-        tracks.video = Some(Video {
-            index,
-            codec,
-            profile,
-            level: stream["level"].as_i64().map(|level| level as i32),
-            width: whole(stream, "width"),
-            height: whole(stream, "height"),
-            pixel_format: text(stream, "pix_fmt"),
-            is_interlaced: order.is_some_and(|order| order != "progressive" && order != "unknown"),
-            frames_per_second: Some(rate),
-            rotation: (-turned.unwrap_or_default()).rem_euclid(360) as u16,
-            pixel_shape: text(stream, "sample_aspect_ratio"),
-            color_transfer: text(stream, "color_transfer"),
-            color_primaries: text(stream, "color_primaries"),
-            color_space: text(stream, "color_space"),
-            dolby_vision_profile: None,
-        });
-    }
-    let seconds: f64 = text(&said["format"], "duration").unwrap().parse().unwrap();
+pub async fn find_ffmpeg(program: &Path) -> Arc<Ffmpeg> {
+    let mut settings = settings(Path::new("/nowhere"), &Http::default());
+    settings.ffmpeg_path = Some(program.to_owned());
+    let found = Ffmpeg::find(&settings).await;
+    assert_eq!(found.problem(), None);
+    found.into()
+}
+
+/// The program that the tests use, checked once for all of them.
+async fn found_ffmpeg() -> Arc<Ffmpeg> {
+    static FOUND: OnceCell<Arc<Ffmpeg>> = OnceCell::const_new();
+    FOUND
+        .get_or_init(async || find_ffmpeg(&ffmpeg()).await)
+        .await
+        .clone()
+}
+
+/// What a look through a library finds in a file that a test made.
+pub async fn look_into(path: &Path) -> Film<'static> {
+    let film = std::fs::File::open(path).unwrap();
+    let found = probe::look_into(&*found_ffmpeg().await, film, probe::LONGEST).await;
+    let Ok(inside) = found.unwrap() else {
+        panic!("ffprobe can't read {}", path.display());
+    };
     Film {
-        container: text(&said["format"], "format_name").unwrap().leak(),
-        duration_ms: Some((seconds * 1000.0).round() as i64),
-        tracks,
+        container: inside.container.leak(),
+        duration_ms: inside.duration_ms,
+        tracks: *inside.tracks,
         broken: None,
     }
 }
@@ -318,6 +289,15 @@ impl TestServer {
     /// The settings of HTTPS. They count from `start_again` on.
     pub fn https(&mut self) -> &mut Https {
         &mut self.settings.https
+    }
+
+    /// With an FFmpeg from `find_ffmpeg`.
+    pub async fn with_this_ffmpeg(ffmpeg: Arc<Ffmpeg>) -> Self {
+        let mut server = Self::with_ffmpeg().await;
+        server.app.ffmpeg = ffmpeg;
+        let (db, app) = (server.app.db.clone(), server.app.clone());
+        server.router = crate::http::router(db, app, Vec::new());
+        server
     }
 
     /// Makes a backup and returns its name.

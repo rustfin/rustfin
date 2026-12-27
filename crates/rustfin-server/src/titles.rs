@@ -137,7 +137,7 @@ pub enum CanPlay {
 }
 
 /// A file of a title that wasn't gone at the last look.
-#[derive(FromRow)]
+#[derive(Clone, FromRow)]
 pub struct TitleFile {
     pub id: String,
     pub title_id: String,

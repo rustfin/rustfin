@@ -709,20 +709,24 @@ async fn no_conversion_outlives_the_server() {
     let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ffmpeg/ffmpeg");
     let media = TempDir::new().unwrap();
     let film = media.path().canonicalize().unwrap().join("film.mp4");
-    // It takes many seconds to convert, so that a busy machine has the time to stop FFmpeg on the way.
-    let made = Command::new(&ffmpeg)
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=s=480x270:r=24:d=600",
-        ])
-        .args(["-c:v", "mpeg4", "-q:v", "9"])
-        .arg(&film)
-        .status();
-    assert!(made.unwrap().success(), "run scripts/ffmpeg.sh first");
+    // It takes many seconds to convert, so that a busy machine has the time to stop FFmpeg on the way. 10 seconds,
+    // 60 times.
+    let short = media.path().join("short.mp4");
+    let make = |from: &[&str], file: &Path| {
+        let made = Command::new(&ffmpeg)
+            .args(["-v", "error"])
+            .args(from)
+            .arg(file)
+            .status();
+        assert!(made.unwrap().success(), "run scripts/ffmpeg.sh first");
+    };
+    let pattern = "testsrc2=s=480x270:r=24:d=10";
+    make(
+        &["-f", "lavfi", "-i", pattern, "-c:v", "mpeg4", "-q:v", "9"],
+        &short,
+    );
+    let short = short.to_str().unwrap();
+    make(&["-stream_loop", "59", "-i", short, "-c", "copy"], &film);
     let start = || {
         let port = free_port();
         let mut command = rustfin(dir.path(), port);

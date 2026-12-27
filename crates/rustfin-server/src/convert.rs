@@ -47,7 +47,7 @@ pub const PART: i64 = 4 * SECOND;
 /// Nobody films for longer than two days. The playlist of a file that says so would have no end.
 const LONGEST: i64 = 48 * 3600 * SECOND;
 /// One start of FFmpeg makes no more, because it gets the place of every cut as one argument.
-const MOST_PARTS: usize = 5000;
+const MOST_PARTS: usize = if cfg!(test) { 40 } else { 5000 };
 /// What AAC is made of: so many samples in a piece, at so many a second.
 const PIECE: i64 = 1024;
 const SAMPLES: i64 = 48_000;
@@ -61,9 +61,13 @@ const BEHIND: i64 = 60 * SECOND;
 const NEAR: usize = 3;
 /// Nobody has asked for a part for so long: the viewer paused, or is gone. The next request starts it again.
 const UNUSED: i64 = 90 * clock::SECOND;
-/// How often a conversion looks whether its pass still works.
-const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// How often a conversion looks whether its pass still works. Tests wait for it by the real clock.
+const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 3000 });
+/// Someone waits, and FFmpeg has made nothing for so long: it hangs, or this computer is far too slow for the film.
+const STUCK: i64 = 60 * clock::SECOND;
+/// How long FFmpeg gets to end after it was killed, and by itself after the last it said.
 const LONGEST_END: Duration = Duration::from_secs(1);
+const LONGEST_GOODBYE: Duration = Duration::from_secs(10);
 /// To start converting there has to be room for a few films at once, and for all else that is on the disk.
 const ROOM: u64 = 2 * 1024 * 1024 * 1024;
 /// With less, it was the disk when FFmpeg failed.
@@ -82,7 +86,10 @@ pub struct Plan {
 }
 
 enum Picture {
-    AsIs,
+    AsIs {
+        /// When the first one is shown. In many files that is a moment after the start.
+        begins: i64,
+    },
     Convert {
         rate: Rate,
         /// How many pictures the whole film has at that rate.
@@ -167,7 +174,7 @@ fn size(video: &Video) -> (u64, u64) {
     {
         width *= wide / high;
     }
-    if video.rotation % 180 != 0 {
+    if !video.rotation.is_multiple_of(180) {
         mem::swap(&mut width, &mut height);
     }
     let smaller = (1920.0 / width.max(height))
@@ -232,7 +239,7 @@ fn filters(video: &Video, (pictures, seconds): Rate) -> String {
 
 impl Plan {
     /// None: the file doesn't say what it takes, such as how long it is. `keyframes`: where the picture is cut when
-    /// it stays as it is. `sound_length`: see `keyframes::sound_length`.
+    /// it stays as it is, see `keyframes::cuts`. `sound_length`: see `keyframes::sound_length`.
     pub fn new(
         way: Way,
         tracks: &Tracks,
@@ -247,7 +254,7 @@ impl Plan {
             return None;
         }
         let as_is = |sound: &Audio| decide::plays(sound) && sound.channels <= 6;
-        let sound = match tracks.audio.first() {
+        let sound = match tracks.sound() {
             None => Sound::None,
             Some(sound) if way == Way::Sound && as_is(sound) && sound_length >= length => {
                 Sound::AsIs(sound.index)
@@ -261,8 +268,9 @@ impl Plan {
             Way::AsIs => return None,
             Way::Sound => {
                 let mut cuts = keyframes?;
+                let begins = mem::take(cuts.first_mut()?);
                 cuts.push(length);
-                (cuts, Picture::AsIs)
+                (cuts, Picture::AsIs { begins })
             }
             Way::Both => {
                 let rate = rate(video.frames_per_second);
@@ -300,17 +308,16 @@ impl Plan {
         self.cuts.len() - 1
     }
 
-    /// The part that FFmpeg says is ready, such as `12.ts,48.000000,52.021000`: its name, and from when to when it
-    /// goes. None: it says something else, or it couldn't write all of it. On a full disk it says that too.
-    fn ready(&self, line: &str) -> Option<usize> {
+    /// The part that FFmpeg says it has ended, such as `12.ts,48.000000,52.021000`: its name, and from when to when
+    /// it goes. And whether that is up to the next one. If not, only what FFmpeg does next shows whether the part is
+    /// whole. On a full disk it says the same of one that is cut off. But it counts up to the end of the last
+    /// picture, and a copied one can stay long after that, or end before the sound does.
+    fn ready(&self, line: &str) -> Option<(usize, bool)> {
         let mut values = line.split(',');
         let part = values.next()?.strip_suffix(".ts")?.parse().ok()?;
         let end: f64 = values.nth(1)?.parse().ok()?;
         let planned = *self.cuts.get(part + 1)?;
-        // Nobody knows how long a copied picture is at the end.
-        let is_open = part + 1 == self.parts() && matches!(self.picture, Picture::AsIs);
-        let is_whole = is_open || (end * SECOND as f64) as i64 >= planned - SECOND / 5;
-        is_whole.then_some(part)
+        Some((part, (end * SECOND as f64) as i64 >= planned - SECOND / 5))
     }
 
     /// The whole playlist: every part of the film, before any is made. So a player can go anywhere at once.
@@ -340,7 +347,7 @@ impl Plan {
             // The sound begins a little sooner, because a player gets the pictures sooner than they are shown.
             // Right before the keyframe. That would also do for the one before it, so the option below leaves out
             // what comes too early.
-            Picture::AsIs => (start - 1000, start - 1000, SECOND / 4),
+            Picture::AsIs { .. } => (start - 1000, start - 1000, SECOND / 4),
             Picture::Convert {
                 rate: (pictures, seconds),
                 is_searched,
@@ -387,7 +394,7 @@ impl Plan {
         add(&["-map", &format!("0:{}", self.video)]);
         let later = seconds(zero - from);
         match &self.picture {
-            Picture::AsIs => {
+            Picture::AsIs { .. } => {
                 add(&["-c:v", "copy", "-copypriorss:v", "0"]);
             }
             Picture::Convert {
@@ -467,8 +474,15 @@ impl Plan {
                 add(&["-max_interleave_delta", "0"]);
             }
         }
-        let next = first + 1..self.parts().min(first + MOST_PARTS);
-        let cuts: Vec<String> = next.map(|part| seconds(self.cuts[part] - zero)).collect();
+        // One more than it makes, because the next one shows that a part is whole.
+        let next = first + 1..self.parts().min(first + MOST_PARTS + 2);
+        // FFmpeg counts these from the first picture it gets. After a jump that is at the start.
+        let begins = match self.picture {
+            Picture::AsIs { begins } if first == 0 => begins,
+            _ => 0,
+        };
+        let next = next.map(|part| seconds(self.cuts[part] - zero - begins));
+        let cuts: Vec<String> = next.collect();
         add(&[
             "-output_ts_offset",
             &seconds(zero),
@@ -666,7 +680,8 @@ impl Conversions {
     }
 
     /// The conversion of this playback session, or a new one that starts with the first part that is asked for.
-    /// Also above the limit: whoever paused for long goes on with a film they were watching.
+    /// Also above the limit, because whoever paused for long goes on with a film they were watching. But only up to
+    /// twice as many, or one person with many paused films could take the whole computer.
     pub fn go_on(app: &App, film: Film) -> Result<(), Refusal> {
         Self::open_one(app, film, false)
     }
@@ -681,7 +696,8 @@ impl Conversions {
         if open.all.contains_key(&film.playback) {
             return Ok(());
         }
-        if is_new && open.all.len() >= conversions.most {
+        let most = conversions.most * if is_new { 1 } else { 2 };
+        if open.all.len() >= most {
             return Err(Refusal::TooMany);
         }
         let (send, messages) = mpsc::unbounded_channel();
@@ -806,15 +822,20 @@ struct Run {
     first: usize,
     /// The part that it makes now.
     next: usize,
+    /// It has ended this part, and that is whole if it goes on: see `Plan::ready`.
+    in_doubt: Option<usize>,
+    /// When it last made a part, or began to.
+    worked_at: i64,
     is_waiting: bool,
 }
 
 impl Run {
     /// Stops it or lets it go on. It holds its place without using the processor.
-    fn wait(&mut self, wait: bool) {
+    fn wait(&mut self, wait: bool, now: i64) {
         if self.is_waiting == wait {
             return;
         }
+        self.worked_at = now;
         // None once it has ended. Until then nothing else can have its number, because only `end_run` waits for it.
         if let Some(id) = self.program.id() {
             let signal = if wait { libc::SIGSTOP } else { libc::SIGCONT };
@@ -890,7 +911,7 @@ impl Work {
         }
     }
 
-    /// Whether anyone still needs this, and may have it.
+    /// Whether anyone still needs this, and may have it. And whether FFmpeg gets anywhere.
     async fn look(&mut self) -> Result<(), End> {
         self.waiting.retain(|wanted| !wanted.answer.is_closed());
         let is_unused = (self.app.clock.now() - self.asked_at).abs() >= UNUSED;
@@ -898,6 +919,11 @@ impl Work {
             || !playback::still_works(&self.app, &self.playback).await
         {
             return Err(End::Unneeded);
+        }
+        let now = self.app.clock.now();
+        let is_stuck = |run: &Run| (now - run.worked_at).abs() >= STUCK;
+        if !self.waiting.is_empty() && self.run.as_ref().is_some_and(is_stuck) {
+            return self.run_failed().await;
         }
         Ok(())
     }
@@ -1005,39 +1031,74 @@ impl Work {
             folder,
             first: part,
             next: part,
+            in_doubt: None,
+            worked_at: self.app.clock.now(),
             is_waiting: false,
         })
     }
 
-    /// FFmpeg says that a part is ready.
+    /// FFmpeg says that it has ended a part. Then the one before is whole in any case.
     async fn keep(&mut self, line: &str) -> Result<(), End> {
-        let (Some(run), Some(part)) = (&mut self.run, self.plan.ready(line)) else {
+        let (Some(run), Some((part, is_whole))) = (&mut self.run, self.plan.ready(line)) else {
             return Ok(());
         };
-        run.next = part + 1;
+        run.worked_at = self.app.clock.now();
+        let before = run.in_doubt.take();
+        run.in_doubt = (!is_whole).then_some(part);
         let had_places_to = run.first + MOST_PARTS;
-        let path = run.folder.join(format!("{part}.ts"));
-        self.has_failed = false;
-        if let Some(old) = self.parts.insert(part, path.clone()) {
-            remove(vec![old]).await;
+        let whole = before.into_iter().chain(is_whole.then_some(part));
+        let mut next = 0;
+        for part in whole {
+            self.hand_out(part).await;
+            next = part + 1;
         }
-        for wanted in self.waiting.extract_if(.., |wanted| wanted.part == part) {
-            let _ = wanted.answer.send(Some(path.clone()));
-        }
-        if part + 1 == had_places_to && part + 1 < self.plan.parts() {
-            // This one would never cut again.
-            return self.start(part + 1).await;
+        if next >= had_places_to && next < self.plan.parts() {
+            // This one would soon never cut again.
+            return self.start(next).await;
         }
         Ok(())
     }
 
-    /// Everything is made, or FFmpeg failed. Then it gets one new start for each part.
+    /// A part is ready.
+    async fn hand_out(&mut self, part: usize) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        run.next = part + 1;
+        let path = run.folder.join(format!("{part}.ts"));
+        self.has_failed = false;
+        for wanted in self.waiting.extract_if(.., |wanted| wanted.part == part) {
+            let _ = wanted.answer.send(Some(path.clone()));
+        }
+        if let Some(old) = self.parts.insert(part, path) {
+            remove(vec![old]).await;
+        }
+    }
+
+    /// Everything is made, or FFmpeg failed.
     async fn run_ended(&mut self) -> Result<(), End> {
-        let next = self.run.as_ref().map_or(0, |run| run.next);
-        self.end_run().await;
-        if next >= self.plan.parts() {
+        let Some(run) = &mut self.run else {
+            return Ok(());
+        };
+        let status = timeout(LONGEST_GOODBYE, run.program.wait()).await;
+        let is_good = matches!(status, Ok(Ok(status)) if status.success());
+        if let Some(part) = run.in_doubt.take().filter(|_| is_good) {
+            self.hand_out(part).await;
+        }
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.next >= self.plan.parts())
+        {
+            self.end_run().await;
             return Ok(());
         }
+        self.run_failed().await
+    }
+
+    /// FFmpeg can't make the next part. It gets one new start for each.
+    async fn run_failed(&mut self) -> Result<(), End> {
+        let next = self.run.as_ref().map_or(0, |run| run.next);
         let title = &self.file.title_id;
         let is_over = mem::replace(&mut self.has_failed, true);
         tracing::warn!(
@@ -1064,11 +1125,12 @@ impl Work {
         let Some(run) = &mut self.run else {
             return;
         };
+        let now = self.app.clock.now();
         let ahead = self.plan.cuts[run.next.min(self.plan.parts())] - self.plan.cuts[self.viewer];
         if ahead >= FAR_AHEAD {
-            run.wait(true);
+            run.wait(true, now);
         } else if ahead <= AHEAD {
-            run.wait(false);
+            run.wait(false, now);
         }
     }
 
@@ -1130,7 +1192,12 @@ fn ends_with_us(command: &mut tokio::process::Command) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, net::SocketAddr, panic::Location};
+    use std::{
+        collections::BTreeSet,
+        net::SocketAddr,
+        os::unix::fs::{PermissionsExt, symlink},
+        panic::Location,
+    };
 
     use axum::{
         body::{Body, Bytes, to_bytes},
@@ -1142,8 +1209,9 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::testing::{
-        self, Answer, TestServer, ffmpeg, look_into, run_ffmpeg, with_low_priority,
+    use crate::{
+        scan,
+        testing::{self, Answer, TestServer, ffmpeg, look_into, run_ffmpeg, with_low_priority},
     };
 
     /// How many black or white fields say the number of a picture.
@@ -1172,7 +1240,7 @@ mod tests {
                 name: "film.mkv",
                 size: "320x180",
                 rate: "24",
-                seconds: 25.4,
+                seconds: 13.4,
                 video: "null",
                 sound: Some((0.0, f64::MAX)),
                 how: &[],
@@ -1181,7 +1249,7 @@ mod tests {
     }
 
     impl Clip<'_> {
-        fn make(&self, folder: &Path) -> PathBuf {
+        async fn make(&self, folder: &Path) -> PathBuf {
             let path = folder.join(self.name);
             let (size, rate, seconds) = (self.size, self.rate, self.seconds);
             let mut picture = format!("color=c=0x303030:s={size}:r={rate}:d={seconds}");
@@ -1203,7 +1271,9 @@ mod tests {
             }
             args.extend(self.how);
             args.push(path.to_str().unwrap());
-            run_ffmpeg(&args);
+            let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+            let make = move || run_ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            spawn_blocking(make).await.unwrap();
             path
         }
     }
@@ -1218,9 +1288,6 @@ mod tests {
         "log-level=none",
     ];
 
-    /// The tests that convert take turns, because others beside them measure how long something takes.
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     /// `robin`, who plays the film.
     struct Player {
         server: TestServer,
@@ -1228,6 +1295,9 @@ mod tests {
         robin: String,
         /// Robin's account.
         account: String,
+        library: String,
+        /// The title that they play.
+        title: String,
         id: String,
         /// Of its playlist.
         address: String,
@@ -1246,33 +1316,51 @@ mod tests {
 
     impl Player {
         async fn new(film: &Path) -> Self {
-            let server = TestServer::with_ffmpeg().await;
+            Self::on(TestServer::with_ffmpeg().await, film).await
+        }
+
+        async fn on(server: TestServer, film: &Path) -> Self {
+            let mut player = Self::with_nothing(server).await;
+            let bytes = fs::read(film).unwrap();
+            let about = look_into(film).await;
+            let add = player
+                .server
+                .add_film(&player.library, "film", None, &bytes, about);
+            add.await;
+            player.play("film").await;
+            player
+        }
+
+        /// With an empty library.
+        async fn with_nothing(server: TestServer) -> Self {
             let admin = server.admin().await;
             let library = server.add_library(&admin, "Films").await;
             let account = server.add(&admin, "robin", "regular").await;
             let rights = json!({"libraries": [library]});
             server.change(&admin, &account, rights).await;
             let robin = server.sign_in("robin", testing::PASSWORD).await;
-            let bytes = fs::read(film).unwrap();
-            let about = look_into(film);
-            server.add_film(&library, "film", None, &bytes, about).await;
-            let mut player = Self {
+            Self {
                 server,
                 admin,
                 robin,
                 account,
+                library,
+                title: String::new(),
                 id: String::new(),
                 address: String::new(),
                 started: Value::Null,
-            };
-            let started = player.press_play().await;
+            }
+        }
+
+        async fn play(&mut self, title: &str) {
+            title.clone_into(&mut self.title);
+            let started = self.press_play().await;
             assert_eq!(started.status, 201, "{}", started.body);
-            player.watch(started.body);
-            player
+            self.watch(started.body);
         }
 
         async fn press_play(&self) -> Answer {
-            let film = json!({"title_id": "film"});
+            let film = json!({"title_id": self.title});
             let play = self.server.ask(&self.robin, "POST /v1/me/playback", film);
             play.await
         }
@@ -1281,6 +1369,12 @@ mod tests {
             let text = |name: &str| started[name].as_str().unwrap().to_owned();
             (self.id, self.address) = (text("id"), text("address"));
             self.started = started;
+        }
+
+        /// Why it is converted.
+        fn codes(&self) -> Vec<&str> {
+            let reasons = self.started["reasons"].as_array().unwrap().iter();
+            reasons.map(|is| is["code"].as_str().unwrap()).collect()
         }
 
         fn address_of(&self, part: usize) -> String {
@@ -1294,6 +1388,8 @@ mod tests {
         async fn part(&self, part: usize) -> Bytes {
             let (status, headers, body) = get(&self.server, &self.address_of(part)).await;
             assert_eq!(status, 200, "part {part}");
+            let has_title = body.windows(7).any(|seven| seven == b"Private");
+            assert!(!has_title, "nothing from inside the film goes along");
             assert_eq!(headers["content-type"], "video/mp2t");
             body
         }
@@ -1413,45 +1509,60 @@ mod tests {
         output.stdout
     }
 
-    fn see(part: &[u8]) -> Seen {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("part.ts");
-        fs::write(&path, part).unwrap();
-        let path = path.to_str().unwrap();
+    /// What ffprobe says about each piece in some parts, by the time of the film. The picture is always first.
+    fn list(path: &str, show: &str) -> Vec<(f64, Value)> {
         // A short one is too little to guess the format from.
-        let probe = |args: &[&str]| -> Value {
-            let args = [args, &["-of", "json", "-f", "mpegts", path]].concat();
-            let said = output(ffmpeg().with_file_name("ffprobe"), &args);
-            serde_json::from_slice(&said).unwrap()
-        };
-        let times = |of: &Value| -> Vec<f64> {
-            let all = of.as_array().unwrap().iter();
-            let times =
-                all.map(|one| one["pts_time"].as_str().unwrap().parse::<f64>().unwrap() - OFFSET);
-            times.collect()
-        };
-        let said = probe(&[
-            "-select_streams",
-            "v",
-            "-show_entries",
-            "frame=pts_time,width,height,key_frame",
-        ]);
-        let shown = times(&said["frames"]);
-        let frames = said["frames"].as_array().unwrap().iter();
-        let keyframes = frames.filter(|frame| frame["key_frame"] == 1).count();
-        let first = &said["frames"][0];
-        let size = (
-            first["width"].as_u64().unwrap(),
-            first["height"].as_u64().unwrap(),
-        );
-        let sound = probe(&["-select_streams", "a", "-show_entries", "packet=pts_time"]);
+        let args = ["-show_entries", show, "-of", "json", "-f", "mpegts", path];
+        let said = output(ffmpeg().with_file_name("ffprobe"), &args);
+        let said: Value = serde_json::from_slice(&said).unwrap();
+        let all = said.as_object().unwrap().values().find_map(Value::as_array);
+        let time = |one: &Value| one["pts_time"].as_str()?.parse::<f64>().ok();
+        let all = all.unwrap().iter();
+        all.map(|one| (time(one).unwrap() - OFFSET, one.clone()))
+            .collect()
+    }
+
+    /// Beside each other, because most of a test is this.
+    async fn see(parts: &[u8]) -> Seen {
+        let parts = parts.to_owned();
+        spawn_blocking(move || see_now(&parts)).await.unwrap()
+    }
+
+    fn see_now(parts: &[u8]) -> Seen {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        let (film, loud) = (path("part.ts"), path("sound"));
+        fs::write(&film, parts).unwrap();
+        let show = "frame=media_type,pts_time,width,height,key_frame:packet=codec_type,pts_time";
+        let (mut shown, mut sound, mut keyframes, mut size) = (Vec::new(), Vec::new(), 0, (0, 0));
+        for (time, one) in list(&film, show) {
+            if one["codec_type"] == "audio" {
+                sound.push(time);
+            } else if one["media_type"] == "video" {
+                shown.push(time);
+                keyframes += one["key_frame"].as_u64().unwrap() as usize;
+                let side = |name: &str| one[name].as_u64().unwrap();
+                size = (side("width"), side("height"));
+            }
+        }
 
         // One row of the fields, and one number for each.
         let small = format!("crop=iw:ih/8:0:ih/8,scale={BITS}:1:flags=area,format=gray");
         #[rustfmt::skip]
-        let pixels = output(ffmpeg(), &[
-            "-f", "mpegts", "-i", path, "-map", "0:v", "-vf", &small, "-fps_mode", "passthrough", "-f", "rawvideo", "-",
-        ]);
+        let mut args = vec![
+            "-copyts", "-f", "mpegts", "-i", &film, "-map", "0:v", "-vf", &small, "-fps_mode", "passthrough", "-f",
+            "rawvideo", "-",
+        ];
+        // From a full second by the clock of the parts, a little before the first of it.
+        let from = (sound.first().map_or(0.0, |first| first + OFFSET) - 0.5)
+            .max(0.0)
+            .floor();
+        let filters = format!("aresample=48000:async=1:first_pts={}", from * 48_000.0);
+        if !sound.is_empty() {
+            #[rustfmt::skip]
+            args.extend(["-map", "0:a", "-af", &filters, "-ac", "1", "-f", "s16le", &loud]);
+        }
+        let pixels = output(ffmpeg(), &args);
         let numbers = pixels.chunks(BITS).map(|fields| {
             let bits = fields.iter().enumerate();
             bits.map(|(bit, light)| usize::from(*light > 128) << bit)
@@ -1460,17 +1571,13 @@ mod tests {
         let pictures: Vec<_> = shown.into_iter().zip(numbers).collect();
         assert!(!pictures.is_empty());
 
-        #[rustfmt::skip]
-        let samples = output(ffmpeg(), &[
-            "-copyts", "-f", "mpegts", "-i", path, "-map", "0:a?", "-af", "aresample=48000:async=1:first_pts=0", "-ac", "1",
-            "-f", "s16le", "-",
-        ]);
         let mut beeps = Vec::new();
         let mut last_loud = None;
+        let samples = fs::read(loud).unwrap_or_default();
         for (at, sample) in samples.chunks(2).enumerate() {
             if i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() > 1500 {
                 if last_loud.is_none_or(|last| at - last > 24_000) {
-                    beeps.push(at as f64 / 48_000.0 - OFFSET);
+                    beeps.push(from + at as f64 / 48_000.0 - OFFSET);
                 }
                 last_loud = Some(at);
             }
@@ -1478,10 +1585,25 @@ mod tests {
         Seen {
             pictures,
             beeps,
-            sound: times(&sound["packets"]),
+            sound,
             size,
             keyframes,
         }
+    }
+
+    /// When each piece of sound begins, in two parts one after another.
+    async fn sound_in(first: &[u8], second: &[u8]) -> Vec<f64> {
+        let joined = [first, second].concat();
+        let find = move || {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            io::Write::write_all(&mut file, &joined).unwrap();
+            let all = list(file.path().to_str().unwrap(), "packet=codec_type,pts_time");
+            let sound = all
+                .into_iter()
+                .filter(|(_, one)| one["codec_type"] == "audio");
+            sound.map(|(time, _)| time).collect()
+        };
+        spawn_blocking(find).await.unwrap()
     }
 
     /// Plays all parts in this order, and checks each by its clock and its beeps.
@@ -1492,12 +1614,16 @@ mod tests {
         /// How far the number on a picture can be from its time, in pictures of the film. For those without a
         /// steady rate, or with another one after converting.
         apart: f64,
+        /// When its first picture comes.
+        begins: f64,
+        /// How long a picture can stay before the next part.
+        stays: f64,
     }
 
     impl Check<'_> {
         async fn run(self) {
             let folder = tempfile::tempdir().unwrap();
-            let film = self.clip.make(folder.path());
+            let film = self.clip.make(folder.path()).await;
             let player = Player::new(&film).await;
             let name = self.clip.name;
             assert_eq!(
@@ -1518,24 +1644,35 @@ mod tests {
             let mut whole = Vec::new();
             for part in 0..parts {
                 whole.push(player.part(part).await);
-                let name = format!("{name}, part {part}");
-                self.check(&name, &see(&whole[part]), place(part));
             }
+            // The ones in the middle of a long film are like the others.
+            let looks = (0..parts).filter(|part| *part < 2 || part + 3 > parts);
+            let looks: Vec<usize> = looks.collect();
+            join_all(looks.iter().map(async |&part| {
+                let name = format!("{name}, part {part}");
+                self.check(&name, &see(&whole[part]).await, place(part));
+            }))
+            .await;
             // From the last to the first, so that no other start has made them.
-            for part in (1..parts).rev() {
-                let bytes = player.jump_to(part).await;
+            let mut jumps = Vec::new();
+            for &part in looks.iter().rev().filter(|part| **part > 0) {
+                jumps.push((part, player.jump_to(part).await));
+            }
+            join_all(jumps.iter().map(async |(part, bytes)| {
                 let name = format!("{name}, a jump to part {part}");
-                self.check(&name, &see(&bytes), place(part));
+                self.check(&name, &see(bytes).await, place(*part));
                 // It goes on where another FFmpeg has stopped.
-                let joined = see(&[&whole[part - 1][..], &bytes[..]].concat());
-                // Of a copied picture nobody knows how much sooner it begins, so the sound can come twice.
+                let sound = sound_in(&whole[part - 1], bytes).await;
+                // Of a copied picture nobody knows how much sooner it begins, so the sound can come twice, or miss a
+                // moment after a picture that stays.
                 let longest = if self.way == "sound" { 0.25 } else { 0.022 };
-                for pair in joined.sound.windows(2) {
+                for pair in sound.windows(2) {
                     let step = pair[1] - pair[0];
-                    let fits = (-longest..0.035).contains(&step);
+                    let fits = (-longest..0.035 + self.stays).contains(&step);
                     assert!(fits, "{name}: the sound has a hole at {pair:?}");
                 }
-            }
+            }))
+            .await;
             assert_eq!(get(&player.server, &player.address_of(parts)).await.0, 404);
         }
 
@@ -1553,18 +1690,21 @@ mod tests {
             );
             let first = seen.pictures[0].0;
             assert!(
-                (first - start).abs() < 0.002,
+                (first - start.max(self.begins)).abs() < 0.002,
                 "{name} starts at {first} and not {start}"
             );
             let last = seen.pictures[seen.pictures.len() - 1].0;
             assert!(
-                (0.01..0.1).contains(&(end - last)),
+                (0.01..0.1 + self.stays).contains(&(end - last)),
                 "{name} ends at {last}, not {end}"
             );
             // When the sound is longer, the last picture stays.
             let last = (self.clip.seconds * rate).ceil() as usize - 1;
             for (shown, number) in seen.pictures.iter().filter(|(_, number)| *number < last) {
+                // They count from 0 again in a long film.
+                let round = f64::from(1 << BITS) / rate;
                 let apart = shown - *number as f64 / rate;
+                let apart = apart - (apart / round).round() * round;
                 let most = self.apart / rate + 0.002;
                 assert!(
                     apart.abs() <= most,
@@ -1574,11 +1714,12 @@ mod tests {
             // Those at the edge can be cut in two.
             let (from, to) = self.clip.sound.unwrap_or_default();
             let (from, to) = (from.max(start), to.min(end));
-            let expected: Vec<i32> = (0..100)
+            let expected: Vec<i32> = (0..10_000)
                 .filter(|second| (from + 0.1..to - 0.1).contains(&f64::from(*second)))
                 .collect();
+            let most = 0.02 + self.apart.min(1.0) / rate;
             for second in &expected {
-                let is_it = |beep: &&f64| (**beep - f64::from(*second)).abs() < 0.02;
+                let is_it = |beep: &&f64| (**beep - f64::from(*second)).abs() < most;
                 assert!(
                     seen.beeps.iter().any(|beep| is_it(&beep)),
                     "{name}: no beep at {second}: {:?}",
@@ -1586,7 +1727,7 @@ mod tests {
                 );
             }
             let is_extra = |beep: &&f64| {
-                (from + 0.1..to - 0.1).contains(*beep) && (**beep - beep.round()).abs() > 0.02
+                (from + 0.1..to - 0.1).contains(*beep) && (**beep - beep.round()).abs() > most
             };
             assert_eq!(seen.beeps.iter().find(is_extra), None, "{name}");
         }
@@ -1599,13 +1740,14 @@ mod tests {
                 way: "both",
                 size: (320, 180),
                 apart: 0.0,
+                begins: 0.0,
+                stays: 0.0,
             }
         }
     }
 
     #[tokio::test]
     async fn a_picture_that_stays_is_cut_at_its_keyframes() {
-        let _turn = TURN.lock().await;
         // Three pictures in a row that need later ones, in an MP4 whose index is at the end.
         let how = [&X264[..], &["-g", "50", "-bf", "3", "-c:a", "ac3"]].concat();
         let clip = Clip {
@@ -1633,7 +1775,8 @@ mod tests {
         let short = Check {
             clip: Clip {
                 name: "short.mkv",
-                sound: Some((0.0, 9.5)),
+                seconds: 17.4,
+                sound: Some((0.0, 5.5)),
                 ..copied.clip.clone()
             },
             way: "sound",
@@ -1641,7 +1784,6 @@ mod tests {
         };
         let clip = Clip {
             name: "silent.mkv",
-            seconds: 22.5,
             how: &X264,
             rate: "25",
             sound: None,
@@ -1654,12 +1796,42 @@ mod tests {
             way: "sound",
             ..Check::default()
         };
+        // Nothing changes for a while right before a keyframe, as before a cut in a film without a steady rate. The
+        // picture ends before the sound. And it begins two pictures late, as one with pictures out of order can.
+        let every_5 = "expr:gte(t,n_forced*5)";
+        #[rustfmt::skip]
+        let how = [&X264[..], &[
+            "-fps_mode", "vfr", "-g", "250", "-sc_threshold", "0", "-force_key_frames", every_5,
+        ]].concat();
+        let with_sound = [&how[..], &["-c:a", "ac3", "-metadata", "title=Private"]].concat();
+        let odd = |name, video, begins, stays| Check {
+            clip: Clip {
+                name,
+                rate: "25",
+                seconds: 17.4,
+                video,
+                how: &with_sound,
+                ..Clip::default()
+            },
+            way: "sound",
+            begins,
+            stays,
+            ..Check::default()
+        };
+        let held = odd("held.mkv", "select=lt(mod(n\\,125)\\,118)", 0.0, 0.3);
+        let mut long_held = odd("long.mkv", "select=lt(mod(n\\,125)\\,100)", 0.0, 1.0);
+        (long_held.clip.sound, long_held.clip.how) = (None, &how);
+        let ends = odd("ends.mkv", "trim=end=12", 0.0, 5.4);
+        let mut late = odd("late.mkv", "select=gte(n\\,2)", 0.08, 0.0);
+        // Or FFmpeg moves it back to the start.
+        let as_it_is = [&with_sound[..], &["-copyts"]].concat();
+        late.clip.how = &as_it_is;
         tokio::join!(mp4.run(), copied.run(), short.run(), silent.run());
+        tokio::join!(held.run(), long_held.run(), ends.run(), late.run());
     }
 
     #[tokio::test]
     async fn a_converted_picture_and_its_sound_keep_the_films_time() {
-        let _turn = TURN.lock().await;
         // 10 bits, 23.976 pictures a second and 5.1 sound, which most films have.
         let how = [
             &X265[..],
@@ -1670,7 +1842,7 @@ mod tests {
         let clip = Clip {
             how: &how,
             rate: "24000/1001",
-            seconds: 54.0,
+            seconds: 50.0,
             ..Clip::default()
         };
         let hevc = Check {
@@ -1744,8 +1916,8 @@ mod tests {
             "flac",
         ];
         let clip = Clip {
-            // Half a second more than six parts.
-            seconds: 24.5,
+            // Half a second more than three parts.
+            seconds: 12.5,
             rate: "25",
             sound: Some((2.5, f64::MAX)),
             how: &how,
@@ -1761,7 +1933,8 @@ mod tests {
         let clip = Clip {
             name: "film.mp4",
             rate: "100",
-            sound: Some((0.0, 9.5)),
+            seconds: 17.4,
+            sound: Some((0.0, 5.5)),
             how: &how,
             ..Clip::default()
         };
@@ -1776,7 +1949,6 @@ mod tests {
 
     #[tokio::test]
     async fn odd_pictures_come_out_right() {
-        let _turn = TURN.lock().await;
         // A phone: no steady rate, with whole seconds that stay the same, and held upright.
         let how = [&X265[..], &["-fps_mode", "vfr", "-c:a", "aac"]].concat();
         let clip = Clip {
@@ -1788,7 +1960,7 @@ mod tests {
             ..Clip::default()
         };
         let folder = tempfile::tempdir().unwrap();
-        let sideways = clip.make(folder.path());
+        let sideways = clip.make(folder.path()).await;
         let turned = folder.path().join("film.mp4");
         #[rustfmt::skip]
         run_ffmpeg(&[
@@ -1802,8 +1974,8 @@ mod tests {
             apart: 62.0,
             ..Check::default()
         };
-        for part in 0..4 {
-            let seen = see(&player.jump_to(part).await);
+        for part in 0..3 {
+            let seen = see(&player.jump_to(part).await).await;
             check.check(
                 &format!("upright, part {part}"),
                 &seen,
@@ -1827,14 +1999,9 @@ mod tests {
                 sound: None,
                 ..Clip::default()
             };
-            let film = clip.make(folder.path());
+            let film = clip.make(folder.path()).await;
             let player = Player::new(&film).await;
-            let codes: Vec<&str> = player.started["reasons"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|is| is["code"].as_str().unwrap())
-                .collect();
+            let codes = player.codes();
             assert!(codes.contains(&"hdr"), "{codes:?}");
             let check = Check {
                 clip,
@@ -1843,10 +2010,10 @@ mod tests {
             let cuts = player.cuts().await;
             for part in [2, 1] {
                 let bytes = player.jump_to(part).await;
-                check.check(name, &see(&bytes), (cuts[part], cuts[part + 1]));
+                check.check(name, &see(&bytes).await, (cuts[part], cuts[part + 1]));
                 let path = folder.path().join("part.ts");
                 fs::write(&path, bytes).unwrap();
-                let video = look_into(&path).tracks.video.unwrap();
+                let video = look_into(&path).await.tracks.video.unwrap();
                 assert_eq!(video.color_transfer.as_deref(), Some("bt709"), "{name}");
                 assert_eq!(video.color_primaries.as_deref(), Some("bt709"), "{name}");
                 assert_eq!(video.pixel_format.as_deref(), Some("yuv420p"), "{name}");
@@ -1854,61 +2021,259 @@ mod tests {
         }
     }
 
-    /// Ten minutes that are quick to make, and take many seconds to convert: a busy machine has to have the time to
-    /// stop FFmpeg on the way.
-    fn long_film(folder: &Path, sound_ends: f64) -> PathBuf {
-        let path = folder.join("long.mp4");
+    /// In all the forms that people have films in, from the look through the library to the last part.
+    #[tokio::test]
+    async fn the_films_that_people_have_all_play() {
+        let mut player = Player::with_nothing(TestServer::with_ffmpeg().await).await;
+        let folder = player.server.folder_of(&player.library).await;
+        let extras = tempfile::tempdir().unwrap();
+        let extra = |name: &str| extras.path().join(name).to_str().unwrap().to_owned();
+        let (cover, words, chapters) = (extra("cover.jpg"), extra("words.srt"), extra("chapters"));
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=600x900",
+            "-frames:v",
+            "1",
+            &cover,
+        ]);
+        fs::write(&words, "1\n00:00:00,000 --> 00:00:09,000\nHello\n").unwrap();
+        let two =
+            "[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=5\n[CHAPTER]\nTIMEBASE=1/1\nSTART=5\nEND=9\n";
+        fs::write(&chapters, format!(";FFMETADATA1\n{two}")).unwrap();
+
+        let x264 = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 48";
+        let x265 = "-c:v libx265 -preset ultrafast -x265-params log-level=none";
+        // First a cover, and a sound track that isn't the film's own choice.
+        let more = format!(
+            "-i {cover} -i {words} -i {chapters} -f lavfi -i sine=d=9.4 -map 2 -map 0 -map 5 -map 1{} -map_chapters 4 \
+             {} -c:v:0 copy -disposition:a:0 0 -disposition:a:1 default",
+            " -map 3".repeat(20),
+            x264.replace(":v", ":v:1"),
+        );
+        let (small, sound, both) = ((320, 180), "sound", "both");
+        const MKV: &str = "container";
+        #[rustfmt::skip]
+        let films = [
+            ("Ten bits.mkv", format!("{x265} -pix_fmt yuv420p10le -c:a aac -ac 6"), both, &["picture_format", MKV][..]),
+            ("Small.mp4", format!("{x265} -tag:v hvc1 -c:a aac"), both, &["picture_format"]),
+            ("Dolby.mkv", format!("{x264} -c:a ac3 -ac 6"), sound, &["sound_format", MKV]),
+            ("Dolby Plus.mkv", format!("{x264} -c:a eac3 -ac 6"), sound, &["sound_format", MKV]),
+            ("Cinema.mkv", format!("{x264} -c:a dca -strict -2 -ac 6"), sound, &["sound_format", MKV]),
+            ("Lossless.mkv", format!("{x264} -c:a flac"), sound, &["sound_format", MKV]),
+            ("Free.mkv", format!("{x264} -c:a libopus"), sound, &["sound_format", MKV]),
+            ("New.mkv", "-c:v libsvtav1 -preset 12 -svtav1-params log-level=0 -c:a libopus".into(), both,
+                &["picture_format", "sound_format", MKV]),
+            ("Old.avi", "-c:v mpeg4 -vtag XVID -bf 2 -q:v 4 -c:a libmp3lame".into(), both, &["picture_format", MKV]),
+            ("Windows.wmv", "-c:v wmv2 -q:v 4 -c:a wmav2".into(), both, &["picture_format", "sound_format", MKV]),
+            ("Tracks.mkv", format!("{more} -c:a ac3 -c:s srt -attach {words} -metadata:s:t mimetype=font/ttf"), sound,
+                &["sound_format", MKV]),
+            ("More Tracks.mp4", format!("{more} -c:a aac -c:s mov_text -disposition:v:0 attached_pic"), sound, &["sound_format"]),
+            ("Wide pixels.mkv", format!("-vf setsar=64/45 {x264} -c:a ac3"), both, &["sound_format", MKV, "picture_format"]),
+            ("Wide.mkv", format!("{x264} -c:a ac3"), sound, &["sound_format", MKV]),
+            ("Large.mkv", format!("{x264} -c:a aac"), both, &["picture_size", MKV]),
+        ];
+        let films = films.map(|(name, how, way, codes)| {
+            let (from, to) = match name {
+                "Wide pixels.mkv" => ("720x576", (1024, 576)),
+                "Wide.mkv" => ("1920x804", (1920, 804)),
+                "Large.mkv" => ("4096x1716", (1920, 804)),
+                _ => ("320x180", small),
+            };
+            (name, how, way, codes, from, to)
+        });
+        let hows = films
+            .each_ref()
+            .map(|film| film.1.split(' ').collect::<Vec<_>>());
+        let mut checks = Vec::new();
+        for ((name, _, way, codes, from, to), how) in films.iter().zip(&hows) {
+            let clip = Clip {
+                name,
+                size: from,
+                // The large ones take long to make.
+                seconds: if to.0 == 1920 { 5.4 } else { 9.4 },
+                how,
+                ..Clip::default()
+            };
+            let check = Check {
+                clip,
+                way,
+                size: *to,
+                // FFmpeg writes these a moment late.
+                apart: match *name {
+                    "Windows.wmv" => 1.2,
+                    "Old.avi" => 1.0,
+                    _ => 0.0,
+                },
+                ..Check::default()
+            };
+            checks.push((check, *codes));
+        }
+        join_all(checks.iter().map(|(check, _)| check.clip.make(&folder))).await;
+
+        // Two hours, whose pictures count from 0 again every 4096.
+        let (short, beeps, long) = (
+            extra("short.mkv"),
+            extra("beeps.ac3"),
+            folder.join("Long.mkv"),
+        );
+        let clip = Clip {
+            name: "short.mkv",
+            size: "96x54",
+            rate: "24000/1001",
+            seconds: 4096.0 * 1001.0 / 24000.0,
+            sound: None,
+            how: &[
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p10le",
+            ],
+            ..Clip::default()
+        };
+        clip.make(extras.path()).await;
+        let beep = "aevalsrc=if(lt(mod(t\\,1)\\,0.05)\\,0.5*sin(2*PI*1000*t)):s=48000";
+        // 125 pieces, with a little silence before the first: exactly 4 seconds.
+        run_ffmpeg(&[
+            "-f", "lavfi", "-i", beep, "-c:a", "ac3", "-t", "3.99", &beeps,
+        ]);
         #[rustfmt::skip]
         run_ffmpeg(&[
-            "-f", "lavfi", "-i", "testsrc2=s=480x270:r=24:d=600", "-f", "lavfi", "-i",
-            &format!("sine=d={sound_ends}"), "-c:v", "mpeg4", "-q:v", "9", "-c:a", "aac",
-            path.to_str().unwrap(),
+            "-stream_loop", "41", "-i", &short, "-stream_loop", "-1", "-i", &beeps, "-map", "0", "-map", "1", "-c",
+            "copy", "-shortest", long.to_str().unwrap(),
         ]);
-        path
+        let clip = Clip {
+            name: "Long.mkv",
+            seconds: 42.0 * clip.seconds,
+            sound: Some((0.0, f64::MAX)),
+            ..clip
+        };
+        let long = Check {
+            clip,
+            size: (96, 54),
+            apart: 1.0,
+            ..Check::default()
+        };
+        checks.push((long, &["picture_format", "sound_format", MKV]));
+
+        scan::look_through_all(player.server.app.clone())
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        for (check, codes) in &checks {
+            let name = check.clip.name;
+            let find = sqlx::query_scalar("SELECT title_id FROM files WHERE path LIKE '%/' || ?");
+            let title: String = find
+                .bind(name)
+                .fetch_one(&player.server.app.db)
+                .await
+                .unwrap();
+            player.play(&title).await;
+            assert_eq!(
+                player.started["way"], check.way,
+                "{name}: {}",
+                player.started
+            );
+            assert_eq!(player.codes(), *codes, "{name}");
+            let cuts = player.cuts().await;
+            let last = cuts.len() - 2;
+            assert!(
+                (cuts[last + 1] - check.clip.seconds).abs() < 0.2,
+                "{name}: {cuts:?}"
+            );
+            // The first and the last one, and one a minute before the end.
+            for part in BTreeSet::from([0, last.saturating_sub(15), last]) {
+                let what = format!("{name}, part {part}");
+                seen.push((
+                    check,
+                    what,
+                    player.jump_to(part).await,
+                    (cuts[part], cuts[part + 1]),
+                ));
+            }
+            player.server.app.conversions.end(&player.id).await;
+        }
+        join_all(seen.iter().map(async |(check, what, bytes, place)| {
+            check.check(what, &see(bytes).await, *place);
+        }))
+        .await;
+    }
+
+    /// Ten minutes that are quick to make, and take many seconds to convert: a busy machine has to have the time to
+    /// stop FFmpeg on the way.
+    fn long_film(folder: &Path) -> PathBuf {
+        let (short, long) = (folder.join("short.mp4"), folder.join("long.mp4"));
+        #[rustfmt::skip]
+        run_ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc2=s=480x270:r=24:d=10", "-f", "lavfi", "-i", "sine=d=10", "-c:v", "mpeg4",
+            "-q:v", "9", "-c:a", "aac", short.to_str().unwrap(),
+        ]);
+        let short = short.to_str().unwrap();
+        #[rustfmt::skip]
+        run_ffmpeg(&["-stream_loop", "59", "-i", short, "-t", "600", "-c", "copy", long.to_str().unwrap()]);
+        long
     }
 
     #[tokio::test]
     async fn it_knows_where_the_sound_ends() {
-        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
-        for sound_ends in [600.0, 279.0] {
-            let player = Player::new(&long_film(folder.path(), sound_ends)).await;
+        let whole = long_film(folder.path());
+        let short = folder.path().join("short.mp4");
+        #[rustfmt::skip]
+        run_ffmpeg(&[
+            "-i", whole.to_str().unwrap(), "-t", "279", "-i", whole.to_str().unwrap(), "-map", "0:v", "-map", "1:a",
+            "-c", "copy", short.to_str().unwrap(),
+        ]);
+        for (film, sound_ends) in [(whole, 600.0), (short, 279.0)] {
+            let player = Player::new(&film).await;
             let length: i64 = sqlx::query_scalar("SELECT sound_ms FROM files")
                 .fetch_one(&player.server.app.db)
                 .await
                 .unwrap();
             let apart = length as f64 / 1000.0 - sound_ends;
             assert!(apart.abs() < 0.1, "{length}");
-            assert!(!see(&player.part(120).await).sound.is_empty());
+            assert!(!see(&player.part(120).await).await.sound.is_empty());
         }
     }
 
     #[tokio::test]
     async fn it_stays_near_the_viewer() {
-        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
-        let player = Player::new(&long_film(folder.path(), 600.0)).await;
+        let player = Player::new(&long_film(folder.path())).await;
+        // About 15 parts, and some more on a machine that is too busy to stop FFmpeg at once. Not the whole film.
+        let assert_near = |first: usize| {
+            let made = player.parts();
+            let is_near = made.iter().all(|part| (first..first + 40).contains(part));
+            assert!(is_near, "{made:?}");
+        };
         until(async || player.is_waiting()).await;
-        let made = player.parts();
-        assert!(made.len() <= 17, "{made:?}");
+        assert_near(0);
+        for folder in fs::read_dir(player.folder()).unwrap() {
+            let rights = folder.unwrap().metadata().unwrap().permissions().mode();
+            assert_eq!(
+                rights & 0o777,
+                0o700,
+                "others on this machine can't see what anyone watches"
+            );
+        }
         assert_eq!(player.part(8).await, player.part(8).await);
-        // 40 seconds in, less than 30 are left.
-        player.part(10).await;
-        until(async || player.parts().contains(&24)).await;
+        // Less than 30 seconds are left.
+        let last = *player.parts().last().unwrap();
+        player.part(last - 5).await;
+        until(async || player.parts().contains(&(last + 5))).await;
         until(async || player.is_waiting()).await;
         // Behind by more than a minute, and then far ahead.
-        player.part(24).await;
-        until(async || !player.parts().contains(&8)).await;
-        assert!(player.parts().contains(&9));
-        player.part(120).await;
+        player.part(last + 5).await;
+        until(async || !player.parts().contains(&(last - 11))).await;
+        assert!(player.parts().contains(&(last - 9)));
+        player.part(100).await;
         until(async || player.is_waiting()).await;
-        let made = player.parts();
-        assert!(
-            made.iter().all(|part| (120..=137).contains(part)),
-            "{made:?}"
-        );
+        assert_near(100);
         // One that was made and then removed.
-        player.part(24).await;
+        player.part(1).await;
         // Someone who drags along the bar: only the place that was asked for last counts, also when the request for
         // it gets through first.
         let (first, last) = tokio::join!(player.status(60), player.status(140));
@@ -1930,9 +2295,8 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_is_left_of_it_however_it_ends() {
-        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
-        let film = long_film(folder.path(), 600.0);
+        let film = long_film(folder.path());
         for how in ["stop", "stop as admin", "access", "unused", "server"] {
             let player = Player::new(&film).await;
             // The harder case: killing alone does nothing to one that waits, unless it is the right signal.
@@ -1959,6 +2323,10 @@ mod tests {
                 "access" => {
                     let nothing = json!({"libraries": []});
                     server.change(&player.admin, &player.account, nothing).await;
+                    let start = server.app.clock.now();
+                    until(async || player.is_gone()).await;
+                    // And long before the time after which it would end without anyone asking for it.
+                    assert!(server.app.clock.now() - start < UNUSED / 2);
                 }
                 "unused" => server.app.clock.move_on(Duration::from_secs(90)),
                 _ => {
@@ -1986,9 +2354,8 @@ mod tests {
 
     #[tokio::test]
     async fn one_that_fails_starts_again_once_and_then_says_so() {
-        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
-        let film = long_film(folder.path(), 600.0);
+        let film = long_film(folder.path());
         let kill = |player: &Player| {
             for id in player.programs() {
                 // SAFETY: it only sends a signal, to a program that this test started.
@@ -2032,10 +2399,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_can_watch_and_a_third_has_to_wait() {
-        let _turn = TURN.lock().await;
+    async fn when_no_part_ever_comes_the_player_hears_that_it_is_over() {
         let folder = tempfile::tempdir().unwrap();
-        let mut player = Player::new(&long_film(folder.path(), 600.0)).await;
+        let film = long_film(folder.path());
+        for how in ["hangs", "makes nothing", "is cut off"] {
+            let place = folder.path().join(how);
+            fs::create_dir(&place).unwrap();
+            let real = ffmpeg();
+            let script = format!(
+                "#!/bin/sh\ncd '{}'\ncase \"$*\" in *segment_list*)\n[ -e hangs ] && exec /bin/sleep 1000\n\
+                 [ -e 'makes nothing' ] && exit 0\n\
+                 [ -e 'is cut off' ] && {{ echo '100.ts,400.000000,401.000000'; exit 1; }}\nesac\nexec '{}' \"$@\"\n",
+                place.display(),
+                real.display(),
+            );
+            fs::write(place.join("ffmpeg"), script).unwrap();
+            fs::set_permissions(place.join("ffmpeg"), fs::Permissions::from_mode(0o755)).unwrap();
+            symlink(real.with_file_name("ffprobe"), place.join("ffprobe")).unwrap();
+            let found = testing::find_ffmpeg(&place.join("ffmpeg")).await;
+            let player = Player::on(TestServer::with_this_ffmpeg(found).await, &film).await;
+            until(async || player.is_waiting()).await;
+            fs::write(place.join(how), "").unwrap();
+            let time = async {
+                until(async || {
+                    player.server.app.clock.move_on(Duration::from_secs(5));
+                    player.ended().await != Value::Null
+                })
+                .await;
+            };
+            let (status, ()) = tokio::join!(player.status(100), time);
+            assert_eq!(status, 404, "{how}");
+            assert_eq!(player.ended().await, "conversion_failed", "{how}");
+            until(async || player.is_gone()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn two_can_watch_and_a_third_has_to_wait() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut player = Player::new(&long_film(folder.path())).await;
         let first = player.started.clone();
         let second = player.press_play().await;
         assert_eq!(second.status, 201);
@@ -2064,6 +2466,38 @@ mod tests {
         player.part(51).await;
         assert_eq!(player.programs().len(), 3);
 
+        // But not without end: at most twice as many. These only wait for a first request.
+        let mut db = player.server.app.db.acquire().await.unwrap();
+        let file = titles::files_of(&mut db, &["film"])
+            .await
+            .unwrap()
+            .remove(0);
+        drop(db);
+        let film = |playback: &str| Film {
+            playback: playback.to_owned(),
+            file: file.clone(),
+            plan: Plan::new(
+                Way::Both,
+                &file.tracks(),
+                "",
+                file.duration_ms,
+                None,
+                i64::MAX,
+            )
+            .unwrap(),
+        };
+        let app = &player.server.app;
+        // Two that press play at the same moment have both heard that there was room.
+        assert_eq!(
+            Conversions::start(app, film("start")),
+            Err(Refusal::TooMany)
+        );
+        assert_eq!(Conversions::go_on(app, film("fourth")), Ok(()));
+        assert_eq!(
+            Conversions::go_on(app, film("fifth")),
+            Err(Refusal::TooMany)
+        );
+
         // Too old, and with a new pass.
         clock.move_on(Duration::from_secs(24 * 3600));
         assert_eq!(player.status(51).await, 404);
@@ -2091,21 +2525,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_part_is_whole_when_ffmpeg_says_that_it_is_ready() {
-        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
         let how = [&X264[..], &["-g", "10", "-c:a", "aac"]].concat();
         let film = Clip {
             size: "64x36",
             rate: "10",
-            seconds: 600.0,
+            seconds: 200.0,
             how: &how,
             ..Clip::default()
         };
-        let film = film.make(folder.path());
+        let film = film.make(folder.path()).await;
+        // One start of FFmpeg doesn't make them all, and nobody notices.
+        let player = Player::new(&film).await;
+        let cuts = player.cuts().await;
+        assert!(cuts.len() > MOST_PARTS + 5);
+        for (part, start) in cuts[..cuts.len() - 1].iter().enumerate() {
+            let bytes = player.part(part).await;
+            if part > MOST_PARTS - 2 {
+                let first = see(&bytes).await.pictures[0].0;
+                assert!((first - start).abs() < 0.002, "{part}: {first}");
+            }
+        }
+
         let server = TestServer::with_ffmpeg().await;
         // Copied, because that is so fast that the first look comes in time.
-        let keyframes = (0..150).map(|part| part * PART).collect();
-        let about = look_into(&film);
+        let keyframes = (0..50).map(|part| part * PART).collect();
+        let about = look_into(&film).await;
         let plan = Plan::new(
             Way::Sound,
             &about.tracks,
@@ -2132,7 +2577,7 @@ mod tests {
             sizes.push((size(&part), part));
         }
         assert!(running.wait().await.unwrap().success());
-        assert_eq!(sizes.len(), 150);
+        assert_eq!(sizes.len(), MOST_PARTS + 2);
         for (seen, part) in sizes {
             assert_eq!(seen, size(&part), "{part:?}");
         }
@@ -2171,10 +2616,10 @@ mod tests {
         // As FFmpeg said it on a full disk, and then with room.
         let five = plan(|_| (), Some(20_000)).unwrap();
         for (line, expected) in [
-            ("0.ts,0.000000,3.461800", None),
-            ("0.ts,0.000000,4.021333", Some(0)),
-            ("4.ts,16.000000,19.500000", None),
-            ("4.ts,16.000000,20.010667", Some(4)),
+            ("0.ts,0.000000,3.461800", Some((0, false))),
+            ("0.ts,0.000000,4.021333", Some((0, true))),
+            ("4.ts,16.000000,19.500000", Some((4, false))),
+            ("4.ts,16.000000,20.010667", Some((4, true))),
             ("5.ts,20.000000,24.000000", None),
             ("0.ts", None),
             ("", None),
