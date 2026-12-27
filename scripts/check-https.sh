@@ -125,7 +125,7 @@ sign_in() {
 }
 https() { curl -sS --connect-timeout 5 --cacert "${trust:-root.pem}" "https://$name:8421$1" "${@:2}"; }
 problems() { v1 GET https | jq -r '[.problems[].problem] | join(" ")'; }
-warnings() { v1 GET warnings | jq -r '[.[] | select(.kind != "backups_on_same_disk") | .problem // .kind] | join(" ")'; }
+warnings() { v1 GET warnings | jq -r '[.[] | select(.kind != "backups_on_same_disk" and .kind != "ffmpeg_missing") | .problem // .kind] | join(" ")'; }
 database() { # <change>
   python3 - "$dir" "$1" <<'PYTHON'
 import sqlite3, sys

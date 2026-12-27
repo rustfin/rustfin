@@ -71,8 +71,10 @@ enum Ending {
     SignedOut,
     /// Someone opened or left a profile on the device, or it closed.
     ProfileSwitched,
-    /// The person may not watch this title any more, or it is gone.
+    /// The person may not watch this title any more, or it was removed.
     AccessLost,
+    /// All files of the film are gone right now, as when their disk is off. Once they are back it works again.
+    FilmGone,
     /// The person was switched off or removed, or the household that signed the device in was switched off.
     SwitchedOff,
     /// The person stopped it.
@@ -88,6 +90,11 @@ impl Ending {
     /// Whether the same playback session may go on with a new pass.
     fn is_renewable(self) -> bool {
         matches!(self, Self::Silence | Self::TimeLimit)
+    }
+
+    /// Whether it is over for good, whatever changes.
+    fn is_final(self) -> bool {
+        !self.is_renewable() && self != Self::FilmGone
     }
 }
 
@@ -144,7 +151,12 @@ impl Playback {
             return Ok(Err(Ending::ProfileSwitched));
         }
         let Some(title) = titles::find(db, &person.id, &self.title_id).await? else {
-            return Ok(Err(Ending::AccessLost));
+            let is_away = titles::is_away(db, &person.id, &self.title_id).await?;
+            return Ok(Err(if is_away {
+                Ending::FilmGone
+            } else {
+                Ending::AccessLost
+            }));
         };
         // Last, because these two don't end the playback session: anything above does.
         if now - self.pass_made_at >= LONGEST {
@@ -183,7 +195,7 @@ async fn use_pass(app: &App, pass: &TokenHash) -> Result<Option<Playback>, Failu
         }
         Err(ended) => {
             // Kept, or someone who gets their access back would have a stopped film start again.
-            if !ended.is_renewable() {
+            if ended.is_final() {
                 sqlx::query("UPDATE playbacks SET ended = ? WHERE pass_hash = ? AND ended IS NULL")
                     .bind(ended)
                     .bind(&pass[..])
@@ -241,8 +253,8 @@ async fn send(State(app): State<App>, Id(pass): Id, request: Request) -> Result<
         Failure::from(ErrorCode::InternalServerError)
     })?;
     if answer.status().is_success() {
-        let kind = mime_guess::from_path(&path).first_raw();
-        let kind = HeaderValue::from_static(kind.unwrap_or("application/octet-stream"));
+        // Whatever its name ends with: nothing else is played as it is.
+        let kind = HeaderValue::from_static("video/mp4");
         answer.headers_mut().insert(CONTENT_TYPE, kind);
     }
     Ok(answer.map(|body| while_it_works(app, pass, checked_at, Body::new(body))))
@@ -405,6 +417,9 @@ fn cant_play(why: CanPlay) -> Failure {
 /// was made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a
 /// wrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.
 ///
+/// The same happens while all files of the film are gone, as when their disk is off. Once they are back, the
+/// address works again.
+///
 /// Playing keeps the person's profile open on a household's device.
 ///
 /// With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
@@ -431,16 +446,16 @@ async fn start(
     Input(new): Input<NewPlayback>,
 ) -> Result<(StatusCode, Json<PlaybackPass>), Failure> {
     // First, because a disk can take any time to answer, and others wait for a change.
-    let (library, choice) = {
+    let choice = {
         let mut db = app.db.begin().await?;
         let title = titles::find(&mut db, &by.account.id, &new.title_id).await?;
         let title = title.ok_or_else(titles::no_title)?;
         let files = titles::files_of(&mut db, &[&title.id]).await?;
         let choice = titles::choose(files, app.ffmpeg.is_found());
-        (title.library_id, choice.map_err(cant_play)?)
+        choice.map_err(cant_play)?
     };
     let Choice { file, way, reasons } = choice;
-    let opened = titles::open_path(&app, &library, &file.path).await?;
+    let opened = titles::open_path(&app, &file.library_id, &file.path).await?;
     opened.map_err(|error| {
         tracing::warn!(%error, title = new.title_id, "can't open the file of a title");
         cant_play(CanPlay::Offline)
@@ -519,8 +534,9 @@ struct MyPlayback {
 /// Whether one of your playback sessions still goes on, and if not, why. From any of your devices.
 ///
 /// Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with
-/// `renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7
-/// days after its last use.
+/// `renewPass`. `film_gone` is not the end either: ask again now and then. Once the film's files are back,
+/// `ended` is null and the old address works again, or it is one of those two. After anything else, only start
+/// again when the person asks for it. It is forgotten about 7 days after its last use.
 #[utoipa::path(
     get,
     path = "/me/playback/{id}",
@@ -600,7 +616,7 @@ async fn stop(db: &mut SqliteConnection, id: &str, how: Ending) -> sqlx::Result<
     responses(
         (status = 200, description = "The new pass", body = PlaybackPass),
         (status = 404, description = "Not one of yours, or started on another device", body = ApiError),
-        (status = 409, description = "The pass still works, or this playback session is over", body = ApiError),
+        (status = 409, description = "The pass still works, this playback session is over, or `file_not_there`: the film's files are gone right now", body = ApiError),
         GuardErrors,
         CommonErrors,
     )
@@ -621,6 +637,7 @@ async fn renew(
     match playback.look(&mut db, now).await? {
         Ok(_) => return refuse("The pass of this playback session still works."),
         Err(ended) if ended.is_renewable() => {}
+        Err(Ending::FilmGone) => return Err(cant_play(CanPlay::Offline)),
         Err(_) => return refuse("This playback session is over. Start the title again."),
     }
     let (pass, hash) = new_pass();
@@ -1063,6 +1080,7 @@ mod tests {
             "library removed",
             "lower cap",
             "title gone",
+            "film away",
             "own stop",
             "admin stop",
             "silence",
@@ -1152,6 +1170,10 @@ mod tests {
                     "title gone" => {
                         home.sql("DELETE FROM titles").await;
                         Some(Ending::AccessLost)
+                    }
+                    "film away" => {
+                        home.sql("UPDATE titles SET missing_since = 1").await;
+                        Some(Ending::FilmGone)
                     }
                     "own stop" => {
                         let what = format!("DELETE /v1/me/playback/{id}");
@@ -1324,6 +1346,48 @@ mod tests {
         home.admin(&person, json!({"libraries": [home.library]}))
             .await;
         assert_eq!(home.status(&address).await, 404);
+        assert_eq!(home.ended(&id).await, Some(Ending::AccessLost));
+    }
+
+    /// As when its disk was off for a moment.
+    #[tokio::test]
+    async fn a_film_that_comes_back_goes_on_and_a_right_that_was_lost_doesnt() {
+        let home = Home::new().await;
+        let (id, address) = home.play(false).await;
+        let renew = async || {
+            let what = format!("POST /v1/me/playback/{id}/pass");
+            home.server.ask_tv(&home.tv, &what, Value::Null).await
+        };
+        for _ in 0..2 {
+            home.sql("UPDATE titles SET missing_since = 1").await;
+            assert_eq!(home.status(&address).await, 404);
+            let refused = renew().await;
+            assert_eq!(
+                (refused.status, &refused.body["error"]),
+                (409, &json!("file_not_there"))
+            );
+            assert_eq!(home.ended(&id).await, Some(Ending::FilmGone));
+            home.sql("UPDATE titles SET missing_since = NULL").await;
+            assert_eq!(home.status(&address).await, 200);
+        }
+        // It was away for so long that the pass ended in the meantime.
+        home.sql("UPDATE titles SET missing_since = 1").await;
+        home.wait(2 * HOURS);
+        assert_eq!(renew().await.status, 409);
+        home.sql("UPDATE titles SET missing_since = NULL").await;
+        let renewed = renew().await;
+        assert_eq!(renewed.status, 200, "{}", renewed.body);
+        let (_, address) = started_with(&renewed.body);
+        assert_eq!(home.status(&address).await, 200);
+
+        // Someone who may not see it hears nothing of the disk.
+        home.sql("UPDATE titles SET missing_since = 1").await;
+        home.sql("UPDATE accounts SET rating_cap = 6 WHERE name = 'robin'")
+            .await;
+        assert_eq!(home.status(&address).await, 404);
+        home.sql("UPDATE accounts SET rating_cap = NULL WHERE name = 'robin'")
+            .await;
+        home.sql("UPDATE titles SET missing_since = NULL").await;
         assert_eq!(home.ended(&id).await, Some(Ending::AccessLost));
     }
 

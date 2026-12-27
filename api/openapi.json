@@ -3016,6 +3016,138 @@
         }
       }
     },
+    "/v1/libraries/{id}/confirm-folder": {
+      "post": {
+        "summary": "Let the server read a folder that came with a backup, and look for films in it. For admins, after their own\npassword.",
+        "description": "A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.",
+        "operationId": "confirmFolder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderOfLibrary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Confirmed"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such library, or it has no such folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The folder is confirmed already, or it is inside or around another one of a library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/libraries/{id}/empty-folder": {
       "post": {
         "summary": "Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own\npassword.",
@@ -3035,7 +3167,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmptyFolder"
+                "$ref": "#/components/schemas/FolderOfLibrary"
               }
             }
           },
@@ -4565,7 +4697,7 @@
     "/v1/me/playback": {
       "post": {
         "summary": "Start playing a title: makes a playback session, and an address with a video pass in it.",
-        "description": "Put the server's address in front of `address`, and give it to a player. With `kind` `file` that is the\ntitle's file, and with `hls` a playlist whose parts are beside it. It opens this one title, with `GET` and\n`HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and `Authorization`, and any website\nmay read its answers. So don't show it or write it to a log. A player can ask for a part of the file with\n`Range`, but only for one part at a time: more than one gets a 416.\n\nThe pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key\ndoes, when someone else is picked on this device or its profile closes, when the person is switched\noff or may not watch the title any more, when they or an admin stop it, after 2 hours without a\nrequest or an answer under way that is being read (at most a minute sooner), and 24 hours after it\nwas made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a\nwrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.\n\nPlaying keeps the person's profile open on a household's device.\n\nWith `on_chromecast`, the film goes on when someone else is picked on this device or its profile\ncloses, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast\nsend a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second\nfilm doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.",
+        "description": "Put the server's address in front of `address`, and give it to a player. With `kind` `file` that is the\ntitle's file, and with `hls` a playlist whose parts are beside it. It opens this one title, with `GET` and\n`HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and `Authorization`, and any website\nmay read its answers. So don't show it or write it to a log. A player can ask for a part of the file with\n`Range`, but only for one part at a time: more than one gets a 416.\n\nThe pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key\ndoes, when someone else is picked on this device or its profile closes, when the person is switched\noff or may not watch the title any more, when they or an admin stop it, after 2 hours without a\nrequest or an answer under way that is being read (at most a minute sooner), and 24 hours after it\nwas made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a\nwrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.\n\nThe same happens while all files of the film are gone, as when their disk is off. Once they are back, the\naddress works again.\n\nPlaying keeps the person's profile open on a household's device.\n\nWith `on_chromecast`, the film goes on when someone else is picked on this device or its profile\ncloses, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast\nsend a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second\nfilm doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.",
         "operationId": "startPlayback",
         "requestBody": {
           "content": {
@@ -4694,7 +4826,7 @@
     "/v1/me/playback/{id}": {
       "get": {
         "summary": "Whether one of your playback sessions still goes on, and if not, why. From any of your devices.",
-        "description": "Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with\n`renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7\ndays after its last use.",
+        "description": "Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with\n`renewPass`. `film_gone` is not the end either: ask again now and then. Once the film's files are back,\n`ended` is null and the old address works again, or it is one of those two. After anything else, only start\nagain when the person asks for it. It is forgotten about 7 days after its last use.",
         "operationId": "getPlayback",
         "parameters": [
           {
@@ -4916,7 +5048,7 @@
             }
           },
           "409": {
-            "description": "The pass still works, or this playback session is over",
+            "description": "The pass still works, this playback session is over, or `file_not_there`: the film's files are gone right now",
             "content": {
               "application/json": {
                 "schema": {
@@ -7953,7 +8085,7 @@
     },
     "/v1/titles": {
       "get": {
-        "summary": "The titles you may see, by name. \"The\", \"A\" and \"An\" at the start don't count.",
+        "summary": "The titles you may see, by name and part. \"The\", \"A\" and \"An\" at the start don't count.",
         "description": "Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.",
         "operationId": "listTitles",
         "parameters": [
@@ -9609,19 +9741,6 @@
         },
         "additionalProperties": false
       },
-      "EmptyFolder": {
-        "type": "object",
-        "required": [
-          "path"
-        ],
-        "properties": {
-          "path": {
-            "type": "string",
-            "description": "As `listLibraryDetails` has it."
-          }
-        },
-        "additionalProperties": false
-      },
       "ErrorCode": {
         "type": "string",
         "description": "What kind of error it is. Apps decide by this, never by the message.",
@@ -9656,6 +9775,15 @@
           "service_unavailable"
         ]
       },
+      "FfmpegProblem": {
+        "type": "string",
+        "description": "Why this machine has no good FFmpeg.",
+        "enum": [
+          "not_found",
+          "too_old",
+          "incomplete"
+        ]
+      },
       "FirstAdmin": {
         "type": "object",
         "required": [
@@ -9679,6 +9807,19 @@
             "format": "password",
             "description": "At least 15 characters, and hard to guess.",
             "maxLength": 256
+          }
+        },
+        "additionalProperties": false
+      },
+      "FolderOfLibrary": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "As `listLibraryDetails` has it."
           }
         },
         "additionalProperties": false
@@ -9926,7 +10067,7 @@
             "items": {
               "type": "string"
             },
-            "description": "All of them, not only new ones. A folder named here counts as confirmed.",
+            "description": "All of them, not only new ones. Those that the library has already stay as they are: `confirmFolder`\nconfirms one that isn't confirmed.",
             "maxItems": 20,
             "minItems": 1
           },
@@ -11141,6 +11282,7 @@
           "signed_out",
           "profile_switched",
           "access_lost",
+          "film_gone",
           "switched_off",
           "stopped",
           "stopped_by_admin",
@@ -11793,6 +11935,15 @@
           "name": {
             "type": "string"
           },
+          "part": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The film comes in parts, and this is the title of one of them. Show it beside the name.",
+            "minimum": 0
+          },
           "poster": {
             "type": [
               "string",
@@ -11834,6 +11985,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "part": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The film comes in parts, and this is the title of one of them. Show it beside the name.",
+            "minimum": 0
           },
           "poster": {
             "type": [
@@ -12328,6 +12488,25 @@
               },
               "problem": {
                 "$ref": "#/components/schemas/OutsideAccessProblem"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "There is no FFmpeg that the server can use. The server looks for it only at its start.",
+            "required": [
+              "problem",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ffmpeg_missing"
+                ]
+              },
+              "problem": {
+                "$ref": "#/components/schemas/FfmpegProblem"
               }
             }
           }

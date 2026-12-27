@@ -41,6 +41,7 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(details))
         .routes(routes!(change, remove))
         .routes(routes!(look))
+        .routes(routes!(confirm_folder))
         .routes(routes!(empty_folder))
         .routes(routes!(server_folders))
 }
@@ -118,7 +119,7 @@ enum FolderState {
     /// really is empty, say so with `confirmEmptyFolder`.
     Offline,
     /// It came with a backup, and this machine didn't have it before. Nothing in it is read until an admin
-    /// names it in `changeLibrary`.
+    /// confirms it with `confirmFolder`.
     NotConfirmed,
 }
 
@@ -223,7 +224,7 @@ async fn add(
         .bind(library.kind)
         .execute(&mut **change)
         .await?;
-    set_folders(&mut change, &library.id, &folders).await?;
+    set_folders(&mut change, &library.id, &folders, &HashSet::new()).await?;
     jobs::want(&mut **change, scan::JOB).await?;
     let about = (&*library.id, &*library.name);
     change.save(What::LibraryAdded, about).await?;
@@ -237,7 +238,8 @@ async fn add(
 struct LibraryChange {
     #[schema(min_length = 1, max_length = 64)]
     name: String,
-    /// All of them, not only new ones. A folder named here counts as confirmed.
+    /// All of them, not only new ones. Those that the library has already stay as they are: `confirmFolder`
+    /// confirms one that isn't confirmed.
     #[schema(min_items = 1, max_items = 20)]
     folders: Vec<String>,
 }
@@ -270,13 +272,14 @@ async fn change(
 ) -> Result<Json<Library>, Failure> {
     name_of(&mut *app.db.acquire().await?, &id).await?;
     let name = clean_name(&new.name)?;
-    // An admin of this machine named these before. One that is offline now must not stand in the way.
+    // One that is offline or not confirmed must not stand in the way of another change.
     let known: Vec<String> =
-        sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id = ? AND confirmed")
+        sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id = ?")
             .bind(&id)
             .fetch_all(&app.db)
             .await?;
-    let folders = check_folders(&app, new.folders, known.into_iter().collect()).await?;
+    let known: HashSet<String> = known.into_iter().collect();
+    let folders = check_folders(&app, new.folders, known.clone()).await?;
     let mut change = Change::start(&app, &by).await?;
     let library =
         sqlx::query_as("UPDATE libraries SET name = ? WHERE id = ? RETURNING id, name, kind")
@@ -285,7 +288,7 @@ async fn change(
             .fetch_optional(&mut **change)
             .await?;
     let library: Library = library.ok_or_else(no_library)?;
-    set_folders(&mut change, &id, &folders).await?;
+    set_folders(&mut change, &id, &folders, &known).await?;
     let now = app.clock.now();
     sqlx::query(
         "UPDATE files SET missing_since = ?1 WHERE library_id = ?2 AND missing_since IS NULL
@@ -361,9 +364,89 @@ async fn look(_by: Admin, State(app): State<App>, Id(id): Id) -> Result<StatusCo
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct EmptyFolder {
+struct FolderOfLibrary {
     /// As `listLibraryDetails` has it.
     path: String,
+}
+
+/// Let the server read a folder that came with a backup, and look for films in it. For admins, after their own
+/// password.
+///
+/// A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.
+#[utoipa::path(
+    post,
+    path = "/libraries/{id}/confirm-folder",
+    operation_id = "confirmFolder",
+    params(("id" = String, Path)),
+    request_body = FolderOfLibrary,
+    responses(
+        (status = 204, description = "Confirmed"),
+        (status = 404, description = "No such library, or it has no such folder", body = ApiError),
+        (status = 409, description = "The folder is confirmed already, or it is inside or around another one of a library", body = ApiError),
+        GuardErrors,
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn confirm_folder(
+    by: ConfirmedAdmin,
+    State(app): State<App>,
+    Id(id): Id,
+    Input(folder): Input<FolderOfLibrary>,
+) -> Result<StatusCode, Failure> {
+    let path = folder.path;
+    not_confirmed(&mut *app.db.acquire().await?, &id, &path).await?;
+    let real = check_folders(&app, vec![path.clone()], HashSet::new()).await?;
+    if real != [&*path] {
+        // It was no link when it was added, so nobody has seen where this leads.
+        let message = "This folder is a link to another place now. Take it out of the library, and add the folder it leads to.";
+        return Err(wrong_input(message).names(vec![path]));
+    }
+    let mut change = Change::start(&app, &by).await?;
+    let name = name_of(&mut change, &id).await?;
+    not_confirmed(&mut change, &id, &path).await?;
+    let own: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id = ? AND path <> ?")
+            .bind(&id)
+            .bind(&path)
+            .fetch_all(&mut **change)
+            .await?;
+    let others = folders_of_others(&mut change, &id).await?;
+    refuse_overlap(&path, &own, &others)?;
+    sqlx::query("UPDATE library_folders SET confirmed = 1 WHERE library_id = ? AND path = ?")
+        .bind(&id)
+        .bind(&path)
+        .execute(&mut **change)
+        .await?;
+    jobs::want(&mut **change, scan::JOB).await?;
+    change.save(What::LibraryChanged, (&id, &name)).await?;
+    app.jobs.start_wanted(scan::JOB);
+    app.live.libraries_changed();
+    app.live.titles_changed();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An error unless this library has this folder and nobody confirmed it.
+async fn not_confirmed(
+    db: &mut SqliteConnection,
+    library: &str,
+    path: &str,
+) -> Result<(), Failure> {
+    let query = "SELECT confirmed FROM library_folders WHERE library_id = ? AND path = ?";
+    let is_confirmed = sqlx::query_scalar(query).bind(library).bind(path);
+    if is_confirmed
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(no_folder)?
+    {
+        let message = "This folder is confirmed already. Load this again.";
+        return Err(Failure::from(ErrorCode::Conflict).message(message));
+    }
+    Ok(())
+}
+
+fn no_folder() -> Failure {
+    Failure::from(ErrorCode::NotFound).message("There is no such folder in this library.")
 }
 
 /// Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own
@@ -376,7 +459,7 @@ struct EmptyFolder {
     path = "/libraries/{id}/empty-folder",
     operation_id = "confirmEmptyFolder",
     params(("id" = String, Path)),
-    request_body = EmptyFolder,
+    request_body = FolderOfLibrary,
     responses(
         (status = 204, description = "Its films are gone"),
         (status = 404, description = "No such library, or it has no such folder", body = ApiError),
@@ -390,7 +473,7 @@ async fn empty_folder(
     by: ConfirmedAdmin,
     State(app): State<App>,
     Id(id): Id,
-    Input(folder): Input<EmptyFolder>,
+    Input(folder): Input<FolderOfLibrary>,
 ) -> Result<StatusCode, Failure> {
     let mut change = Change::start(&app, &by).await?;
     let name = name_of(&mut change, &id).await?;
@@ -402,10 +485,7 @@ async fn empty_folder(
     .fetch_optional(&mut **change)
     .await?;
     match is_offline {
-        None => {
-            return Err(Failure::from(ErrorCode::NotFound)
-                .message("There is no such folder in this library."));
-        }
+        None => return Err(no_folder()),
         Some(false) => {
             return Err(Failure::from(ErrorCode::Conflict).message(
                 "This folder isn't offline, so there is nothing to confirm. Load this again.",
@@ -567,47 +647,58 @@ fn check_folder(path: &str, own: &[PathBuf]) -> Result<String, &'static str> {
     )
 }
 
-/// Gives a library exactly these folders, and none that another one has a part of.
+/// Gives a library exactly these folders, and none that another one has a part of. Those it has stay as they are.
+/// `known` are the ones that nobody looked at now, because the library had them.
 async fn set_folders(
     db: &mut SqliteConnection,
     library: &str,
     folders: &[String],
+    known: &HashSet<String>,
 ) -> Result<(), Failure> {
-    let others: Vec<String> =
-        sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id <> ?")
-            .bind(library)
-            .fetch_all(&mut *db)
-            .await?;
-    let overlap = |a: &str, b: &str| Path::new(a).starts_with(b) || Path::new(b).starts_with(a);
+    let others = folders_of_others(db, library).await?;
     for (at, folder) in folders.iter().enumerate() {
-        let refuse = |message| {
-            let failure = Failure::from(ErrorCode::Conflict).message(message);
-            Err(failure.names(vec![folder.clone()]))
-        };
-        if folders[..at].iter().any(|other| overlap(folder, other)) {
-            return refuse(
-                "This folder is named twice, or it is inside or around another one here.",
-            );
-        }
-        if others.iter().any(|other| overlap(folder, other)) {
-            return refuse("This folder is inside or around a folder of another library.");
-        }
+        refuse_overlap(folder, &folders[..at], &others)?;
     }
-    let list = types::Json(folders);
     for query in [
         "DELETE FROM library_folders
          WHERE library_id = ?1 AND path NOT IN (SELECT value FROM json_each(?2))",
+        // One that is known and was taken out a moment ago comes back without a yes to it.
         // The `WHERE` is for SQLite, which would take the conflict for a join.
         "INSERT INTO library_folders (library_id, path, confirmed)
-         SELECT ?1, value, 1 FROM json_each(?2) WHERE true ON CONFLICT DO UPDATE SET confirmed = 1",
+         SELECT ?1, value, value NOT IN (SELECT value FROM json_each(?3)) FROM json_each(?2)
+         WHERE true ON CONFLICT DO NOTHING",
     ] {
         sqlx::query(query)
             .bind(library)
-            .bind(list)
+            .bind(types::Json(folders))
+            .bind(types::Json(known))
             .execute(&mut *db)
             .await?;
     }
     Ok(())
+}
+
+async fn folders_of_others(db: &mut SqliteConnection, library: &str) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id <> ?")
+        .bind(library)
+        .fetch_all(db)
+        .await
+}
+
+/// `own`: the folders of the same library beside this one.
+fn refuse_overlap(folder: &str, own: &[String], others: &[String]) -> Result<(), Failure> {
+    let overlaps = |other: &String| {
+        Path::new(folder).starts_with(other) || Path::new(other).starts_with(folder)
+    };
+    let message = if own.iter().any(overlaps) {
+        "This folder is named twice, or it is inside or around another one here."
+    } else if others.iter().any(overlaps) {
+        "This folder is inside or around a folder of another library."
+    } else {
+        return Ok(());
+    };
+    let failure = Failure::from(ErrorCode::Conflict).message(message);
+    Err(failure.names(vec![folder.to_owned()]))
 }
 
 fn no_library() -> Failure {
@@ -807,17 +898,6 @@ mod tests {
         // Out of the library it is like any other, so it has to be there.
         assert_eq!(put("Films", &[&first, &second]).await.status, 422);
 
-        // One from a backup: only naming it confirms it, and only if it can be a library's.
-        set("UPDATE library_folders SET confirmed = 0").await;
-        let state = details(&server, &admin).await[0]["folders"].clone();
-        assert_eq!(state[0], folder(&second, "not_confirmed", 0));
-        fs::rename(&second, server.media().join("z-away")).unwrap();
-        assert_eq!(put("Films", &[&second]).await.status, 422);
-        fs::rename(server.media().join("z-away"), &second).unwrap();
-        assert_eq!(put("Films", &[&second]).await.status, 200);
-        let state = details(&server, &admin).await[0]["folders"].clone();
-        assert_eq!(state[0], folder(&second, "ready", 0));
-
         let look = format!("POST {what}/look");
         assert_eq!(server.ask(&admin, &look, Value::Null).await.status, 202);
         assert!(is_wanted(&server).await);
@@ -828,6 +908,10 @@ mod tests {
             ),
             ("POST /v1/libraries/none/look", Value::Null),
             ("POST /v1/libraries/none/empty-folder", json!({"path": "/"})),
+            (
+                "POST /v1/libraries/none/confirm-folder",
+                json!({"path": "/"}),
+            ),
             ("DELETE /v1/libraries/none", Value::Null),
         ] {
             assert_eq!(server.ask(&admin, what, body).await.status, 404, "{what}");
@@ -836,6 +920,100 @@ mod tests {
         let remove = format!("DELETE {what}");
         assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 204);
         assert_eq!(kept_files(&server).await, 0);
+    }
+
+    /// As it comes with a backup, which can name any folder.
+    #[tokio::test]
+    async fn only_an_admin_who_says_so_confirms_a_folder() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let library = server.add_library(&admin, "Films").await;
+        let other = server.add_library(&admin, "Other").await;
+        let first = server.folder_of(&library).await;
+        let set = async |query| {
+            sqlx::raw_sql(query).execute(&server.app.db).await.unwrap();
+        };
+        let second = server.media().join("z-second");
+        fs::create_dir(&second).unwrap();
+        set("UPDATE library_folders SET confirmed = 0").await;
+        let states = async || {
+            let all = details(&server, &admin).await;
+            let of = |library: &Value| library["folders"].as_array().unwrap().clone();
+            let folders = all.as_array().unwrap().iter().flat_map(of);
+            folders
+                .map(|folder| folder["state"].clone())
+                .collect::<Vec<_>>()
+        };
+        let confirm = async |path: &Path| {
+            let what = format!("POST /v1/libraries/{library}/confirm-folder");
+            server.ask(&admin, &what, json!({"path": path})).await
+        };
+        // Any other change leaves it as it is, and a new one is confirmed: an admin named it.
+        let put = async |folders: &[&Path]| {
+            let new = json!({"name": "Films", "folders": folders});
+            let what = format!("PUT /v1/libraries/{library}");
+            assert_eq!(server.ask(&admin, &what, new).await.status, 200);
+        };
+        put(&[&first, &second]).await;
+        assert_eq!(states().await, ["not_confirmed", "ready", "not_confirmed"]);
+        put(&[&first]).await;
+        assert!(is_wanted(&server).await);
+
+        // The same rules as for a new one.
+        let away = server.media().join("away");
+        let refused = async |status: u16, words: &str| {
+            let answer = confirm(&first).await;
+            let message = answer.body["message"].as_str().unwrap();
+            assert_eq!(
+                (answer.status, message.contains(words)),
+                (status, true),
+                "{message}"
+            );
+            assert_eq!(states().await, ["not_confirmed", "not_confirmed"]);
+        };
+        fs::rename(&first, &away).unwrap();
+        refused(422, "no such folder").await;
+        symlink(&away, &first).unwrap();
+        refused(422, "a link").await;
+        fs::remove_file(&first).unwrap();
+        fs::rename(&away, &first).unwrap();
+        let others = "UPDATE library_folders SET path = ? WHERE library_id = ?";
+        let inside = first.join("inside");
+        let inside = sqlx::query(others).bind(inside.to_str()).bind(&other);
+        inside.execute(&server.app.db).await.unwrap();
+        refused(409, "another library").await;
+        set("DELETE FROM library_folders WHERE path LIKE '%/inside'").await;
+        let around = "INSERT INTO library_folders (library_id, path, confirmed) VALUES (?, '/', 0)";
+        let around = sqlx::query(around).bind(&library);
+        around.execute(&server.app.db).await.unwrap();
+        refused(409, "another one here").await;
+        set("DELETE FROM library_folders WHERE path = '/'").await;
+        assert_eq!(confirm(&second).await.status, 404);
+        assert!(!is_wanted(&server).await);
+
+        assert_eq!(confirm(&first).await.status, 204);
+        assert_eq!(states().await, ["ready"]);
+        assert!(is_wanted(&server).await);
+        assert_eq!(confirm(&first).await.status, 409);
+
+        // Its own folders are none for films, whoever says so.
+        let own = "UPDATE library_folders SET path = ?, confirmed = 0";
+        let config = server.config().canonicalize().unwrap();
+        let own = sqlx::query(own).bind(config.to_str());
+        own.execute(&server.app.db).await.unwrap();
+        let answer = confirm(&config).await;
+        assert_eq!(
+            (answer.status, &answer.body["names"][0]),
+            (422, &json!(config))
+        );
+
+        // Taken out by someone else while this change was looking at its disks: that is no yes.
+        let known = HashSet::from(["/known".to_owned()]);
+        let folders = ["/known".to_owned(), "/new".to_owned()];
+        let mut db = server.app.db.acquire().await.unwrap();
+        let done = set_folders(&mut db, &library, &folders, &known).await;
+        assert!(done.is_ok());
+        assert_eq!(states().await, ["not_confirmed", "ready"]);
     }
 
     async fn kept_files(server: &TestServer) -> i64 {

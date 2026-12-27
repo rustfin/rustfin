@@ -14,6 +14,7 @@ Instructions for AI coding agents working in this repo. What Rustfin is and wher
 
 ```bash
 cargo build             # --release needs the web app built first, see below
+scripts/ffmpeg.sh       # once, the FFmpeg that the tests use, into target/ffmpeg/
 cargo test
 cargo run               # start the server (settings: README.md, "Run it")
 cargo fmt --all --check
@@ -40,7 +41,7 @@ In `web/`:
 bun run build           # a debug build of the server shows the new files at once, a release build has them inside
 bun run check           # builds, then checks types
 bun run test            # the rules for screens, on the source
-bun run e2e             # three browsers against the real server: run `cargo build` and `bun run build` first
+bun run e2e             # three browsers against the real server: run `cargo build`, `bun run build` and `scripts/ffmpeg.sh` first
 bun run dev             # shows changes while you type; start the server too (`cargo run`, on port 8420)
 bunx --bun playwright install --with-deps   # once, the browsers for e2e
 ```
@@ -82,9 +83,10 @@ docker build -t rustfin docker
   | `src/titles.rs` | Who may see a title, their list, page and pictures, and opening their files |
   | `src/scan.rs` | Looking through the libraries for films. Does nothing yet |
   | `src/probe.rs` | What is in a video file, as `files.tracks` holds it |
+  | `src/pictures.rs` | Keeping the pictures of titles. Doesn't take any from films yet |
   | `src/tmdb.rs` | The key for TMDb and its routes. Asks TMDb nothing yet |
   | `src/decide.rs` | How a file is played, and why. As it is, always, for now |
-  | `src/ffmpeg.rs` | Whether this machine has a good FFmpeg. Doesn't look yet |
+  | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
   | `src/abilities.rs` | What a signed-in device can play, as it says itself |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
@@ -202,7 +204,7 @@ Access is a role, a rating cap, libraries, a password, a PIN, a household, a rea
 A film goes out through a **playback session**: one sign-in or API key, one person, one title. Its **pass** is a token in the address, `/s/<pass>/video`, because a TV has no sign-in and a Chromecast asks from its own website.
 
 - `Playback::look` in `playback.rs` is the one place that says whether a pass works, and if not, why. It works that out from the tables each time: the person is on, the sign-in is there, the switch number is the same, they reach the library and the rating fits, no 24 hours since the pass was made, no 2 hours of silence. A new way to lose access goes there, with a line in the test `every_ending_cuts_off_a_long_answer_and_keeps_its_reason`.
-- `playbacks.ended` only keeps a final reason: a stop, one that a request ran into, and, by a trigger, that an account was off which is switched on again. Silence and the time limit are never saved: after those `renewPass` gives the same session a new pass, which takes the place of the old one.
+- `playbacks.ended` only keeps a final reason: a stop, one that a request ran into, and, by a trigger, that an account was off which is switched on again. Silence and the time limit are never saved: after those `renewPass` gives the same session a new pass, which takes the place of the old one. Neither is `film_gone`, when the person may see the film and all its files are gone right now: once they are back, the pass works again, or can be renewed if it is too old by then.
 - `on_chromecast` skips the switch number and nothing else, and doesn't keep the profile open on the device it came from.
 - **To send a file**, open it with `titles::open_path`, answer with `ServeFile` for what is open (`open_as_path`), and put the body through `while_it_works`. That looks again every 5 seconds, right before a piece goes out, and counts as use. What the web server and the system have already taken over can still arrive.
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
@@ -212,12 +214,21 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 ## Libraries and titles
 
 - **Who may see a title** is said once, in `select_titles!` in `titles.rs`, and every query for a person starts with it. A hidden title gets the same answer as one that isn't there. A new route goes in `ROUTES` or `LISTS` in the test `a_hidden_title_is_hidden_on_every_route_like_one_that_isnt_there`, which fails until it is.
-- **A file is only opened with `open_path`**, which looks at what it opened and not at the path. `files.path` can be made up, and anyone who may write in a media folder can put a link there. Another program gets what is open as its standard input, with `/proc/self/fd/0` as the name of the file, never the path.
-- A folder comes only from an admin, and is saved with its links followed. After a restore only those that this machine had already, for the same library, are `confirmed`. Nothing in any other is read until an admin names it in `changeLibrary`.
+- **A file is only opened with `open_path`**, which looks at what it opened and not at the path. `files.path` can be made up, and anyone who may write in a media folder can put a link there. FFmpeg gets what is open, never the path: see "FFmpeg".
+- A folder comes only from an admin, and is saved with its links followed. After a restore only those that this machine had already, for the same library, are `confirmed`. Nothing in any other is read until an admin confirms it with `confirmFolder`: `changeLibrary` leaves the folders that a library has as they are.
 - Look at a folder before a change begins, never in it: a disk can take any time to answer, and every other write waits.
-- After changing `files.missing_since`, call `titles::follow_files`. After changing `titles.name`, write `sort_name` and `search_name` again.
+- After changing `files.missing_since`, call `titles::follow_files`. After changing `titles.name` or `part`, write `sort_name` and `search_name` again.
+- A film in parts (CD1, CD2) is a title for each part, with the same name and its number in `part` and in `key`. Never merge titles with different parts, also when they are the same film at TMDb.
 - Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second.
-- A picture's file name comes from `picture_file`, because its title's ID and its version can be made up too.
+- **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column, and only then removes the one before. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
+
+## FFmpeg
+
+- **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file.
+- It has no environment, a process group of its own, a low priority and a limit on memory, and is killed when it is dropped. You limit the time, and how much of its outputs is read. Never log these: they can have names from inside the film.
+- Each thread counts 2 MiB for its stack and more for its pictures, and FFmpeg takes one for each processor. So set `-threads` for the film and for the result. Measured with a 4K 10-bit HEVC film: ffprobe needs less than 64 MiB, converting to 1080p with 4 threads more than 512 MiB and less than 1 GiB.
+- What converting needs beyond a plain FFmpeg goes in `FILTERS` or `ENCODERS`, so that an incomplete one is a warning at the start and no failure in the middle of a film.
+- A test server has no FFmpeg, whatever is on the machine. `TestServer::with_ffmpeg` has the one from `scripts/ffmpeg.sh`, and `testing::run_ffmpeg` makes films with it. Without it such tests fail, and never skip.
 
 ## Backup and restore
 

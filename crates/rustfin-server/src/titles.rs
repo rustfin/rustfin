@@ -45,9 +45,13 @@ pub fn routes() -> OpenApiRouter<App> {
 /// what, so every query for a person starts with it. Takes what comes after, such as `AND t.id = ?2`.
 macro_rules! select_titles {
     ($rest:literal) => {
+        select_titles!("t.missing_since IS NULL", $rest)
+    };
+    ($is_there:literal, $rest:literal) => {
         concat!(
-            "SELECT t.* FROM titles t
-             WHERE t.missing_since IS NULL AND EXISTS (
+            "SELECT t.* FROM titles t WHERE ",
+            $is_there,
+            " AND EXISTS (
                  SELECT 1 FROM accounts a WHERE a.id = ?1
                  AND (a.role = 'admin' OR (a.id, t.library_id) IN (SELECT * FROM account_libraries))
                  -- Without a rating nobody knows, so not for someone with a cap: NULL is no yes.
@@ -63,6 +67,7 @@ pub struct Title {
     pub library_id: String,
     pub name: String,
     sort_name: String,
+    part: Option<u8>,
     year: Option<i32>,
     age_rating: Option<u8>,
     description: Option<String>,
@@ -84,6 +89,20 @@ pub async fn find(
         .bind(id)
         .fetch_optional(db)
         .await
+}
+
+/// Whether this person may see a title whose files are all gone right now. Only for what goes on once they are
+/// back: everyone else gets the answer for one that isn't there.
+pub async fn is_away(db: &mut SqliteConnection, person: &str, id: &str) -> sqlx::Result<bool> {
+    let title: Option<Title> = sqlx::query_as(select_titles!(
+        "t.missing_since IS NOT NULL",
+        "AND t.id = ?2"
+    ))
+    .bind(person)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(title.is_some())
 }
 
 /// The same for one that is hidden, or the answer would tell that it is there.
@@ -121,14 +140,15 @@ pub enum CanPlay {
 #[derive(FromRow)]
 pub struct TitleFile {
     pub id: String,
-    title_id: String,
+    pub title_id: String,
+    pub library_id: String,
     pub path: String,
-    container: Option<String>,
+    pub container: Option<String>,
     pub duration_ms: Option<i64>,
     tracks: Option<String>,
-    is_broken: bool,
+    pub is_broken: bool,
     /// Its folder is confirmed, and was there at the last look.
-    is_ready: bool,
+    pub is_ready: bool,
 }
 
 /// How a title is played.
@@ -139,7 +159,7 @@ pub struct Choice {
 }
 
 impl TitleFile {
-    fn tracks(&self) -> Tracks {
+    pub fn tracks(&self) -> Tracks {
         let tracks = self.tracks.as_deref();
         tracks
             .and_then(|tracks| serde_json::from_str(tracks).ok())
@@ -163,7 +183,7 @@ impl TitleFile {
 
 pub async fn files_of(db: &mut SqliteConnection, titles: &[&str]) -> sqlx::Result<Vec<TitleFile>> {
     sqlx::query_as(
-        "SELECT id, title_id, path, container, duration_ms, tracks, broken IS NOT NULL AS is_broken,
+        "SELECT id, title_id, library_id, path, container, duration_ms, tracks, broken IS NOT NULL AS is_broken,
              (library_id, folder) IN (SELECT library_id, path FROM library_folders
                  WHERE confirmed AND offline_since IS NULL) AS is_ready
          FROM files WHERE missing_since IS NULL AND title_id IN (SELECT value FROM json_each(?))
@@ -249,9 +269,9 @@ pub fn open_as_path(file: &File) -> PathBuf {
 }
 
 /// What titles are sorted by: lower case, without accents, punctuation and a leading article, and with numbers
-/// so that 2 comes before 10.
+/// so that 2 comes before 10. Then the part of a film that comes in parts.
 #[cfg_attr(not(test), expect(dead_code, reason = "for the part that finds films"))]
-pub fn sort_name(name: &str) -> String {
+pub fn sort_name(name: &str, part: Option<u8>) -> String {
     let name = name.trim().to_lowercase();
     let articles = ["the ", "a ", "an "];
     let rest = articles.iter().find_map(|is| name.strip_prefix(is));
@@ -269,7 +289,9 @@ pub fn sort_name(name: &str) -> String {
         sorted += &format!("{before}{:02}{digits}", digits.len());
         left = &number[end..];
     }
-    sorted + left
+    // A sign that comes before the space, so that all parts come before a longer name.
+    let part = part.map_or_else(String::new, |part| format!("\t{part:02}"));
+    sorted + left + &part
 }
 
 /// A name for comparing and searching: lower case, without accents and punctuation, and with one space between
@@ -292,7 +314,7 @@ pub enum Picture {
 }
 
 impl Picture {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Poster => "poster",
             Self::Backdrop => "backdrop",
@@ -387,6 +409,8 @@ fn page() -> u32 {
 struct Listed {
     id: String,
     name: String,
+    /// The film comes in parts, and this is the title of one of them. Show it beside the name.
+    part: Option<u8>,
     year: Option<i32>,
     /// What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no
     /// picture.
@@ -401,7 +425,7 @@ struct TitlePage {
     next: Option<String>,
 }
 
-/// The titles you may see, by name. "The", "A" and "An" at the start don't count.
+/// The titles you may see, by name and part. "The", "A" and "An" at the start don't count.
 ///
 /// Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.
 #[utoipa::path(
@@ -464,6 +488,7 @@ async fn list(
             poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
             id: title.id,
             name: title.name,
+            part: title.part,
             year: title.year,
         }
     });
@@ -488,6 +513,8 @@ struct TitleDetails {
     id: String,
     library_id: String,
     name: String,
+    /// The film comes in parts, and this is the title of one of them. Show it beside the name.
+    part: Option<u8>,
     year: Option<i32>,
     description: Option<String>,
     /// For people of this age and up. None: nobody knows, and people with a rating cap don't see it.
@@ -542,6 +569,7 @@ async fn one(
         id: title.id,
         library_id: title.library_id,
         name: title.name,
+        part: title.part,
         year: title.year,
         description: title.description,
         age_rating: title.age_rating,
@@ -949,11 +977,41 @@ mod tests {
             ("\u{d55c}\u{ad6d}", "\u{d55c}\u{ad6d}", "\u{d55c}\u{ad6d}"),
         ] {
             assert_eq!(
-                (&*sort_name(name), &*fold(name)),
+                (&*sort_name(name, None), &*fold(name)),
                 (sorted, folded),
                 "{name}"
             );
         }
+        // All parts of a film, before the next film.
+        let mut sorted = [
+            sort_name("Alien 2", None),
+            sort_name("Alien", Some(10)),
+            sort_name("Alien", None),
+            sort_name("The Alien", Some(2)),
+        ];
+        sorted.sort();
+        assert_eq!(sorted, ["alien", "alien\t02", "alien\t10", "alien 012"]);
+    }
+
+    #[tokio::test]
+    async fn a_film_in_parts_is_a_title_for_each() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let films = server.add_library(&admin, "Films").await;
+        for (id, part) in [("b", Some(2)), ("a", Some(1)), ("c", None)] {
+            server.add_title(&films, id, None, b"film").await;
+            let set = "UPDATE titles SET name = 'Film', part = ?, sort_name = ? WHERE id = ?";
+            let set = sqlx::query(set).bind(part).bind(sort_name("Film", part));
+            set.bind(id).execute(&server.app.db).await.unwrap();
+        }
+        let page = server.ask(&admin, "GET /v1/titles", Value::Null).await.body;
+        let titles = page["titles"].as_array().unwrap().iter();
+        let titles: Vec<_> = titles
+            .map(|title| json!([title["id"], title["part"]]))
+            .collect();
+        assert_eq!(json!(titles), json!([["c", null], ["a", 1], ["b", 2]]));
+        let one = server.ask(&admin, "GET /v1/titles/b", Value::Null).await;
+        assert_eq!(one.body["part"], 2);
     }
 
     #[tokio::test]
@@ -1130,6 +1188,7 @@ mod tests {
                 tracks: Some(json!({"video": {"width": width, "height": height}}).to_string()),
                 id: width.to_string(),
                 title_id: "film".to_owned(),
+                library_id: films.clone(),
                 path: file.path.clone(),
                 container: None,
                 duration_ms: None,

@@ -363,6 +363,7 @@ pub mod tests {
 
     use super::*;
     use crate::{
+        ffmpeg::Ffmpeg,
         settings,
         testing::{TestServer, settings},
     };
@@ -372,7 +373,11 @@ pub mod tests {
         let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
         let website = HeaderValue::from_static("https://app.example.com");
         let settings = settings(Path::new("/nowhere"), &Http::default());
-        router(db.clone(), App::new(&settings, db), vec![website])
+        router(
+            db.clone(),
+            App::new(&settings, db, Ffmpeg::none().into()),
+            vec![website],
+        )
     }
 
     /// A request as it comes from a neighbor at home.
@@ -398,7 +403,8 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(dir.path()).await.unwrap();
         let settings = settings(dir.path(), &Http::default());
-        let app = router(db.clone(), App::new(&settings, db.clone()), Vec::new());
+        let app = App::new(&settings, db.clone(), Ffmpeg::none().into());
+        let app = router(db.clone(), app, Vec::new());
         let answer = ask(app.clone(), get_request("/health")).await;
         assert_eq!(answer, (200, r#"{"status":"ok"}"#.into()));
         db.close().await;

@@ -25,6 +25,7 @@ mod logs;
 mod outside;
 mod outside_check;
 mod passwords;
+mod pictures;
 mod playback;
 mod probe;
 mod record;
@@ -240,7 +241,8 @@ async fn serve(settings: Settings) -> Result<bool> {
 
     backup::clean_up(&settings.folders, &backup::server_id(&db).await?);
 
-    let app = api::App::new(&settings, db.clone());
+    let ffmpeg = ffmpeg::Ffmpeg::find(&settings).await;
+    let app = api::App::new(&settings, db.clone(), ffmpeg.into());
     app.record.save(&db).await?;
     app.https.take_what_is_there(&db, app.clock.now()).await?;
     let secure = app.https.bind(settings.http.address);
@@ -269,6 +271,12 @@ async fn serve(settings: Settings) -> Result<bool> {
     {
         let app = app.clone();
         jobs.start(tmdb::JOB, HOUR, move || tmdb::get_information(app.clone()));
+    }
+    {
+        let app = app.clone();
+        jobs.start(pictures::JOB, HOUR, move || {
+            pictures::take_from_films(app.clone())
+        });
     }
     if app.https.is_on() {
         // The name can be another one since the job last ran. After a failure it goes on waiting, longer each

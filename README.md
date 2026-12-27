@@ -97,7 +97,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `log.format` | `text` | `text` or `json`, for the console. The log goes to standard error. The setup code goes to standard output, with `json` as a line of the same form |
 | `log.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`, for Rustfin's own lines. Other libraries stay at `warn`, because below it some write private data |
 | `updates.check` | `true` | `false`: never look for updates, see "Updates" |
-| `ffmpeg_path` | none | FFmpeg program (also `FFMPEG_PATH`). Not used yet |
+| `ffmpeg_path` | the first `ffmpeg` in `PATH` | The full path of the FFmpeg program (also `FFMPEG_PATH`), version 7.1 or newer, with `ffprobe` in the same folder. The server looks for them at every start, and does nothing else with them yet. Without good ones it starts all the same, and warns |
 
 For a TV, open the web app once with `?layout=tv` at the end of the address. That browser remembers it, and `?layout=normal` turns it off again.
 
@@ -126,6 +126,7 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 | `certificate_ends_soon` | Less than a fifth of the certificate's life is left, or less than 14 days, whichever is less. The server renews its own long before that, so `GET /v1/jobs` says what goes wrong. Put new files of your own in the same place |
 | `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name`, or the second name of outside access (the one with `-home`), to the server's address. Allow both in the router's "DNS rebinding protection". The server only looks once a record it made is an hour old |
 | `outside_access_not_working` | Outside access is on, and nobody gets in from outside. `problem` says why, and the message what to do. `rustfin outside-access status` also shows what the router answered. The log says it when it is found. While setup isn't finished or HTTPS or its DNS records aren't right there is no such warning: `https_not_working` says what is wrong there. See the [outside access guide](docs/guides/outside-access.md#when-it-doesnt-work) |
+| `ffmpeg_missing` * | There is no FFmpeg that the server can use. `problem` says why: `not_found`, also when it doesn't start or `ffprobe` isn't in the same folder, `too_old`, or `incomplete`, when it was built without a filter or encoder that converting needs. Install FFmpeg 7.1 or newer, or name it in `ffmpeg_path`. The Docker image doesn't have one yet |
 | `security_update` | Update the server |
 | `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |
 

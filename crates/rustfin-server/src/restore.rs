@@ -982,6 +982,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     let mut live = None;
     let mut dns_records = Vec::new();
     let mut folders: Vec<(String, String)> = Vec::new();
+    let mut ratings = "[]".to_owned();
     if config.join(DATABASE).exists() {
         match db::open(config).await {
             Ok(db) => {
@@ -993,6 +994,8 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
                 dns_records = dns::all(&mut old).await?;
                 let confirmed = "SELECT library_id, path FROM library_folders WHERE confirmed";
                 folders = sqlx::query_as(confirmed).fetch_all(&mut *old).await?;
+                let all = "SELECT json_group_array(json_array(id, library_id, key, age_rating)) FROM titles";
+                ratings = sqlx::query_scalar(all).fetch_one(&mut *old).await?;
                 old.rollback().await?;
                 db.close().await;
             }
@@ -1012,13 +1015,11 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     apply(&mut change, &choice.record, case, ready.backup.change).await?;
     dns::put_back(&mut change, &dns_records).await?;
     confirm_folders(&mut change, &folders).await?;
-    // No backup has the pictures, so the jobs have to get them again.
-    sqlx::query(
-        "UPDATE titles SET poster = NULL, backdrop = NULL, tmdb_at = NULL
-         WHERE poster IS NOT NULL OR backdrop IS NOT NULL",
-    )
-    .execute(&mut *change)
-    .await?;
+    narrow_ratings(&mut change, &ratings).await?;
+    // No backup has the pictures, and a rating can be missing now. The jobs have to get them again.
+    sqlx::query("UPDATE titles SET poster = NULL, backdrop = NULL, tmdb_at = NULL")
+        .execute(&mut *change)
+        .await?;
     // Once, also when this is done again after a crash.
     sqlx::query(
         "INSERT INTO activity (at, what, by_id, by_name, address) SELECT ?1, ?2, ?3, ?4, ?5
@@ -1052,6 +1053,26 @@ async fn confirm_folders(
             .bind(path)
             .execute(&mut *db)
             .await?;
+    }
+    Ok(())
+}
+
+/// Gives each title that this machine had only the age rating that both sides allow: none, so that nobody with a
+/// rating cap sees it, if either has none, or else the higher one. `before` has the ID, library, key and rating of
+/// every title here, as JSON.
+async fn narrow_ratings(db: &mut SqliteConnection, before: &str) -> sqlx::Result<()> {
+    for query in [
+        "UPDATE titles SET age_rating = max(age_rating, was.rating)
+         FROM (SELECT value ->> 0 AS id, value ->> 3 AS rating FROM json_each(?)) AS was
+         WHERE titles.id = was.id",
+        // The same film, found again under another ID. `max` leaves out what is none, so they are counted.
+        "UPDATE titles SET age_rating = max(age_rating, was.rating)
+         FROM (SELECT value ->> 1 AS library, value ->> 2 AS key,
+                   iif(count(*) = count(value ->> 3), max(value ->> 3), NULL) AS rating
+               FROM json_each(?) GROUP BY 1, 2) AS was
+         WHERE titles.library_id = was.library AND titles.key = was.key",
+    ] {
+        sqlx::query(query).bind(before).execute(&mut *db).await?;
     }
     Ok(())
 }
@@ -2320,6 +2341,63 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(film, (None, None));
+    }
+
+    /// A child must not see a film because a backup says something else about it.
+    #[tokio::test]
+    async fn an_age_rating_is_only_what_both_the_backup_and_this_machine_allow() {
+        let mut full = Full::new().await;
+        let films = full.ids["films"].clone();
+        let shows = full.ids["shows"].clone();
+        // The rating in the backup, the one here, and what counts.
+        let cases = [
+            ("lower-here", Some(12), Some(6), Some(12)),
+            ("higher-here", Some(6), Some(12), Some(12)),
+            ("none-here", Some(6), None, None),
+            ("none-there", None, Some(6), None),
+            ("again", Some(6), Some(16), Some(16)),
+            ("again-none", Some(6), None, None),
+            ("again-twice", Some(6), Some(6), None),
+            ("elsewhere", Some(6), Some(18), Some(6)),
+            ("gone-here", Some(6), Some(18), Some(6)),
+        ];
+        for (id, there, ..) in cases {
+            full.server.add_title(&films, id, there, b"film").await;
+        }
+        let db = &full.server.app.db;
+        let set = "UPDATE titles SET tmdb_at = 1";
+        sqlx::query(set).execute(db).await.unwrap();
+        let backup = full.server.back_up().await;
+        for (id, _, here, _) in cases {
+            let set = sqlx::query("UPDATE titles SET age_rating = ? WHERE id = ?");
+            set.bind(here).bind(id).execute(db).await.unwrap();
+        }
+        // Its file has another name now.
+        let renamed = "UPDATE titles SET key = 'renamed' WHERE id = 'none-here'";
+        sqlx::query(renamed).execute(db).await.unwrap();
+        // Found again: another ID and the same key.
+        for (id, key, library, rating) in [
+            ("new-1", "again", &films, Some(16)),
+            ("new-2", "again none", &films, None),
+            ("new-3", "again twice", &films, Some(6)),
+            ("new-4", "again twice", &films, None),
+            ("new-5", "elsewhere", &shows, Some(18)),
+        ] {
+            full.server.add_title(library, id, rating, b"film").await;
+            let set = sqlx::query("UPDATE titles SET key = ? WHERE id = ?");
+            set.bind(key).bind(id).execute(db).await.unwrap();
+        }
+        let gone = "DELETE FROM titles WHERE id IN ('again', 'again-none', 'again-twice', 'elsewhere', 'gone-here')";
+        sqlx::query(gone).execute(db).await.unwrap();
+        full.restore(&backup, Value::Null).await;
+        let found: Vec<(String, Option<u8>, Option<i64>)> =
+            sqlx::query_as("SELECT id, age_rating, tmdb_at FROM titles ORDER BY id")
+                .fetch_all(&full.server.app.db)
+                .await
+                .unwrap();
+        let mut expected = cases.map(|(id, .., counts)| (id.to_owned(), counts, None));
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     /// Restore case 3: nobody is in until an admin says so, and the way back in works.

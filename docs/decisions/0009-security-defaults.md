@@ -73,12 +73,13 @@ Argon2id measured on a 16-thread x86-64 machine: 13 ms at 19 MiB, 68 ms for Jell
 | Wrong tries counted per account and network, never per address alone | Behind a proxy or Docker everyone can share one address |
 | Not sure means not home: default gateway, unlisted forwarded header | See the Docker trap below. Read forwarded addresses only from trusted proxies ([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For)) |
 | Tailscale's range is home only when listed | Providers use the [same range](https://www.rfc-editor.org/rfc/rfc6598) for shared addresses |
-| Setup page answers only at an IP address, `localhost` or the public address | A DNS rebinding attack needs a name |
+| Setup page answers only at an IP address, `localhost`, the public address or the server's own names: `https.name` and, with outside access, the second one | A DNS rebinding attack needs a name |
 | The update check sends no version and no ID, and its address is not a setting | GitHub needs neither. Whoever may change settings could otherwise point the server at any address |
 | Of a release only the version, the dates and two marks are kept | Notes, names and links are text from elsewhere, and admins would trust it |
 | A visitor whose place isn't sure never causes the warning about HTTPS | In Docker that is often someone at home, and a wrong warning teaches people to ignore all of them |
 | Backups hold no sessions, passes, links, TLS keys, DNS token or provider keys | Backups end up on shares and cloud drives; a DNS token gives away the domain |
 | A backup file is treated as hostile; FFmpeg path never comes from it or `/v1` | A path to a program runs any program |
+| FFmpeg gets a film as an open file, never as a path, and reads only the formats that films come in | By the time it starts, the path can lead elsewhere. A "film" can be a playlist that names any file on the machine |
 | The addresses of Let's Encrypt and public DNS are not settings, and there is no address for the DNS host | Whoever may change settings could otherwise send the token elsewhere. A token is saved with its DNS host, never goes to another one, and doesn't count without it |
 | The server removes only DNS records that are exactly as it made them, at the DNS host where it made them, and writes them down before it makes them | A domain has other things on it, and a crash must not make it forget. One that was edited, or that another server made, can be what the owner wants. So can one that was gone or refused, and then turns up |
 | Of what the DNS host answers, only the status and, from JSON, the code are kept | Its words can repeat the token, in a form that no search finds |

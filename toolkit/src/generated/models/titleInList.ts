@@ -15,6 +15,12 @@ export interface TitleInList {
   id: string;
   name: string;
   /**
+     * The film comes in parts, and this is the title of one of them. Show it beside the name.
+     * @minimum 0
+     * @nullable
+     */
+  part?: number | null;
+  /**
      * What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no
      * picture.
      * @nullable

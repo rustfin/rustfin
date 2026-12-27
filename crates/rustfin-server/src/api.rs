@@ -93,7 +93,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(settings: &Settings, db: SqlitePool) -> Self {
+    pub fn new(settings: &Settings, db: SqlitePool, ffmpeg: Arc<Ffmpeg>) -> Self {
         let http = &settings.http;
         let record = Arc::new(Keeper::new(&settings.folders));
         let outside = Outside::new(settings);
@@ -104,7 +104,7 @@ impl App {
             db,
             backups: Arc::default(),
             clock: Clock::default(),
-            ffmpeg: Arc::new(Ffmpeg::find(settings)),
+            ffmpeg,
             https: Arc::new(Https::new(settings)),
             jobs: JobList::default(),
             live: Live::new(),

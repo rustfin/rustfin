@@ -20,8 +20,8 @@ import type {
   Credentials,
   Device,
   DeviceAbilities,
-  EmptyFolder,
   FirstAdmin,
+  FolderOfLibrary,
   GetBackdropParams,
   GetPosterParams,
   Https,
@@ -479,6 +479,18 @@ export const getRemoveLibraryUrl = (id: string,) => {
 
 
   return `/v1/libraries/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type confirmFolderResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getConfirmFolderUrl = (id: string,) => {
+
+
+
+
+  return `/v1/libraries/${encodeURIComponent(String(id))}/confirm-folder`
 }
 
 
@@ -1618,17 +1630,33 @@ const removeLibrary = (id: string, options?: CallOptions) =>
   });
 
 /**
+ * A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.
+ * @summary Let the server read a folder that came with a backup, and look for films in it. For admins, after their own
+password.
+ */
+const confirmFolder = (id: string,
+    folderOfLibrary: FolderOfLibrary, options?: CallOptions) =>
+  execute<confirmFolderResponse>({
+    url: getConfirmFolderUrl(id),
+    method: 'POST',
+    body: folderOfLibrary,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by
  * itself. If the films come back within 90 days, what is known about them is still there.
  * @summary Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own
 password.
  */
 const confirmEmptyFolder = (id: string,
-    emptyFolder: EmptyFolder, options?: CallOptions) =>
+    folderOfLibrary: FolderOfLibrary, options?: CallOptions) =>
   execute<confirmEmptyFolderResponse>({
     url: getConfirmEmptyFolderUrl(id),
     method: 'POST',
-    body: emptyFolder,
+    body: folderOfLibrary,
     contentType: 'application/json',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
@@ -1844,6 +1872,9 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  * was made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a
  * wrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.
  *
+ * The same happens while all files of the film are gone, as when their disk is off. Once they are back, the
+ * address works again.
+ *
  * Playing keeps the person's profile open on a household's device.
  *
  * With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
@@ -1863,8 +1894,9 @@ const startPlayback = (newPlayback: NewPlayback, options?: CallOptions) =>
 
 /**
  * Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with
- * `renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7
- * days after its last use.
+ * `renewPass`. `film_gone` is not the end either: ask again now and then. Once the film's files are back,
+ * `ended` is null and the old address works again, or it is one of those two. After anything else, only start
+ * again when the person asks for it. It is forgotten about 7 days after its last use.
  * @summary Whether one of your playback sessions still goes on, and if not, why. From any of your devices.
  */
 const getPlayback = (id: string, options?: CallOptions) =>
@@ -2299,7 +2331,7 @@ const signOut = ( options?: CallOptions) =>
 
 /**
  * Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.
- * @summary The titles you may see, by name. "The", "A" and "An" at the start don't count.
+ * @summary The titles you may see, by name and part. "The", "A" and "An" at the start don't count.
  */
 const listTitles = (params?: ListTitlesParams, options?: CallOptions) =>
   execute<listTitlesResponse>({
@@ -2415,5 +2447,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, changeLibrary, getChangeLibraryUrl, removeLibrary, getRemoveLibraryUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, changeLibrary, getChangeLibraryUrl, removeLibrary, getRemoveLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };

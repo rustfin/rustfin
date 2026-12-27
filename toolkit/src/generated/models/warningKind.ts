@@ -5,6 +5,7 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { FfmpegProblem } from './ffmpegProblem';
 import type { HttpsProblem } from './httpsProblem';
 import type { OutsideAccessProblem } from './outsideAccessProblem';
 
@@ -64,4 +65,7 @@ export type WarningKind = {
 } | {
   kind: 'outside_access_not_working';
   problem: OutsideAccessProblem;
+} | {
+  kind: 'ffmpeg_missing';
+  problem: FfmpegProblem;
 };

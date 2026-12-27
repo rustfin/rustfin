@@ -6,7 +6,7 @@
  * OpenAPI spec version: 1
  */
 
-export interface EmptyFolder {
+export interface FolderOfLibrary {
   /** As `listLibraryDetails` has it. */
   path: string;
 }

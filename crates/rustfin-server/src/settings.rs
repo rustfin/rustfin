@@ -111,7 +111,7 @@ pub struct Settings {
     pub log: Log,
     #[serde(default)]
     pub updates: Updates,
-    ffmpeg_path: Option<PathBuf>,
+    pub ffmpeg_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

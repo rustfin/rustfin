@@ -83,7 +83,9 @@ Everyone is signed out, and all invites and reset links have ended. Each person 
 |---|---|
 | Someone was removed | Back in the list, but off until an admin allows them by name |
 | A library was removed | Back, but only admins see it until one gives it to people again |
-| A library got another folder, or this is another machine | Its films are there, but nothing in that folder plays or is looked at until an admin confirms the folder with `PUT /v1/libraries/{id}` |
+| A library got another folder, or this is another machine | Its films are there, but nothing in that folder plays or is looked at until an admin confirms the folder with `POST /v1/libraries/{id}/confirm-folder` |
+| You restored another server's backup, and now undo that | As on another machine: an admin has to confirm every folder again, because the server only compares with what it had right before |
+| A film has another age rating | The higher one counts. If it has none here or in the backup, it has none, and people with a rating cap don't see it. The server then asks TMDb for all films again |
 | Someone joined | Gone |
 | Someone has another password | Off until they set a new one with a reset link |
 | A PIN is new or was changed or removed | No PIN works. The profile asks for the password until there is a new PIN |

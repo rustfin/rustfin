@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 const root = join(import.meta.dirname, "../..");
 const program = join(root, "target/debug/rustfin");
+const ffmpeg = join(root, "target/ffmpeg/ffmpeg");
 
 /** The first admin. */
 export const ALEX = { name: "alex", password: "seven green lamps by the harbour" };
@@ -47,12 +48,14 @@ export class Server {
       RUSTFIN_FOLDERS__CACHE: join(this.#folder, "cache"),
       RUSTFIN_FOLDERS__TRANSCODE: join(this.#folder, "transcode"),
       RUSTFIN_UPDATES__CHECK: "false",
+      RUSTFIN_FFMPEG_PATH: ffmpeg,
       ...this.settings,
     };
   }
 
   async start() {
     if (!existsSync(program)) throw new Error("build the server first: cargo build");
+    if (!existsSync(ffmpeg)) throw new Error("get FFmpeg first: scripts/ffmpeg.sh");
     if (!existsSync(join(root, "web/build/index.html")))
       throw new Error("build the web app first: bun run build");
     const started = spawn(program, { env: this.#env });

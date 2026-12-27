@@ -8,7 +8,8 @@
 
 export interface LibraryChange {
   /**
-     * All of them, not only new ones. A folder named here counts as confirmed.
+     * All of them, not only new ones. Those that the library has already stay as they are: `confirmFolder`
+     * confirms one that isn't confirmed.
      * @minItems 1
      * @maxItems 20
      */

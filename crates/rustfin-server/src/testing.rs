@@ -3,6 +3,7 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use axum::{
@@ -18,6 +19,7 @@ use crate::{
     accounts::{self, Role},
     api::App,
     db::random_id,
+    ffmpeg::Ffmpeg,
     probe::{Audio, Tracks, Video},
     settings::{Http, Https, Settings},
     titles,
@@ -39,6 +41,25 @@ pub fn settings(folder: &Path, http: &Http) -> Settings {
     let mut settings = Settings::load(None, env.into()).unwrap();
     settings.http = http.clone();
     settings
+}
+
+/// The program that the tests use, whatever else is on this machine.
+pub fn ffmpeg() -> PathBuf {
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ffmpeg/ffmpeg");
+    assert!(
+        program.exists(),
+        "there is no FFmpeg for the tests in target/ffmpeg: run scripts/ffmpeg.sh first"
+    );
+    program
+}
+
+/// Makes a film, or something else, from FFmpeg's own test patterns. `args`: see its manual.
+pub fn run_ffmpeg(args: &[&str]) {
+    let mut command = std::process::Command::new(ffmpeg());
+    command.args(["-nostdin", "-v", "error", "-y"]).args(args);
+    let output = command.output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{args:?}: {said}");
 }
 
 pub struct TestServer {
@@ -160,7 +181,7 @@ impl TestServer {
         settings.https = https.clone();
         settings.folders.create().unwrap();
         let db = crate::db::open(folder.path()).await.unwrap();
-        let app = App::new(&settings, db.clone());
+        let app = App::new(&settings, db.clone(), Ffmpeg::none().into());
         Self {
             router: crate::http::router(db, app.clone(), Vec::new()),
             app,
@@ -170,13 +191,25 @@ impl TestServer {
         }
     }
 
+    /// As `new`, with the FFmpeg of `scripts/ffmpeg.sh`. All others have none.
+    pub async fn with_ffmpeg() -> Self {
+        let mut server = Self::new().await;
+        server.settings.ffmpeg_path = Some(ffmpeg());
+        let found = Ffmpeg::find(&server.settings).await;
+        assert_eq!(found.problem(), None);
+        server.app.ffmpeg = Arc::new(found);
+        let (db, app) = (server.app.db.clone(), server.app.clone());
+        server.router = crate::http::router(db, app, Vec::new());
+        server
+    }
+
     /// Stops and starts again, as the program does, and so finishes a restore that was decided.
     pub async fn start_again(&mut self) {
         self.app.db.close().await;
         while crate::restore::finish(&self.settings).await.unwrap() {}
         let db = crate::db::open(&self.settings.folders.config).await;
         let db = db.unwrap();
-        self.app = App::new(&self.settings, db.clone());
+        self.app = App::new(&self.settings, db.clone(), self.app.ffmpeg.clone());
         self.app.record.save(&db).await.unwrap();
         self.router = crate::http::router(db, self.app.clone(), Vec::new());
     }
@@ -269,7 +302,7 @@ impl TestServer {
         self.sign_in("alex", ADMIN_PASSWORD).await
     }
 
-    /// The warnings without their messages, and without the one that a test server always has.
+    /// The warnings without their messages, and without the ones that a test server always has.
     pub async fn warnings(&self, admin: &str) -> Vec<Value> {
         let answer = self.ask(admin, "GET /v1/warnings", Value::Null).await;
         assert_eq!(answer.status, 200);
@@ -281,6 +314,11 @@ impl TestServer {
         let on_same_disk = json!({"kind": "backups_on_same_disk"});
         assert!(warnings.contains(&on_same_disk));
         warnings.retain(|warning| *warning != on_same_disk);
+        if self.app.ffmpeg.problem().is_some() {
+            let no_ffmpeg = json!({"kind": "ffmpeg_missing", "problem": "not_found"});
+            assert!(warnings.contains(&no_ffmpeg));
+            warnings.retain(|warning| *warning != no_ffmpeg);
+        }
         warnings
     }
 
@@ -356,7 +394,7 @@ impl TestServer {
         )
         .bind(name)
         .bind(library)
-        .bind(titles::sort_name(name))
+        .bind(titles::sort_name(name, None))
         .bind(titles::fold(name))
         .bind(rating)
         .bind(now)

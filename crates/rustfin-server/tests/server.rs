@@ -649,7 +649,7 @@ async fn a_video_pass_sends_parts_outlives_a_restart_and_is_cut_off_in_the_middl
     let (head, mut answer) = part("GET", &format!("bytes={from}-{}", from + 1999));
     assert!(head.starts_with("HTTP/1.1 206"), "{head}");
     let range = format!("content-range: bytes {from}-{}/{size}\r\n", from + 1999);
-    assert!(head.contains(&range) && head.contains("content-type: video/x-matroska"));
+    assert!(head.contains(&range) && head.contains("content-type: video/mp4"));
     let mut body = Vec::new();
     answer.read_to_end(&mut body).unwrap();
     assert!(body == film[from..from + 2000]);

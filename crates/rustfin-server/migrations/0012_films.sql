@@ -21,13 +21,16 @@ CREATE TABLE titles (
     id TEXT PRIMARY KEY,
     library_id TEXT NOT NULL REFERENCES libraries ON DELETE CASCADE,
     name TEXT NOT NULL,          -- as people see it
-    sort_name TEXT NOT NULL,     -- `sort_name(name)` in `titles.rs`: change them together
+    sort_name TEXT NOT NULL,     -- `sort_name(name, part)` in `titles.rs`: change them together
     search_name TEXT NOT NULL,   -- `fold(name)` in `titles.rs`, and other names it can be found by after it
+    -- Some films come in parts, such as CD1 and CD2. Each is a title of its own, and none is ever merged with
+    -- another. None: it is whole
+    part INTEGER CHECK (part BETWEEN 1 AND 99),
     year INTEGER,
     age_rating INTEGER CHECK (age_rating BETWEEN 0 AND 18), -- none: hidden from everyone with a rating cap
     description TEXT,
     runtime_ms INTEGER,
-    key TEXT NOT NULL,           -- a file with this key is one of this film
+    key TEXT NOT NULL,           -- a file with this key is one of this film. The part is in it
     -- none: not found or not asked yet. unsure: found something, but it may be another film
     match TEXT NOT NULL DEFAULT 'none' CHECK (match IN ('none', 'unsure', 'matched')),
     tmdb_id INTEGER,
@@ -39,8 +42,7 @@ CREATE TABLE titles (
     missing_since INTEGER        -- none: at least one of its files is there. Otherwise nobody sees it
 ) STRICT;
 
--- For lists, of one library and of all.
-CREATE INDEX titles_by_library ON titles (library_id, sort_name, id);
+-- For lists.
 CREATE INDEX titles_by_name ON titles (sort_name, id);
 CREATE INDEX titles_by_key ON titles (library_id, key);
 
@@ -52,7 +54,7 @@ CREATE TABLE files (
     path TEXT NOT NULL,          -- the full path. Never open it: `open_path` in `titles.rs` does
     size INTEGER NOT NULL,       -- in bytes
     modified_at INTEGER NOT NULL,
-    fingerprint TEXT NOT NULL,   -- the same after it was moved or renamed
+    fingerprint TEXT,            -- the same after it was moved or renamed. None: the file can't be read
     container TEXT,              -- as ffprobe names it, such as `mov,mp4,m4a,3gp,3g2,mj2` or `matroska,webm`
     duration_ms INTEGER,
     tracks TEXT CHECK (json_valid(tracks)),       -- `Tracks` in `probe.rs`, as JSON

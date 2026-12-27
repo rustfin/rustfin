@@ -575,7 +575,7 @@ signs_in() {
 # shows <what jq has to find true in GET /v1/outside-access>
 shows() { v1 GET outside-access >"$folder/shown" && jq -e "$1" "$folder/shown"; }
 is_so() { shows "$1" >/dev/null || fail "outside access: not $1"; }
-warns() { [ "$(v1 GET warnings | jq -r '[.[] | select(.kind != "backups_on_same_disk") | .problem // .kind] | join(" ")')" = "$1" ]; }
+warns() { [ "$(v1 GET warnings | jq -r '[.[] | select(.kind != "backups_on_same_disk" and .kind != "ffmpeg_missing") | .problem // .kind] | join(" ")')" = "$1" ]; }
 
 starts_job() { v1 POST "jobs/$(jq -rn --arg job "$1" '$job | @uri')/start"; }
 has_ended() { v1 GET jobs | jq -e --arg job "$1" 'any(.name == $job and (.is_running | not))'; }

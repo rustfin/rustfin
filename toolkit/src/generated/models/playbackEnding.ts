@@ -16,6 +16,7 @@ export const PlaybackEnding = {
   signed_out: 'signed_out',
   profile_switched: 'profile_switched',
   access_lost: 'access_lost',
+  film_gone: 'film_gone',
   switched_off: 'switched_off',
   stopped: 'stopped',
   stopped_by_admin: 'stopped_by_admin',
