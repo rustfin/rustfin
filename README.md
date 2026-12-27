@@ -10,7 +10,7 @@ Rustfin will be a media server you run at home for your own movies and shows. Th
 
 ## Status
 
-Early groundwork. The server starts, and has pages to set it up, sign in, invite people and manage them. Admins can add libraries through `/v1`, but the server doesn't look for films in them yet, and there is no player, so there is nothing to watch.
+Early groundwork. The server starts, and has pages to set it up, sign in, invite people and manage them. Admins can add libraries through `/v1`, and the server finds the films in them. There is no page for that and no player yet.
 
 - The plan, stage by stage: [plan diagrams](docs/plan/rustfin-plan-diagrams.html). GitHub shows that file as code, so [view it as a page here](https://html-preview.github.io/?url=https://github.com/rustfin/rustfin/blob/main/docs/plan/rustfin-plan-diagrams.html).
 - What we're working on now: the [public board](https://github.com/orgs/rustfin/projects/1).
@@ -70,7 +70,18 @@ An admin's password has at least 15 characters, everyone else's at least 8, and 
 
 An app or script can use an API key instead of a password. Its owner makes one through `/v1/me/api-keys`, and it is shown once. A key acts as its owner, as they are at that moment, but only for: who they are, their libraries and the titles in them, their own settings, live updates, playing titles and, for an admin, listing and starting jobs, seeing whether there is an update and how HTTPS and outside access are doing, and seeing and stopping what is being played. Everything else needs a sign-in.
 
-Playing works through `/v1` too, but the server finds no titles to play yet. An app starts one with `startPlayback` and gets an address with a video pass in it, which a player, TV or Chromecast can open without signing in. Whoever has that address can watch that one title until the pass ends: when the person stops, signs out, leaves their profile or may not watch it any more, after 2 hours without use, and after 24 hours at the latest. A film sent to a Chromecast goes on when someone else is picked on the phone it came from. Admins see who is watching what through `/v1/playback`, and can stop it. If you use a reverse proxy, keep addresses that start with `/s/` out of its log, because they hold the passes: the [guide](docs/guides/reverse-proxy.md) shows how.
+Playing works through `/v1` too. An app starts one with `startPlayback` and gets an address with a video pass in it, which a player, TV or Chromecast can open without signing in. Whoever has that address can watch that one title until the pass ends: when the person stops, signs out, leaves their profile or may not watch it any more, after 2 hours without use, and after 24 hours at the latest. A film sent to a Chromecast goes on when someone else is picked on the phone it came from. Admins see who is watching what through `/v1/playback`, and can stop it. If you use a reverse proxy, keep addresses that start with `/s/` out of its log, because they hold the passes: the [guide](docs/guides/reverse-proxy.md) shows how.
+
+**Films.** The server looks through the folders of its libraries when one is added or changed, when an admin asks, and every hour. It only reads there. What it knows about a film comes from the names of the file and its folder:
+
+- Best is `The Matrix (1999)/The Matrix (1999).mkv`. The folder can be left out, and names such as `The.Matrix.1999.1080p.mkv` work too. The year keeps films with the same name apart. Without one, only files in the same folder are the same film.
+- Several files with the same name and year are one film, such as a 1080p and a 4K copy. What is behind the year doesn't count.
+- With `{tmdb-603}` or `[tmdbid=603]` in the name of the file or its folder there is no doubt which film it is.
+- A film in several files has `CD1`, `Disc 1` or `part1` in each name. Each part is shown by itself.
+- Trailers, samples and extras aren't shown: files that end in `-trailer`, `-sample`, `-featurette`, `-behindthescenes`, `-deleted`, `-interview`, `-scene`, `-short` or `-other` (the last four only if there is a space, dot or bracket before them, because of films such as `The-Big-Short.mkv`), and everything in a folder called `Trailers`, `Extras`, `Featurettes`, `Behind The Scenes`, `Deleted Scenes`, `Bonus` or `Sample`, or in one called `Interviews`, `Scenes`, `Shorts` or `Other` inside another folder.
+- Left out as well: hidden files and folders, everything behind a link, names that aren't UTF-8, and copies of discs (`BDMV` and `VIDEO_TS`). The log says how many links, such names and discs there were.
+
+A file that is moved or gets another name stays the same film. If the new name says that it is another film, what was known about the old one goes. When a file is gone, its film is hidden at the next look, and forgotten after 90 days. When a whole folder is gone or suddenly empty, nothing is forgotten: see `folder_offline` under [Warnings](#warnings).
 
 To reach the server from outside your home, let it [open a port on your router](docs/guides/outside-access.md), put it [behind a reverse proxy](docs/guides/reverse-proxy.md) or use [Tailscale](docs/guides/tailscale.md). The first needs [HTTPS of its own](docs/guides/https.md), which also works at home alone.
 
@@ -127,6 +138,7 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 | `name_not_found_at_home` | This machine's DNS, mostly the router, doesn't lead `https.name`, or the second name of outside access (the one with `-home`), to the server's address. Allow both in the router's "DNS rebinding protection". The server only looks once a record it made is an hour old |
 | `outside_access_not_working` | Outside access is on, and nobody gets in from outside. `problem` says why, and the message what to do. `rustfin outside-access status` also shows what the router answered. The log says it when it is found. While setup isn't finished or HTTPS or its DNS records aren't right there is no such warning: `https_not_working` says what is wrong there. See the [outside access guide](docs/guides/outside-access.md#when-it-doesnt-work) |
 | `ffmpeg_missing` * | There is no FFmpeg that the server can use. `problem` says why: `not_found`, also when it doesn't start or `ffprobe` isn't in the same folder, `too_old`, or `incomplete`, when it was built without a filter or encoder that converting needs. Install FFmpeg 7.1 or newer, or name it in `ffmpeg_path`. The Docker image doesn't have one yet |
+| `folder_offline` | A folder of a library can't be reached, or everything in it was suddenly gone, which mostly means that its disk isn't there. Its films stay in the lists and can't be played. Attach the disk, and let the server's user read the folder: the next look, within the hour, ends the warning. If the folder really is empty, say so with `confirmEmptyFolder` |
 | `security_update` | Update the server |
 | `update_check_failing` | No usable answer from GitHub for 7 days. `GET /v1/jobs` says why. Let the server reach `api.github.com` with HTTPS, or switch the check off. The 7 days start again after more than 25 hours without a try, as when the server was off |
 

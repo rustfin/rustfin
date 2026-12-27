@@ -81,9 +81,10 @@ docker build -t rustfin docker
   | `src/api_keys.rs` | API keys |
   | `src/libraries.rs` | Libraries and their folders, and choosing a folder on the server |
   | `src/titles.rs` | Who may see a title, their list, page and pictures, and opening their files |
-  | `src/scan.rs` | Looking through the libraries for films. Does nothing yet |
-  | `src/probe.rs` | What is in a video file, as `files.tracks` holds it |
-  | `src/pictures.rs` | Keeping the pictures of titles. Doesn't take any from films yet |
+  | `src/scan.rs` | Looking through the libraries for films: what is new, changed, moved and gone |
+  | `src/names.rs` | What the names of a file and its folder say about a film |
+  | `src/probe.rs` | Asking ffprobe what is in a video file, and `files.tracks`, which holds it |
+  | `src/pictures.rs` | Keeping the pictures of titles, taking one from a film that has none, and removing those of titles that are gone |
   | `src/tmdb.rs` | The key for TMDb and its routes. Asks TMDb nothing yet |
   | `src/decide.rs` | How a file is played, and why. As it is, always, for now |
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
@@ -209,7 +210,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - **To send a file**, open it with `titles::open_path`, answer with `ServeFile` for what is open (`open_as_path`), and put the body through `while_it_works`. That looks again every 5 seconds, right before a piece goes out, and counts as use. What the web server and the system have already taken over can still arrive.
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
 - `playbacks` keeps the file, the way and the reasons it started with, and a new pass goes on with them. A pass opens only the kind of address its way has: `/video` for `as_is`, `/index.m3u8` and its parts for the others.
-- No code fills `titles` and `files` yet. Tests use `TestServer::add_title` and `add_film`.
+- Tests that aren't about finding films add them with `TestServer::add_title` and `add_film`.
 
 ## Libraries and titles
 
@@ -221,6 +222,17 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - A film in parts (CD1, CD2) is a title for each part, with the same name and its number in `part` and in `key`. Never merge titles with different parts, also when they are the same film at TMDb.
 - Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second.
 - **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column, and only then removes the one before. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
+
+## Finding films
+
+- `look` in `scan.rs` goes in four steps: read all folders, compare that with the database (`Plan`), look into what is new or changed, and save what is gone. Only the third takes long, and it saves about once a second, so films appear meanwhile.
+- **Never call a file gone on doubt.** Only what a folder that was read to its end doesn't have is gone. A folder without any video, one that can't be read, and one that is another folder at the end of the look than at its start (`which`) are offline, and then nothing in them changes.
+- **Never call a file broken on doubt either.** One that changed while it was looked into, or that ffprobe can't read and was written to in the last minute, isn't saved, and another look follows a minute later. One without a fingerprint couldn't be read at all, and every look tries it again.
+- Everything that waits for a disk goes through `ask_disk`, with a time limit. A read that hangs can't be ended, so nothing more is asked about that folder until it answers.
+- An admin can remove a library or a folder during a look: `save_seen` looks again whether the folder is still there, in the same write.
+- `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first. Its patterns know no upper case but A to Z.
+- **`titles.key` says which files are one film**, and comes from the name of the file, never from TMDb. `titles.tmdb_id` with `match` `none` is one that someone wrote in the name, so it is right whatever the name says.
+- A film without information gets a new name by itself when `names.rs` gives another one. One that is `matched` only does when its file is moved or renamed. Then everything TMDb said goes, unless the name is the one it has already: an age rating of another film must not stay.
 
 ## FFmpeg
 

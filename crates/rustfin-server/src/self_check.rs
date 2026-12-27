@@ -113,6 +113,17 @@ pub enum Warning {
     /// There is no FFmpeg that the server can use. The server looks for it only at its start.
     #[serde(rename_all = "snake_case")]
     FfmpegMissing { problem: ffmpeg::Problem },
+    /// A folder of a library can't be reached, or everything in it was suddenly gone. There is one warning for
+    /// each. It goes away when a look finds films in it again, or when an admin says that it really is empty.
+    #[serde(rename_all = "snake_case")]
+    FolderOffline {
+        /// The library's ID.
+        library_id: String,
+        library: String,
+        path: String,
+        /// The look that found it.
+        since: i64,
+    },
 }
 
 impl Warning {
@@ -137,6 +148,7 @@ impl Warning {
             Self::CertificateEndsSoon { .. } => "The certificate for HTTPS ends soon or has ended, and then browsers refuse to open the server. The server renews its own long before that, so look at what the job \"renew the certificate\" says. A certificate of your own needs new files in the same place.",
             Self::OutsideAccessNotWorking { problem } => problem.message(),
             Self::FfmpegMissing { problem } => problem.message(),
+            Self::FolderOffline { .. } => "A folder of a library can't be reached, or everything in it is suddenly gone, so its films can't be played. The server forgets nothing about them. Check that the folder's disk is there and that the server may read it. If the folder really is empty, say so in the list of libraries.",
             Self::NameNotFoundAtHome => "Devices at home may not find the server by its name, because this machine's own DNS doesn't give the server's address for it. Many routers block names that lead to an address at home. Look for \"DNS rebinding protection\" in the router's settings and allow the name there, or use another DNS server at home. With outside access it can also be the second name, the one with -home. Until then, open the server by its IP address.",
         }
         .to_owned()
@@ -263,6 +275,21 @@ async fn warnings(app: &App) -> sqlx::Result<Vec<Warning>> {
     found.extend(app.outside.warning());
     let problem = app.ffmpeg.problem();
     found.extend(problem.map(|problem| Warning::FfmpegMissing { problem }));
+    let offline: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT library_id, name, path, offline_since FROM library_folders JOIN libraries ON id = library_id
+         WHERE confirmed AND offline_since IS NOT NULL ORDER BY name, path",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    let offline = offline.into_iter();
+    found.extend(offline.map(
+        |(library_id, library, path, since)| Warning::FolderOffline {
+            library_id,
+            library,
+            path,
+            since,
+        },
+    ));
     Ok(found)
 }
 

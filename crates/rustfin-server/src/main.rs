@@ -22,6 +22,7 @@ mod links;
 mod live;
 mod logging;
 mod logs;
+mod names;
 mod outside;
 mod outside_check;
 mod passwords;
@@ -276,6 +277,12 @@ async fn serve(settings: Settings) -> Result<bool> {
         let app = app.clone();
         jobs.start(pictures::JOB, HOUR, move || {
             pictures::take_from_films(app.clone())
+        });
+    }
+    {
+        let app = app.clone();
+        jobs.start(pictures::CLEAN_UP, DAY, move || {
+            pictures::clean_up(app.clone())
         });
     }
     if app.https.is_on() {
