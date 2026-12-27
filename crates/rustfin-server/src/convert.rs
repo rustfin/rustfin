@@ -2260,19 +2260,20 @@ mod tests {
             );
         }
         assert_eq!(player.part(8).await, player.part(8).await);
-        // 40 seconds in, less than 30 are left.
-        player.part(10).await;
-        until(async || player.parts().contains(&24)).await;
+        // Less than 30 seconds are left.
+        let last = *player.parts().last().unwrap();
+        player.part(last - 5).await;
+        until(async || player.parts().contains(&(last + 5))).await;
         until(async || player.is_waiting()).await;
         // Behind by more than a minute, and then far ahead.
-        player.part(24).await;
-        until(async || !player.parts().contains(&8)).await;
-        assert!(player.parts().contains(&9));
-        player.part(80).await;
+        player.part(last + 5).await;
+        until(async || !player.parts().contains(&(last - 11))).await;
+        assert!(player.parts().contains(&(last - 9)));
+        player.part(100).await;
         until(async || player.is_waiting()).await;
-        assert_near(80);
+        assert_near(100);
         // One that was made and then removed.
-        player.part(24).await;
+        player.part(1).await;
         // Someone who drags along the bar: only the place that was asked for last counts, also when the request for
         // it gets through first.
         let (first, last) = tokio::join!(player.status(60), player.status(140));
