@@ -2701,7 +2701,8 @@ mod tests {
         let longer = clip.make(folder.parent().unwrap()).await;
         fs::rename(longer, folder.join("Moved/Mine (1999).mkv")).unwrap();
         look().await;
-        player.part(40).await;
+        // One before all that were asked for: a busy machine can have made later ones already.
+        player.part(0).await;
         let length = *player.cuts().await.last().unwrap();
         assert!(length > 209.0, "{length}");
     }

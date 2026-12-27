@@ -557,7 +557,9 @@ async fn save_plan(app: &App, library: &str, plan: &Plan) -> Result<Leaving> {
             .await?;
     }
     for (file, found) in &plan.renamed {
-        follow_name(&mut db, library, file, found, true, &mut leaving, now).await?;
+        // Only what is beside it has changed.
+        let before = own_name(&found.folder, &found.path);
+        follow_name(&mut db, library, file, found, before, &mut leaving, now).await?;
     }
     titles::follow_files(&mut db, library, now).await?;
     if !plan.renamed.is_empty() {
@@ -819,17 +821,16 @@ async fn save_seen(
             is_same && matches!(seen.inside, What::Read(Err(why)) if known.broken == Some(why))
         });
         has_news |= !is_as_before;
-        let mut says_the_same = known.is_some();
+        // The same place, so the same name.
+        let mut before = known.and_then(|_| own_name(&found.folder, &found.path));
         let file = match (&seen.inside, known) {
             (What::Moved(id), _) => {
-                let before = "SELECT folder, path FROM files WHERE id = ?";
-                let before: Option<(String, String)> = sqlx::query_as(before)
+                let place = "SELECT folder, path FROM files WHERE id = ?";
+                let place: Option<(String, String)> = sqlx::query_as(place)
                     .bind(id)
                     .fetch_optional(&mut *db)
                     .await?;
-                says_the_same = before.is_some_and(|(folder, path)| {
-                    own_name(&folder, &path) == own_name(&found.folder, &found.path)
-                });
+                before = place.and_then(|(folder, path)| own_name(&folder, &path));
                 id.clone()
             }
             (_, Some(known)) => known.id.clone(),
@@ -880,7 +881,7 @@ async fn save_seen(
             .await?;
         }
         // Another file at the same place is most often a better copy.
-        follow_name(&mut db, library, &file, found, says_the_same, leaving, now).await?;
+        follow_name(&mut db, library, &file, found, before, leaving, now).await?;
     }
     titles::follow_files(&mut db, library, now).await?;
     if has_news {
@@ -1117,14 +1118,14 @@ struct TitleOfFile {
 }
 
 /// After a file got another name: its title gets that name too, or the file goes to the title that has it.
-/// `says_the_same`: its own name says what it said before, and only its folder or what is beside it changed. Then
-/// it is still the film that TMDb knows, also when that is one with another name.
+/// `before`: what its own name said until now, if it isn't new. If it still says that, and only its folder or what is
+/// beside it changed, it is still the film that TMDb knows, also when that is one with another name.
 async fn follow_name(
     db: &mut SqliteConnection,
     library: &str,
     file: &str,
     found: &Found,
-    says_the_same: bool,
+    before: Option<Name>,
     leaving: &mut Leaving,
     now: i64,
 ) -> sqlx::Result<()> {
@@ -1139,24 +1140,38 @@ async fn follow_name(
     let Some(title) = title else { return Ok(()) };
     let name = &found.name;
     // Asked now, and not when the look began: TMDb can have answered since.
-    let stays = title.is_matched && says_the_same;
+    let stays = title.is_matched && before == own_name(&found.folder, &found.path);
     // Someone wrote it in the name to say which film it is. If they did before, TMDb has no such film.
     let is_told = !stays && name.tmdb_id.is_some() && name.tmdb_id != title.tmdb_id;
-    let files: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM files WHERE title_id = ? AND missing_since IS NULL")
-            .bind(&title.id)
-            .fetch_all(&mut *db)
-            .await?;
-    let is_with_it = |other: &String| other != file && !leaving.contains(other);
+    let mut others: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT id, folder, path FROM files WHERE title_id = ? AND missing_since IS NULL",
+    )
+    .bind(&title.id)
+    .fetch_all(&mut *db)
+    .await?;
+    others.retain(|(other, ..)| other != file && !leaving.contains(other));
+    // They took out the ID that the title has from it: it was a mistake, unless a copy still says it.
+    let told_before = before.and_then(|before| before.tmdb_id);
+    let is_untold = name.tmdb_id.is_none()
+        && told_before.is_some()
+        && told_before == title.tmdb_id
+        && !others.iter().any(|(_, folder, path)| {
+            own_name(folder, path).is_some_and(|name| name.tmdb_id == told_before)
+        });
     let other = title_with_name(db, library, found).await?;
     let has_other_title = other.is_some_and(|other| other != title.id);
     let is_same_key = title.key == found.key;
-    if (is_told || !is_same_key) && (has_other_title || files.iter().any(is_with_it)) {
+    if (is_told || is_untold || !is_same_key)
+        && (has_other_title || !(is_untold || others.is_empty()))
+    {
         if stays {
             return Ok(());
         }
         let other = title_for(db, library, found, now).await?;
         return move_file(db, file, &other).await;
+    }
+    if is_untold {
+        return name_by_files(db, &title.id, now).await;
     }
     // Often it now has the name that TMDb gave it, or only its folder has another one, or its letters.
     let is_same =
@@ -1741,6 +1756,29 @@ mod tests {
         home.look().await;
         assert_eq!(home.one().await.0, id);
         assert_eq!(home.list(about).await, ["303 none"]);
+        // It was a mistake, and is taken out of one of them, and then of the other.
+        home.sql("UPDATE titles SET match = 'matched', age_rating = 6")
+            .await;
+        let without = |name: &str| {
+            fs::rename(home.path(name), home.path(&name.replace("{tmdb-303}", ""))).unwrap();
+        };
+        without("Orbit.2001.1080p.{tmdb-303}.mkv");
+        home.look().await;
+        assert_eq!(home.list(about).await, ["303 matched 6"]);
+        without("Orbit (2001) {tmdb-303}.mkv");
+        home.look().await;
+        assert_eq!(home.one().await.0, id);
+        assert_eq!(home.list(about).await, ["none"]);
+        // Or its new name is that of another film that is there.
+        home.add("Comet (2005).mkv", b"comet");
+        home.add("Wrong (1990) {tmdb-404}.mkv", b"another copy");
+        home.look().await;
+        let from = home.path("Wrong (1990) {tmdb-404}.mkv");
+        fs::rename(from, home.path("Comet.2005.1080p.mkv")).unwrap();
+        home.look().await;
+        let films = "SELECT concat_ws(' ', t.name, t.tmdb_id, count(*)) FROM titles t JOIN files f
+             ON f.title_id = t.id GROUP BY t.id ORDER BY 1";
+        assert_eq!(home.list(films).await, ["Comet 2", "Orbit 2"]);
     }
 
     /// A folder waits for its turn, and until then someone puts a link in its place, or in the place of one around it.

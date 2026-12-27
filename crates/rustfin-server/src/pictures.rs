@@ -26,7 +26,7 @@ use crate::{
     probe::Video,
     scan::{LONGEST_READ, ask_disk},
     titles::{
-        Choice, Picture, choose, files_of, open_path, picture_file, picture_folder, picture_type,
+        Choice, Picture, choose, files_of, open_again, picture_file, picture_folder, picture_type,
     },
 };
 
@@ -105,8 +105,8 @@ async fn take(app: &App, title: &str) -> Result<()> {
         return Ok(());
     }
     let open = {
-        let (app, library, path) = (app.clone(), file.library_id.clone(), file.path.clone());
-        || async move { open_path(&app, &library, &path).await }
+        let (app, file) = (app.clone(), file.clone());
+        || async move { open_again(&app, &file).await }
     };
     let Some(film) = ask_disk(&folder, LONGEST_READ, open).await else {
         return Ok(());
