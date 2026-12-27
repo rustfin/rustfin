@@ -901,11 +901,15 @@ mod tests {
         fs::read(folder.path().join("asked")).map_or(0, |asked| asked.len())
     }
 
-    /// It hangs here when it fails.
+    /// Far longer than it ever takes, so that a test that hangs ends.
     async fn until(mut is_so: impl AsyncFnMut() -> bool) {
-        while !is_so().await {
-            sleep(Duration::from_millis(5)).await;
-        }
+        let looks = async {
+            while !is_so().await {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let in_time = timeout(Duration::from_secs(120), looks).await;
+        in_time.expect("it never got there");
     }
 
     async fn is_kept(server: &TestServer, what: &str) -> bool {
