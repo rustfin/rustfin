@@ -1044,7 +1044,7 @@ impl Work {
         };
         run.worked_at = self.app.clock.now();
         let before = run.in_doubt.take();
-        run.in_doubt = Some(part).filter(|_| !is_whole);
+        run.in_doubt = (!is_whole).then_some(part);
         let had_places_to = run.first + MOST_PARTS;
         let whole = before.into_iter().chain(is_whole.then_some(part));
         let mut next = 0;

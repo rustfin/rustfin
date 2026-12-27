@@ -263,7 +263,7 @@ fn choose(times: &[i64], length: i64) -> Option<Vec<i64>> {
             cuts.push(time);
         }
     }
-    Some(cuts).filter(|_| begins < length)
+    (begins < length).then_some(cuts)
 }
 
 /// Asks ffprobe for a few of the keyframes, from the first to the last. They have to be in the list too, with the
