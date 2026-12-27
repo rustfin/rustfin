@@ -749,11 +749,20 @@ async fn no_conversion_outlives_the_server() {
     // Both are harder for one that waits.
     wait_until(|| conversions(dir.path()) == [true]);
 
-    // Killed, as when the memory is full.
+    // Killed, as when the memory is full, while FFmpeg works: left alone, it would make all 150 parts.
+    let folder = dir.path().join("transcode").display().to_string();
+    let go_on = Command::new("pkill")
+        .args(["-CONT", "-f", &folder])
+        .status();
+    assert!(go_on.unwrap().success());
     server.process.kill().unwrap();
     server.process.wait().unwrap();
     wait_until(|| conversions(dir.path()).is_empty());
     assert_eq!(left(), 1);
+    let found = Command::new("find")
+        .args([&folder, "-name", "*.ts"])
+        .output();
+    assert!(found.unwrap().stdout.split(|byte| *byte == b'\n').count() < 100);
     server = start();
     assert_eq!(left(), 0);
 
