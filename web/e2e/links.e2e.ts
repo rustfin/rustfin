@@ -415,6 +415,8 @@ test("a reset for someone whose account works changes nothing until it is used",
   await expect(other.getByText("At least 8 characters, and hard to guess.")).toBeVisible();
   await expect(other.getByText("Apps that use an API key keep working.")).toBeVisible();
   await expect(other.getByText("This browser stays signed in as")).toHaveCount(0);
+  // For a password manager.
+  await expect(other.locator("form [autocomplete=username]")).toHaveValue("robin");
   await field(other, "New password").fill(NEW_PASSWORD);
   await button(other, "Save").click();
   await expect(title(other)).toHaveText("New password saved");
@@ -422,8 +424,8 @@ test("a reset for someone whose account works changes nothing until it is used",
   await expectAccessible(other);
   // It was signed out here too, so this is no way around the new password.
   await other.getByRole("link", { name: "Sign in" }).click();
-  await expect(other).toHaveURL("/sign-in");
-  await field(other, "Name").fill("robin");
+  await expect(other).toHaveURL("/sign-in?name=robin");
+  await expect(field(other, "Name")).toHaveValue("robin");
   await field(other, "Password").fill(NEW_PASSWORD);
   await button(other, "Sign in").click();
   await expect(other).toHaveURL("/");

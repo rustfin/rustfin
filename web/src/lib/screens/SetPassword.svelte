@@ -7,6 +7,7 @@
   import Frame from "../Frame.svelte";
   import OpenedLink, { type Opened } from "../OpenedLink.svelte";
   import { ask, whoIsHere } from "../session.svelte.ts";
+  import Whose from "../Whose.svelte";
   import { reasons } from "../words.ts";
 
   let password = $state("");
@@ -33,7 +34,7 @@
       <a class="button" href="/account">{m.reset_go_account()}</a>
     {:else}
       <p role="alert">{m.reset_done({ name: done.name })}</p>
-      <a class="button" href="/sign-in">{m.sign_in_button()}</a>
+      <a class="button" href="/sign-in?name={encodeURIComponent(done.name)}">{m.sign_in_button()}</a>
     {/if}
   </Frame>
 {:else}
@@ -52,6 +53,7 @@
         faults={{ conflict: "password", password_too_weak: "password" }}
         send={() => send(opened)}
       >
+        <Whose name={nameIn(opened)} />
         <Field
           name="password"
           label={m.password_new()}

@@ -6,6 +6,7 @@
   import Form from "../Form.svelte";
   import { ifStillOpen } from "../form.ts";
   import { ask, reload } from "../session.svelte.ts";
+  import Whose from "../Whose.svelte";
   import { list } from "../words.ts";
 
   let { me, close }: { me: Account; close: (said?: string) => void } = $props();
@@ -35,6 +36,7 @@
   {send}
   oncancel={() => close()}
 >
+  <Whose name={me.name} />
   <Field
     name="current"
     label={m.password_current()}
