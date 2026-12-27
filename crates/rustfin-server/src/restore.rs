@@ -1037,8 +1037,8 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     sqlx::query(
         "UPDATE titles SET poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL, tmdb_at = NULL",
     )
-        .execute(&mut *change)
-        .await?;
+    .execute(&mut *change)
+    .await?;
     // Once, also when this is done again after a crash.
     sqlx::query(
         "INSERT INTO activity (at, what, by_id, by_name, address) SELECT ?1, ?2, ?3, ?4, ?5

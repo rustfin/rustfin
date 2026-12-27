@@ -673,9 +673,9 @@ impl Due {
 }
 
 /// Takes away the age ratings of another country than the one in the settings, and asks for new ones. Until those are
-/// here, people with a rating cap don't see these films: what is for 13 in one country can be for 16 in another. The same for a
-/// rating that doesn't say from which country it is, or since when it is here: it would never go. At each start,
-/// before anyone is answered. A restore can bring such ratings too.
+/// here, people with a rating cap don't see these films: what is for 13 in one country can be for 16 in another. The
+/// same for a rating that doesn't say from which country it is or since when it is here, because it would never go. At
+/// each start, before anyone is answered. A restore can bring such ratings too.
 pub async fn follow_country(app: &App) -> sqlx::Result<()> {
     let cleared = sqlx::query(
         "UPDATE titles SET age_rating = NULL, rated_for = NULL, tmdb_at = NULL
@@ -3082,6 +3082,28 @@ mod tests {
         assert_eq!(all, expected);
         films.look().await;
         assert_eq!(films.films().await.len(), 3);
+    }
+
+    /// Programs that tidy up write it there. Nothing new is said by that, so nothing goes, not even for a moment.
+    #[tokio::test]
+    async fn the_id_that_tmdb_found_changes_nothing_when_it_comes_in_the_name() {
+        let films = Films::new().await;
+        films.add("Hafenlichter (1994).mkv", b"film");
+        films.look().await;
+        films.run().await;
+        films.stand.heard();
+        let harbour = json!(["Harbour Lights", 1994, 13, "matched"]);
+        films.rename(
+            "Hafenlichter (1994).mkv",
+            "Hafenlichter (1994) {tmdb-1}.mkv",
+        );
+        films.look().await;
+        assert_eq!(films.films().await, slice::from_ref(&harbour));
+        films.add("Any name (2005) {tmdb-1}.mkv", b"a copy");
+        films.look().await;
+        assert_eq!(films.films().await, slice::from_ref(&harbour));
+        films.run().await;
+        assert_eq!(films.stand.heard(), [""; 0]);
     }
 
     #[tokio::test]
