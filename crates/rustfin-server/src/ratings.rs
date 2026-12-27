@@ -31,14 +31,16 @@ const SYSTEMS: [(&str, Ages); 17] = [
              ("RP16", 16), ("R18", 18), ("RP18", 18), ("R", 18)]),
     // Freiwillige Selbstkontrolle der Filmwirtschaft
     ("DE", &[("0", 0), ("6", 6), ("12", 12), ("16", 16), ("18", 18)]),
-    // Centre national du cinéma
-    ("FR", &[("TP", 0), ("U", 0), ("12", 12), ("16", 16), ("18", 18)]),
+    // Centre national du cinéma. "-10" is only for TV, and as in the list of ratings there:
+    // <https://en.wikipedia.org/wiki/Television_content_rating_system>.
+    ("FR", &[("TP", 0), ("U", 0), ("10", 10), ("12", 12), ("16", 16), ("18", 18)]),
     // Kijkwijzer
     ("NL", &[("AL", 0), ("6", 6), ("9", 9), ("12", 12), ("14", 14), ("16", 16), ("18", 18)]),
     // Instituto de la Cinematografía y de las Artes Audiovisuales
     ("ES", &[("A", 0), ("Ai", 0), ("7", 7), ("7i", 7), ("12", 12), ("16", 16), ("18", 18), ("X", 18)]),
-    // Ministero della Cultura
-    ("IT", &[("T", 0), ("6+", 6), ("10+", 10), ("14+", 14), ("18+", 18)]),
+    // Ministero della Cultura. Until 2021 a film was forbidden below 14 or 18, "vietato ai minori":
+    // <https://it.wikipedia.org/wiki/Visto_censura>.
+    ("IT", &[("T", 0), ("6+", 6), ("10+", 10), ("14+", 14), ("VM14", 14), ("18+", 18), ("VM18", 18)]),
     // Mediemyndigheten
     ("SE", &[("Btl", 0), ("7", 7), ("11", 11), ("15", 15)]),
     // Medietilsynet
@@ -128,6 +130,10 @@ mod tests {
             // As people type them.
             ("AU", &[("AU", 3, " ma15+ ")], Some(15)),
             ("FR", &[("FR", 3, "-16")], Some(16)),
+            ("FR", &[("FR", 6, "10"), ("US", 3, "R")], Some(10)),
+            // As it was until 2021.
+            ("IT", &[("IT", 3, "VM14"), ("US", 3, "R")], Some(14)),
+            ("IT", &[("IT", 3, "V.M. 18"), ("US", 3, "R")], Some(18)),
             ("FI", &[("FI", 3, "K12")], Some(12)),
         ] {
             assert_eq!(of(country, releases), expected, "{country} {releases:?}");

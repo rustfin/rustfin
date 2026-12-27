@@ -152,7 +152,7 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 
 With a key of your own for [TMDb](https://www.themoviedb.org), films get their name, description, age rating and pictures from there. An admin sets it with `setTmdbKey` in `/v1`. Get one, for free if you don't earn money with it, in your settings at TMDb, on the page "API". Both kinds there work. The server keeps it in the folder `secrets`: it is in no backup, log or answer.
 
-- **A film only gets a description and a poster when the server is sure which one it is:** the same name (in any language TMDb knows) and the same year, or one year off. Files without a year only when TMDb finds one film with that name, and very many people know it. A file twice as long as the film, or half as long, isn't it. When it isn't sure, the film keeps the name of its file.
+- **A film only gets a description and a poster when the server is sure which one it is:** the same name (in any language TMDb knows) and the same year, or one year off. Files without a year only when very many people know the film: it has at least 1,000 votes at TMDb. If several films have the name, and the year if there is one, it is the one with at least 1,000 votes and 100 times as many as each of the others, or else none. A file twice as long as the film, or half as long, isn't it. When it isn't sure, the film keeps the name of its file.
 - An ID in the name of a file or its folder always decides, unless TMDb has no such film.
 - Two files that turn out to be the same film become one. The parts of a film that comes in parts stay apart.
 - It never asks for films that TMDb marks as adult, and never takes one.

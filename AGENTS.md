@@ -253,6 +253,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `titles.tmdb_id` comes from the name of a file as long as `match` isn't `matched`, and from TMDb after that. It is asked for first either way.
 - `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there.
 - Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
+- What goes wrong is a `Refused`. `Useless` is an answer about this one film, which then counts as asked, so that it doesn't come first again at every run. `Silent` and `Blocked` can be about all of them: five in a row end the run, and the next one begins with the other films.
 - Every request goes through `Tmdb::send`: 4 at once, 40 a second, as long a wait as TMDb says, no redirect, a limit on size. Its errors have no address, because the short key is in it. The key goes to `api.themoviedb.org` only.
 - In tests the addresses lead nowhere. Hand in a stand-in's, as `Stand` does. The program in `e2e` and the scripts has the real ones, and asks as soon as someone sets a key of the right form: never do that there.
 - A country in `ratings.rs` gets only ratings whose age its own rules say. One that isn't there counts as no rating, and hides the film from people with a rating cap.
