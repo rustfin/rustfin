@@ -188,7 +188,7 @@
 {#snippet answers(yes: string, work: () => unknown, close: () => unknown)}
   <div class="answers">
     <!-- Not the loud button: this is the one that takes something away. -->
-    <button class="second danger" type="button" onclick={once(work)}>{yes}</button>
+    <button class="second" type="button" onclick={once(work)}>{yes}</button>
     <!-- svelte-ignore a11y_autofocus (the safe answer first: Enter opened this, and may still be held) -->
     <button class="quiet" type="button" autofocus onclick={close}>{m.cancel()}</button>
   </div>

@@ -500,6 +500,13 @@ export async function signIn(page: Page, who = ALEX) {
   expect(reply.status()).toBe(200);
 }
 
+/** Signs in on the sign-in page that is open. */
+export async function typeSignIn(page: Page, { name, password } = ALEX) {
+  await field(page, "Name").fill(name);
+  await field(page, "Password").fill(password);
+  await button(page, "Sign in").click();
+}
+
 /** What a screen reader and the browser's own rules would trip over. */
 export async function expectAccessible(page: Page) {
   // Late fonts would move the text while it's being judged.

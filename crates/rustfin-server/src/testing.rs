@@ -3,8 +3,10 @@
 use std::{
     net::SocketAddr,
     os::unix::fs::PermissionsExt,
+    panic::Location,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -14,7 +16,10 @@ use axum::{
     http::{HeaderMap, Method, Request},
 };
 use serde_json::{Value, json};
-use tokio::sync::OnceCell;
+use tokio::{
+    sync::OnceCell,
+    time::{sleep, timeout},
+};
 use tower::ServiceExt;
 
 use crate::{
@@ -56,6 +61,21 @@ pub fn ffmpeg() -> PathBuf {
     program
 }
 
+/// Far longer than it ever takes, so that a test that hangs says where.
+#[track_caller]
+pub fn until(mut is_so: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
+    let place = Location::caller();
+    async move {
+        let looks = async {
+            while !is_so().await {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let in_time = timeout(Duration::from_secs(15), looks).await;
+        assert!(in_time.is_ok(), "it never got there: {place}");
+    }
+}
+
 /// A program that gives way to everything else, because some tests measure how long something takes.
 pub fn with_low_priority(program: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("nice");
@@ -72,7 +92,7 @@ pub fn run_ffmpeg(args: &[&str]) {
     assert!(output.status.success(), "{args:?}: {said}");
 }
 
-pub async fn find_ffmpeg(program: &Path) -> Arc<Ffmpeg> {
+async fn find_ffmpeg(program: &Path) -> Arc<Ffmpeg> {
     let mut settings = settings(Path::new("/nowhere"), &Http::default());
     settings.ffmpeg_path = Some(program.to_owned());
     let found = Ffmpeg::find(&settings).await;
@@ -244,7 +264,7 @@ impl TestServer {
         server
     }
 
-    async fn use_ffmpeg(&mut self, program: PathBuf) {
+    pub async fn use_ffmpeg(&mut self, program: PathBuf) {
         self.settings.ffmpeg_path = Some(program);
         let found = Ffmpeg::find(&self.settings).await;
         assert_eq!(found.problem(), None);
@@ -289,15 +309,6 @@ impl TestServer {
     /// The settings of HTTPS. They count from `start_again` on.
     pub fn https(&mut self) -> &mut Https {
         &mut self.settings.https
-    }
-
-    /// With an FFmpeg from `find_ffmpeg`.
-    pub async fn with_this_ffmpeg(ffmpeg: Arc<Ffmpeg>) -> Self {
-        let mut server = Self::with_ffmpeg().await;
-        server.app.ffmpeg = ffmpeg;
-        let (db, app) = (server.app.db.clone(), server.app.clone());
-        server.router = crate::http::router(db, app, Vec::new());
-        server
     }
 
     /// Makes a backup and returns its name.

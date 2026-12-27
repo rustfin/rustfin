@@ -21,7 +21,7 @@ use tokio::{
 
 use crate::{
     api::App,
-    backup::new_file,
+    backup::{new_file, remove_folder},
     ffmpeg::{Ffmpeg, Program, normal_colors},
     probe::Video,
     scan::{LONGEST_READ, ask_disk},
@@ -239,13 +239,6 @@ fn filters(video: &Video, choose: &str) -> String {
          [c]crop={width}:{backdrop_height},scale=1280:{wide},format=yuvj420p[wide]",
         video.index
     )
-}
-
-fn remove_folder(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
 }
 
 /// Removes the pictures of titles that are gone. The job.

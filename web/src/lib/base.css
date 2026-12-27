@@ -88,11 +88,6 @@ p {
   color: var(--rf-quiet);
 }
 
-/* For what takes something away. */
-.danger {
-  color: var(--rf-error);
-}
-
 /* Only read out. */
 .unseen {
   position: absolute;

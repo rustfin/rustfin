@@ -1203,7 +1203,6 @@ mod tests {
         collections::BTreeSet,
         net::SocketAddr,
         os::unix::fs::{PermissionsExt, symlink},
-        panic::Location,
     };
 
     use axum::{
@@ -1213,13 +1212,14 @@ mod tests {
         response::IntoResponse,
     };
     use serde_json::{Value, json};
-    use tokio::time::sleep;
     use tower::ServiceExt;
 
     use super::*;
     use crate::{
         scan,
-        testing::{self, Answer, TestServer, ffmpeg, look_into, run_ffmpeg, with_low_priority},
+        testing::{
+            self, Answer, TestServer, ffmpeg, look_into, run_ffmpeg, until, with_low_priority,
+        },
     };
 
     /// How many black or white fields say the number of a picture.
@@ -1499,21 +1499,6 @@ mod tests {
             let is_empty =
                 |folder: PathBuf| fs::read_dir(folder).map_or(true, |mut all| all.next().is_none());
             self.programs().is_empty() && is_empty(self.folder())
-        }
-    }
-
-    /// Far longer than it ever takes, so that a test that hangs says where.
-    #[track_caller]
-    fn until(mut is_so: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
-        let place = Location::caller();
-        async move {
-            let looks = async {
-                while !is_so().await {
-                    sleep(Duration::from_millis(20)).await;
-                }
-            };
-            let in_time = timeout(Duration::from_secs(120), looks).await;
-            assert!(in_time.is_ok(), "it never got there: {place}");
         }
     }
 
@@ -2516,8 +2501,9 @@ mod tests {
             fs::write(place.join("ffmpeg"), script).unwrap();
             fs::set_permissions(place.join("ffmpeg"), fs::Permissions::from_mode(0o755)).unwrap();
             symlink(real.with_file_name("ffprobe"), place.join("ffprobe")).unwrap();
-            let found = testing::find_ffmpeg(&place.join("ffmpeg")).await;
-            let player = Player::on(TestServer::with_this_ffmpeg(found).await, &film).await;
+            let mut server = TestServer::with_ffmpeg().await;
+            server.use_ffmpeg(place.join("ffmpeg")).await;
+            let player = Player::on(server, &film).await;
             until(async || player.is_waiting()).await;
             fs::write(place.join(how), "").unwrap();
             let time = async {

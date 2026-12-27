@@ -18,6 +18,7 @@ import {
   testAlone,
   title,
   TV,
+  typeSignIn,
 } from "./server.ts";
 
 /** `old` has alex, robin, and a backup without sam, who joined later. `own` is a new machine. */
@@ -99,11 +100,9 @@ async function openPlan(page: Page, own: Server) {
   await expect(title(page)).toHaveText("Restore this backup?", SOON);
 }
 
-async function signInAs(page: Page, { name, password }: typeof ALEX) {
+async function signInAs(page: Page, who: typeof ALEX) {
   await page.getByRole("link", { name: "Go to the sign-in page" }).click();
-  await field(page, "Name").fill(name);
-  await field(page, "Password").fill(password);
-  await button(page, "Sign in").click();
+  await typeSignIn(page, who);
 }
 
 test("a new machine starts from a backup, once the question is answered", async ({

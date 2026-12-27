@@ -32,7 +32,7 @@ use crate::{
     accounts::{Change, wrong_input},
     activity::What,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Input, InputErrors},
-    backup::remove_file,
+    backup::{remove_file, remove_folder},
     clock::DAY,
     db, https, jobs,
     logging::Secret,
@@ -747,13 +747,8 @@ async fn forget_old(app: &App, now: i64) -> Result<()> {
 async fn remove_pictures(app: &App, titles: Vec<String>) -> Result<()> {
     let cache = app.restores.settings.folders.cache.clone();
     let remove = move || {
-        for folder in titles.iter().filter_map(|id| picture_folder(&cache, id)) {
-            match fs::remove_dir_all(folder) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-        }
-        Ok(())
+        let mut folders = titles.iter().filter_map(|id| picture_folder(&cache, id));
+        folders.try_for_each(|folder| remove_folder(&folder))
     };
     let removed = spawn_blocking(remove).await?;
     removed.context("can't remove old pictures in folders.cache")

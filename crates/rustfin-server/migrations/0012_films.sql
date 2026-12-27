@@ -91,7 +91,6 @@ WHEN (OLD.size, OLD.modified_at) <> (NEW.size, NEW.modified_at) BEGIN
 END;
 
 CREATE INDEX files_by_title ON files (title_id);
-CREATE INDEX files_by_fingerprint ON files (fingerprint);
 
 -- Made again too, for what is new in it: without titles nobody could start one. One line for each time someone
 -- presses play. Whether its pass still works is worked out from the other tables at every use (`playback.rs`).

@@ -35,6 +35,7 @@ import {
   testAlone as test,
   title,
   TV,
+  typeSignIn,
 } from "./server.ts";
 
 const link = (page: Page, name: string | RegExp) => page.getByRole("link", { name });
@@ -98,13 +99,6 @@ async function addRobin(app: Client) {
 async function comeBack(page: Page) {
   await page.goto("about:blank");
   await signIn(page);
-}
-
-/** Signs in on the page that is open. */
-async function typeSignIn(page: Page, { name, password }: typeof ROBIN) {
-  await field(page, "Name").fill(name);
-  await field(page, "Password").fill(password);
-  await button(page, "Sign in").click();
 }
 
 /** Ends every sign-in of theirs but this app's, as they or an admin can from another device. */

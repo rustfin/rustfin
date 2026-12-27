@@ -84,11 +84,12 @@ async fn list(
 }
 
 /// How the server gets on with a library.
-#[derive(Serialize, ToSchema)]
+#[derive(FromRow, Serialize, ToSchema)]
 struct LibraryDetails {
     id: String,
     name: String,
     kind: Kind,
+    #[sqlx(skip)]
     folders: Vec<LibraryFolder>,
     /// How many films people can see in it.
     films: i64,
@@ -97,6 +98,7 @@ struct LibraryDetails {
     /// How many files the server can't read.
     broken: i64,
     /// None: it isn't being looked through right now.
+    #[sqlx(skip)]
     looking: Option<Look>,
     /// When the last look ended, in milliseconds since 1970. None: there was none yet.
     looked_at: Option<i64>,
@@ -123,16 +125,6 @@ enum FolderState {
     NotConfirmed,
 }
 
-#[derive(FromRow)]
-struct Counted {
-    #[sqlx(flatten)]
-    library: Library,
-    films: i64,
-    unmatched: i64,
-    broken: i64,
-    looked_at: Option<i64>,
-}
-
 /// Every library with its folders, and how the server gets on with it. For admins.
 #[utoipa::path(
     get,
@@ -142,7 +134,7 @@ struct Counted {
 )]
 async fn details(_by: Admin, State(app): State<App>) -> Result<Json<Vec<LibraryDetails>>, Failure> {
     let mut db = app.db.begin().await?;
-    let libraries: Vec<Counted> = sqlx::query_as(
+    let mut all: Vec<LibraryDetails> = sqlx::query_as(
         "SELECT id, name, kind, looked_at,
              (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL) AS films,
              (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL
@@ -154,26 +146,15 @@ async fn details(_by: Admin, State(app): State<App>) -> Result<Json<Vec<LibraryD
     .fetch_all(&mut *db)
     .await?;
     let looking = app.looking.lock().expect("no panic while locked").clone();
-    let mut all = Vec::new();
-    for counted in libraries {
-        let Library { id, name, kind } = counted.library;
+    for library in &mut all {
         let folders = sqlx::query_as(
             "SELECT path, iif(NOT confirmed, 'not_confirmed', iif(offline_since IS NULL, 'ready', 'offline')) AS state,
                  (SELECT count(*) FROM files WHERE library_id = ?1 AND folder = f.path
                       AND missing_since IS NULL) AS files
              FROM library_folders f WHERE library_id = ?1 ORDER BY path",
         );
-        all.push(LibraryDetails {
-            folders: folders.bind(&id).fetch_all(&mut *db).await?,
-            name,
-            kind,
-            films: counted.films,
-            unmatched: counted.unmatched,
-            broken: counted.broken,
-            looking: looking.get(&id).copied(),
-            looked_at: counted.looked_at,
-            id,
-        });
+        library.folders = folders.bind(&library.id).fetch_all(&mut *db).await?;
+        library.looking = looking.get(&library.id).copied();
     }
     Ok(Json(all))
 }

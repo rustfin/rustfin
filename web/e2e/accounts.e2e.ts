@@ -17,18 +17,13 @@ import {
   testAlone as test,
   title,
   TV,
+  typeSignIn,
 } from "./server.ts";
 
 /** Live updates wait longer after each failed try. */
 const RECOVERS = { timeout: 30_000 };
 
 const signedInAs = (page: Page, name: string) => page.getByText(`You are signed in as ${name}`);
-
-async function typeSignIn(page: Page, { name, password } = ALEX) {
-  await field(page, "Name").fill(name);
-  await field(page, "Password").fill(password);
-  await button(page, "Sign in").click();
-}
 
 async function addRobin(own: Server) {
   const app = await own.app();
