@@ -389,6 +389,8 @@ export const test = base.extend<{ quiet: void }, { server: Server }>({
         if (browserName !== "firefox" || !isLeft) said.push(message);
       });
       await use();
+      // A call that a test answers itself can still be under way when it ends.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       expect(said).toEqual([]);
     },
     { auto: true },
