@@ -292,7 +292,9 @@ impl Plan {
     }
 
     /// The whole playlist: every part of the film, before any is made. So a player can go anywhere at once.
-    pub fn playlist(&self) -> String {
+    /// The addresses in it are only for this version of the film: another one is cut at other places, and a player can
+    /// still have parts of the one before.
+    pub fn playlist(&self, version: &str) -> String {
         let lengths = || self.cuts.windows(2).map(|cuts| cuts[1] - cuts[0]);
         let longest = lengths().max().unwrap_or_default();
         let mut text = format!(
@@ -300,7 +302,7 @@ impl Plan {
             up(longest, SECOND)
         );
         for (part, length) in lengths().enumerate() {
-            let _ = writeln!(text, "#EXTINF:{},\n{part}.ts", seconds(length));
+            let _ = writeln!(text, "#EXTINF:{},\n{part}.ts?v={version}", seconds(length));
         }
         text + "#EXT-X-ENDLIST\n"
     }
@@ -540,6 +542,8 @@ struct Open {
 #[derive(Clone)]
 struct Conversion {
     plan: Arc<Plan>,
+    /// Of its file.
+    version: String,
     send: mpsc::UnboundedSender<Message>,
     /// Closed once nothing of it is left: no FFmpeg, and no file.
     is_gone: watch::Receiver<()>,
@@ -637,21 +641,25 @@ impl Conversions {
 
     /// Whether a new film may be converted now. `start` asks again, because this can take a moment.
     pub async fn may_start(app: &App) -> Result<(), Refusal> {
-        Self::has_place(app, app.conversions.most).await
+        Self::has_place(app, app.conversions.most, None).await
     }
 
     /// Whether this playback session gets the next parts when it asks for them now.
     pub async fn may_go_on(app: &App, playback: &str) -> Result<(), Refusal> {
-        if app.conversions.find(playback).is_some() {
-            return Ok(());
-        }
-        Self::has_place(app, 2 * app.conversions.most).await
+        Self::has_place(app, 2 * app.conversions.most, Some(playback)).await
     }
 
-    async fn has_place(app: &App, most: usize) -> Result<(), Refusal> {
+    async fn has_place(app: &App, most: usize, playback: Option<&str>) -> Result<(), Refusal> {
         let conversions = app.conversions.clone();
-        if conversions.open().all.len() >= most {
-            return Err(Refusal::TooMany);
+        {
+            // Both at once: another request can begin the same one in between, and it would count itself.
+            let all = &conversions.open().all;
+            if playback.is_some_and(|playback| all.contains_key(playback)) {
+                return Ok(());
+            }
+            if all.len() >= most {
+                return Err(Refusal::TooMany);
+            }
         }
         let room = spawn_blocking(move || conversions.room()).await;
         if room.unwrap_or_default() < ROOM {
@@ -691,6 +699,7 @@ impl Conversions {
         let (send, messages) = mpsc::unbounded_channel();
         let (gone, is_gone) = watch::channel(());
         let plan = Arc::new(film.plan);
+        let version = film.file.version();
         let work = Work {
             app: app.clone(),
             // Not the session's: the next conversion for that can begin while this one's files go.
@@ -709,6 +718,7 @@ impl Conversions {
         };
         let conversion = Conversion {
             plan,
+            version,
             send,
             is_gone,
         };
@@ -724,7 +734,7 @@ impl Conversions {
     /// The playlist of a film that is converted right now.
     pub fn playlist(&self, playback: &str) -> Option<String> {
         self.find(playback)
-            .map(|conversion| conversion.plan.playlist())
+            .map(|conversion| conversion.plan.playlist(&conversion.version))
     }
 
     /// The number of a request that has just come in. Checking its pass takes a moment, and so an older one, from
@@ -733,12 +743,19 @@ impl Conversions {
         self.requests.fetch_add(1, SeqCst)
     }
 
-    /// Waits until a part is ready, for as long as that takes.
-    pub async fn part(&self, playback: &str, part: usize, request: u64) -> Part {
+    /// Waits until a part is ready, for as long as that takes. `version`: of the film, as the playlist said it.
+    pub async fn part(
+        &self,
+        playback: &str,
+        version: Option<&str>,
+        part: usize,
+        request: u64,
+    ) -> Part {
         let Some(conversion) = self.find(playback) else {
             return Part::NoConversion;
         };
-        if part >= conversion.plan.parts() {
+        let is_other = version.is_some_and(|version| version != conversion.version);
+        if is_other || part >= conversion.plan.parts() {
             return Part::Never;
         }
         let (answer, comes) = oneshot::channel();
@@ -2290,6 +2307,20 @@ mod tests {
             assert!(apart.abs() < 0.1, "{length}");
             assert!(!see(&player.part(120).await).await.sound.is_empty());
         }
+        // Its last piece is nearly a second long.
+        let pieces = folder.path().join("pieces.mkv");
+        #[rustfmt::skip]
+        run_ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc2=s=64x36:r=10:d=15", "-f", "lavfi", "-i",
+            "sine=r=48000:d=12.8,asetnsamples=n=48000:p=0", "-c:v", "mpeg4", "-c:a", "pcm_s16le",
+            pieces.to_str().unwrap(),
+        ]);
+        let player = Player::new(&pieces).await;
+        let length: i64 = sqlx::query_scalar("SELECT sound_ms FROM files")
+            .fetch_one(&player.server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(length, 12_800);
     }
 
     #[tokio::test]
@@ -2335,17 +2366,17 @@ mod tests {
         let conversions = &player.server.app.conversions;
         let (old, new) = (conversions.new_request(), conversions.new_request());
         assert!(matches!(
-            conversions.part(&player.id, 90, new).await,
+            conversions.part(&player.id, None, 90, new).await,
             Part::Ready(_)
         ));
         assert!(matches!(
-            conversions.part(&player.id, 20, old).await,
+            conversions.part(&player.id, None, 20, old).await,
             Part::NotNow
         ));
         player.part(91).await;
         assert_eq!(player.programs().len(), 1);
         // One request hears that its part is ready, and before it opens that, another one goes far away.
-        let ready = conversions.part(&player.id, 91, conversions.new_request());
+        let ready = conversions.part(&player.id, None, 91, conversions.new_request());
         let Part::Ready(path) = ready.await else {
             panic!("it was there a moment ago");
         };
@@ -2688,7 +2719,16 @@ mod tests {
             "the film that they play, where it is now"
         );
 
-        // The same after its file got something else in it.
+        // The same after its file got something else in it. It is cut at other places, so what the player knows of the
+        // one before leads nowhere, and it has to ask for the playlist again.
+        let named = async || {
+            let text = get(&player.server, &player.address).await.2;
+            let text = String::from_utf8(text.to_vec()).unwrap();
+            let part = text.lines().find(|line| line.starts_with("0.ts")).unwrap();
+            player.address.replace("index.m3u8", part)
+        };
+        let status = async |address: &str| get(&player.server, address).await.0;
+        let before = named().await;
         let clip = Clip {
             name: "longer.mkv",
             size: "64x36",
@@ -2702,7 +2742,8 @@ mod tests {
         fs::rename(longer, folder.join("Moved/Mine (1999).mkv")).unwrap();
         look().await;
         // One before all that were asked for: a busy machine can have made later ones already.
-        player.part(0).await;
+        assert_eq!(status(&before).await, 404);
+        assert_eq!(status(&named().await).await, 200);
         let length = *player.cuts().await.last().unwrap();
         assert!(length > 209.0, "{length}");
     }

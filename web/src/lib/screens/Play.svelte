@@ -134,13 +134,15 @@
     const { id, kind } = playback;
     const wasPaused = !stopped && player.isPaused;
     const problem = await refusalOf(async () => {
-      const { ended } = await ask((client) => client.getPlayback(id));
+      const { ended, refused } = await ask((client) => client.getPlayback(id));
       if (mine !== turn) return;
       if (ended === "silence" || ended === "time_limit") {
         const pass = await ask((client) => client.renewPass(id));
         return mine === turn ? open(pass, wasPaused) : giveBack(pass);
       }
       if (ended) return over(ended);
+      // Safari's own player never says so.
+      if (refused) return notNow(refused);
       // It works as far as the server knows, so once without a word: the connection was away for a moment.
       if (Date.now() - triedAt < 30_000) {
         const isUnclear = kind === "hls" && !player.hearsWhy;

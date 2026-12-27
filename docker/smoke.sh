@@ -249,7 +249,7 @@ started=$("${as_admin[@]}" "$address/v1/me/playback" --json "{\"title_id\": \"$f
 jq -c 'del(.address)' <<<"$started"
 [ "$(jq -r .way <<<"$started")" = both ]
 playlist=$address$(jq -r .address <<<"$started")
-grep -q '^3\.ts$' <<<"$(curl -fsS "$playlist")"
+grep -q '^3\.ts?v=' <<<"$(curl -fsS "$playlist")"
 # The last one too, for which FFmpeg starts again.
 for part in 0 3; do
   curl -fsS -o "$dir/part" "${playlist%index.m3u8}$part.ts"

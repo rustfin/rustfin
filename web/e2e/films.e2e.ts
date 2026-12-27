@@ -1367,6 +1367,15 @@ test("when a part can't be converted right now the page says why, and can try ag
   );
   await page.reload();
   await expect(problem(page)).toContainText("Too many films may be converted right now, or");
+  // The server does, when it is asked.
+  await page.route("**/v1/me/playback/*", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({
+      json: { ...(await (await route.fetch()).json()), refused: "disk_full" },
+    });
+  });
+  await button(page, "Try again").click();
+  await expect(problem(page)).toContainText("because its disk is full");
 });
 
 test("a conversion that can't go on says why", async ({ page, own }) => {

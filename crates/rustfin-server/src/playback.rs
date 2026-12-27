@@ -280,7 +280,10 @@ async fn playlist(State(app): State<App>, Id(pass): Id) -> Result<Response, Fail
     // A player can ask again long after the last part, and that starts nothing.
     let text = match app.conversions.playlist(&playback.id) {
         Some(text) => text,
-        None => film_of(&app, &playback).await?.plan.playlist(),
+        None => {
+            let film = film_of(&app, &playback).await?;
+            film.plan.playlist(&film.file.version())
+        }
     };
     Ok(([(CONTENT_TYPE, "application/vnd.apple.mpegurl")], text).into_response())
 }
@@ -293,6 +296,8 @@ async fn part(
 ) -> Result<Response, Failure> {
     let number = name.strip_suffix(".ts").and_then(|n| n.parse().ok());
     let number: usize = number.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
+    let version = request.uri().query().and_then(|v| v.strip_prefix("v="));
+    let version = version.map(str::to_owned);
     let request_number = app.conversions.new_request();
     let pass: TokenHash = Sha256::digest(pass).into();
     let ready = async {
@@ -303,7 +308,7 @@ async fn part(
             let playback = use_pass_for(&app, &pass, Kind::Hls).await?;
             match app
                 .conversions
-                .part(&playback.id, number, request_number)
+                .part(&playback.id, version.as_deref(), number, request_number)
                 .await
             {
                 Part::Ready(path) => return Ok((path, checked_at)),

@@ -246,7 +246,7 @@ async fn find_sound_length(app: &App, film: &File, sound: u32, length: i64) -> i
     Ok(end.unwrap_or(heard).clamp(0, length))
 }
 
-/// When the film starts, and when the last piece of this sound begins, from one place in the film on.
+/// When the film starts, and when the last piece of this sound ends, from one place in the film on.
 async fn last_sound(
     app: &App,
     film: File,
@@ -260,7 +260,7 @@ async fn last_sound(
         .args(["-v", "quiet", "-of", "csv", "-read_intervals", place])
         .args([
             "-show_entries",
-            "packet=stream_index,pts_time:format=start_time",
+            "packet=stream_index,pts_time,duration_time:format=start_time",
         ])
         .stdout(Stdio::piped());
     let mut running = command.spawn()?;
@@ -271,7 +271,8 @@ async fn last_sound(
         let mut parts = line.split(',');
         match (parts.next(), parts.next(), parts.next()) {
             (Some("packet"), Some(stream), Some(time)) if stream.parse() == Ok(sound) => {
-                last = last.max(micros(time));
+                let long = parts.next().and_then(micros).unwrap_or_default();
+                last = last.max(micros(time).map(|time| time.saturating_add(long)));
             }
             (Some("format"), Some(time), _) => start = micros(time),
             _ => {}

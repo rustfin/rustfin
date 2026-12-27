@@ -162,6 +162,11 @@ pub struct Choice {
 }
 
 impl TitleFile {
+    /// Another one once something else is in the file.
+    pub fn version(&self) -> String {
+        format!("{:x}.{:x}", self.size, self.modified_at)
+    }
+
     pub fn tracks(&self) -> Tracks {
         let tracks = self.tracks.as_deref();
         tracks
