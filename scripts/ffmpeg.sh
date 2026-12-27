@@ -13,6 +13,7 @@ case $processor in
   *) echo "there is no build for $processor" >&2; exit 1 ;;
 esac
 name=ffmpeg-$version-$kind-gpl-8.1
+# BtbN's: github.com/BtbN/FFmpeg-Builds leads here.
 builds=https://github.com/FFmpeg-Builds/FFmpeg-Builds
 [ "$(cat "$target/sha256" 2>/dev/null)" != "$sha256" ] || exit 0
 

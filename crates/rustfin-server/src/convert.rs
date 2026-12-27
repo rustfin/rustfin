@@ -161,7 +161,7 @@ fn rate(film: Option<f64>) -> Rate {
 }
 
 /// The size to show, with square pixels and upright: at most 1920x1080 or 1080x1920, and never larger than it is.
-fn size(video: &Video) -> (u64, u64) {
+pub fn size(video: &Video) -> (u64, u64) {
     let (mut width, mut height) = (
         f64::from(video.width.max(2)),
         f64::from(video.height.max(2)),

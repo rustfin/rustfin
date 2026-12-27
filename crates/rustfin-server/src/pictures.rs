@@ -22,6 +22,7 @@ use tokio::{
 use crate::{
     api::App,
     backup::{new_file, remove_folder},
+    convert::size,
     ffmpeg::{Ffmpeg, Program, normal_colors},
     probe::Video,
     scan::{LONGEST_READ, ask_disk},
@@ -201,29 +202,9 @@ const NAMES: [&str; 3] = ["large", "small", "wide"];
 
 /// Upright, with square pixels and normal colors, and then the middle of it in each size.
 fn filters(video: &Video, choose: &str) -> String {
-    let shape = video
-        .pixel_shape
-        .as_deref()
-        .and_then(|shape| shape.split_once(':'));
-    let shape =
-        shape.and_then(|(wide, high)| Some((wide.parse::<f64>().ok()?, high.parse::<f64>().ok()?)));
-    let shape = shape.map_or(1.0, |(wide, high)| wide / high);
-    let shape = if (0.1..10.0).contains(&shape) {
-        shape
-    } else {
-        1.0
-    };
-    let (mut width, mut height) = (
-        f64::from(video.width.max(2)) * shape,
-        f64::from(video.height.max(2)),
-    );
-    if video.rotation % 180 == 90 {
-        // FFmpeg turns it before the first filter.
-        (width, height) = (height, width);
-    }
-    let smaller = (1920.0 / width.max(height)).min(1.0);
+    let (width, height) = size(video);
+    let (width, height) = (width as f64, height as f64);
     let even = |size: f64| ((size / 2.0).round() * 2.0).max(2.0);
-    let (width, height) = (even(width * smaller), even(height * smaller));
     let colors = normal_colors(video);
     let poster = format!(
         "crop={}:{}",
