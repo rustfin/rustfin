@@ -191,19 +191,24 @@ async fn last_sound(
     let mut running = command.spawn()?;
     let output = running.stdout.take().expect("it was asked for");
     let mut lines = BufReader::new(output).lines();
-    let (mut start, mut last) = (0, None);
+    let (mut start, mut last) = (None, None);
     while let Some(line) = lines.next_line().await? {
         let mut parts = line.split(',');
         match (parts.next(), parts.next(), parts.next()) {
             (Some("packet"), Some(stream), Some(time)) if stream.parse() == Ok(sound) => {
                 last = last.max(micros(time));
             }
-            (Some("format"), Some(time), _) => start = micros(time).unwrap_or_default(),
+            (Some("format"), Some(time), _) => start = micros(time),
             _ => {}
         }
     }
-    running.wait().await?;
-    Ok((start, last))
+    // Otherwise "nothing found" could be a sound that it never got to.
+    let is_done = running.wait().await?.success();
+    let start = start.filter(|_| is_done);
+    Ok((
+        start.ok_or_else(|| io::Error::other("ffprobe failed"))?,
+        last,
+    ))
 }
 
 /// From seconds, as ffprobe says them.

@@ -1130,7 +1130,7 @@ fn ends_with_us(command: &mut tokio::process::Command) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, net::SocketAddr, panic::Location, process::Command};
+    use std::{collections::BTreeSet, net::SocketAddr, panic::Location};
 
     use axum::{
         body::{Body, Bytes, to_bytes},
@@ -1142,7 +1142,9 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::testing::{self, Answer, TestServer, ffmpeg, look_into, run_ffmpeg};
+    use crate::testing::{
+        self, Answer, TestServer, ffmpeg, look_into, run_ffmpeg, with_low_priority,
+    };
 
     /// How many black or white fields say the number of a picture.
     const BITS: usize = 12;
@@ -1215,6 +1217,9 @@ mod tests {
         "-x265-params",
         "log-level=none",
     ];
+
+    /// The tests that convert take turns, because others beside them measure how long something takes.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// `robin`, who plays the film.
     struct Player {
@@ -1400,7 +1405,7 @@ mod tests {
     }
 
     fn output(program: PathBuf, args: &[&str]) -> Vec<u8> {
-        let output = Command::new(program)
+        let output = with_low_priority(&program)
             .args(["-v", "error"])
             .args(args)
             .output()
@@ -1600,6 +1605,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_that_stays_is_cut_at_its_keyframes() {
+        let _turn = TURN.lock().await;
         // Three pictures in a row that need later ones, in an MP4 whose index is at the end.
         let how = [&X264[..], &["-g", "50", "-bf", "3", "-c:a", "ac3"]].concat();
         let clip = Clip {
@@ -1653,6 +1659,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_converted_picture_and_its_sound_keep_the_films_time() {
+        let _turn = TURN.lock().await;
         // 10 bits, 23.976 pictures a second and 5.1 sound, which most films have.
         let how = [
             &X265[..],
@@ -1769,6 +1776,7 @@ mod tests {
 
     #[tokio::test]
     async fn odd_pictures_come_out_right() {
+        let _turn = TURN.lock().await;
         // A phone: no steady rate, with whole seconds that stay the same, and held upright.
         let how = [&X265[..], &["-fps_mode", "vfr", "-c:a", "aac"]].concat();
         let clip = Clip {
@@ -1860,23 +1868,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_stays_near_the_viewer() {
+    async fn it_knows_where_the_sound_ends() {
+        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
         for sound_ends in [600.0, 279.0] {
-            stays_near_the_viewer(&long_film(folder.path(), sound_ends), sound_ends).await;
+            let player = Player::new(&long_film(folder.path(), sound_ends)).await;
+            let length: i64 = sqlx::query_scalar("SELECT sound_ms FROM files")
+                .fetch_one(&player.server.app.db)
+                .await
+                .unwrap();
+            let apart = length as f64 / 1000.0 - sound_ends;
+            assert!(apart.abs() < 0.1, "{length}");
+            assert!(!see(&player.part(120).await).sound.is_empty());
         }
     }
 
-    async fn stays_near_the_viewer(film: &Path, sound_ends: f64) {
-        let player = Player::new(film).await;
-        let length: i64 = sqlx::query_scalar("SELECT sound_ms FROM files")
-            .fetch_one(&player.server.app.db)
-            .await
-            .unwrap();
-        assert!(
-            (length as f64 / 1000.0 - sound_ends).abs() < 0.1,
-            "{length}"
-        );
+    #[tokio::test]
+    async fn it_stays_near_the_viewer() {
+        let _turn = TURN.lock().await;
+        let folder = tempfile::tempdir().unwrap();
+        let player = Player::new(&long_film(folder.path(), 600.0)).await;
         until(async || player.is_waiting()).await;
         let made = player.parts();
         assert!(made.len() <= 17, "{made:?}");
@@ -1919,6 +1930,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_is_left_of_it_however_it_ends() {
+        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
         let film = long_film(folder.path(), 600.0);
         for how in ["stop", "stop as admin", "access", "unused", "server"] {
@@ -1974,6 +1986,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_that_fails_starts_again_once_and_then_says_so() {
+        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
         let film = long_film(folder.path(), 600.0);
         let kill = |player: &Player| {
@@ -2020,6 +2033,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_can_watch_and_a_third_has_to_wait() {
+        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
         let mut player = Player::new(&long_film(folder.path(), 600.0)).await;
         let first = player.started.clone();
@@ -2077,6 +2091,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_part_is_whole_when_ffmpeg_says_that_it_is_ready() {
+        let _turn = TURN.lock().await;
         let folder = tempfile::tempdir().unwrap();
         let how = [&X264[..], &["-g", "10", "-c:a", "aac"]].concat();
         let film = Clip {

@@ -54,9 +54,16 @@ pub fn ffmpeg() -> PathBuf {
     program
 }
 
+/// A program that gives way to everything else, because some tests measure how long something takes.
+pub fn with_low_priority(program: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("nice");
+    command.args(["-n", "19"]).arg(program);
+    command
+}
+
 /// Makes a film, or something else, from FFmpeg's own test patterns. `args`: see its manual.
 pub fn run_ffmpeg(args: &[&str]) {
-    let mut command = std::process::Command::new(ffmpeg());
+    let mut command = with_low_priority(&ffmpeg());
     command.args(["-nostdin", "-v", "error", "-y"]).args(args);
     let output = command.output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
@@ -263,6 +270,7 @@ impl TestServer {
         server.app.ffmpeg = Arc::new(found);
         // Whatever this machine has, or tests would hang on its number of processors.
         server.settings.playback.conversions = Some(2);
+        server.settings.playback.threads = 2;
         server.app.conversions = Arc::new(Conversions::new(&server.settings));
         let (db, app) = (server.app.db.clone(), server.app.clone());
         server.router = crate::http::router(db, app, Vec::new());
