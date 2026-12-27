@@ -87,7 +87,7 @@ docker build -t rustfin docker
   | `src/pictures.rs` | Keeping the pictures of titles. Doesn't take any from films yet |
   | `src/tmdb.rs` | The key for TMDb and its routes. Asks TMDb nothing yet |
   | `src/decide.rs` | How a file is played, and why |
-  | `src/keyframes.rs` | Where the picture of an MP4 or MKV can be cut as it is, from its index |
+  | `src/keyframes.rs` | Where the picture of an MP4 or MKV can be cut as it is, from its index, and when its sound ends |
   | `src/convert.rs` | How a film is cut in parts, what FFmpeg gets for that, and the life of each conversion |
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
@@ -213,7 +213,8 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
 - `playbacks` keeps the file, the way and the reasons it started with, and a new pass goes on with them. A pass opens only the kind of address its way has: `/video` for `as_is`, `/index.m3u8` and its parts for the others.
 - **Every part has to begin exactly where the playlist says, whichever start of FFmpeg made it.** So a converted film gets a steady rate of pictures, and all starts count the same pictures and the same pieces of sound. A new option for FFmpeg can break that without an error: the tests in `convert.rs` read a clock in the picture and beeps in the sound, after jumps too. Add a clip there for a new kind of film.
-- FFmpeg traps that those tests know: `-force_key_frames` counts from where that FFmpeg started, not from the start of the film. The segment muxer names a part before it is written, without `-fflags +flush_packets`. It moves all times when something begins below 0, unless both it and the parts are told not to. `-ss` alone drops a picture that began before the place and is still shown there.
+- FFmpeg traps that those tests know: `-force_key_frames` counts from where that FFmpeg started, not from the start of the film. The segment muxer names a part before it is written, without `-fflags +flush_packets`. It moves all times when something begins below 0, unless both it and the parts are told not to. `-ss` alone drops a picture that began before the place and is still shown there. FFmpeg learns that the sound has ended only when the whole film has, so silence after it needs `keyframes::sound_length`, and browsers stop where the sound does.
+- `files.keyframes` and `files.sound_ms` are filled when a film is first played. A trigger empties them when the file's size or time changes.
 - The picture stays as it is only when `keyframes.rs` finds where to cut it. ffprobe has to find some of the same keyframes, and each must be one that a player can start at: after a jump to an "open" one, Chrome stops with an error.
 - One task has each conversion (`Work`), and nothing else touches its FFmpeg or its files. Ask it with `Conversions`. It ends by itself when its pass does (it looks every 3 seconds, which is no use of the pass), and after 90 seconds without a request. The next request starts it again.
 - A conversion may only be started from an async task, never from a blocking thread: the system ends FFmpeg together with the thread that started it.

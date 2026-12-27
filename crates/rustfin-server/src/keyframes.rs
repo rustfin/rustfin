@@ -721,7 +721,7 @@ mod tests {
         // Pictures before a keyframe that also need what comes after it.
         film(&path("open.mp4"), &["-x264-params", "open-gop=1"]);
         film(&path("open.mkv"), &["-x264-params", "open-gop=1"]);
-        // One that says other times than the film has: a second later in the middle.
+        // One that says other times than the film has: a second sooner in the middle.
         let mut lies = fs::read(path("good.mkv")).unwrap();
         let cues = lies
             .windows(4)
@@ -733,8 +733,8 @@ mod tests {
             if lies[at..at + 2] == [0xb3, 0x83]
                 && (66_000..90_000).contains(&number(&lies[at + 2..at + 5]))
             {
-                let later = number(&lies[at + 2..at + 5]) + 1000;
-                lies[at + 2..at + 5].copy_from_slice(&later.to_be_bytes()[5..]);
+                let sooner = number(&lies[at + 2..at + 5]) - 1000;
+                lies[at + 2..at + 5].copy_from_slice(&sooner.to_be_bytes()[5..]);
                 changed += 1;
             }
         }
