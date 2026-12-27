@@ -36,7 +36,7 @@ pub const CLEAN_UP: &str = "remove pictures of films that are gone";
 const LONGEST: Duration = Duration::from_secs(60);
 /// Enough for a 4K film with a few of its pictures side by side.
 const MEMORY: u64 = 1024 * 1024 * 1024;
-const LARGEST: usize = 10 * 1024 * 1024;
+pub const LARGEST: usize = 10 * 1024 * 1024;
 
 /// Two at once could each remove what the other has just kept.
 // ponytail: one lock for all titles. One for each if keeping ever takes longer than getting them.

@@ -27,6 +27,7 @@ use crate::{
     restore::{REPLACED, hold, step},
     sessions::ConfirmedAdmin,
     settings::{Folders, Settings},
+    tmdb,
 };
 
 /// Every table, and whether a backup holds it. One that isn't listed never gets in, and a test fails
@@ -93,6 +94,9 @@ pub struct Manifest {
     /// The server had a token for its domain's DNS. The token itself stays there.
     #[serde(default)]
     pub had_dns_token: bool,
+    /// The same for the key for TMDb.
+    #[serde(default)]
+    pub had_tmdb_key: bool,
 }
 
 impl Manifest {
@@ -112,6 +116,7 @@ impl Manifest {
             changed_at,
             made_at,
             had_dns_token: false,
+            had_tmdb_key: false,
         })
     }
 
@@ -312,6 +317,7 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
     let mut manifest = Manifest::of(&mut *copy.acquire().await?, now).await?;
     copy.close().await;
     manifest.had_dns_token = https::has_token(&settings.folders.config);
+    manifest.had_tmdb_key = tmdb::has_key(&settings.folders.config);
     let texts = [
         serde_json::to_string(&manifest)?,
         serde_json::to_string(&edit_settings::moving(&settings.source)?)?,
@@ -1106,6 +1112,7 @@ mod tests {
             changed_at: 0,
             made_at: 0,
             had_dns_token: false,
+            had_tmdb_key: false,
         };
         let manifest = serde_json::to_vec(&manifest).unwrap();
         let database = fs::read(&path).unwrap();

@@ -41,7 +41,7 @@ A server that is told to stop finishes a backup that it is making, and then stop
 
 A PIN that is off after too many wrong tries works again after a restore: the count is as it was in the backup.
 
-**Never in a backup:** the films themselves and their pictures, signed-in devices, invites, reset links and the outside check. What the server knows about updates and visits without HTTPS isn't either: it finds that out again. The certificate for HTTPS, its key and the token for your domain's DNS stay in `secrets` in the config folder: a backup only says that there was a token, so that a restore on a new machine can tell you to run `rustfin https` again.
+**Never in a backup:** the films themselves and their pictures, signed-in devices, invites, reset links and the outside check. What the server knows about updates and visits without HTTPS isn't either: it finds that out again. The key for TMDb, the certificate for HTTPS, its key and the token for your domain's DNS stay in `secrets` in the config folder: a backup only says that there was a key for TMDb or a token, so that a restore on a new machine can tell you to type the key in again, or to run `rustfin https` again.
 
 ## The access record
 
@@ -120,7 +120,7 @@ That is a restore too: everyone is signed out again, and what was taken away in 
 
 ### What stays with the machine
 
-The address and port, the folders, `http.public_address`, `http.trusted_proxies`, `http.home_networks`, all of `https` with its certificate and token, what the server opened on the router, and `ffmpeg_path` stay as they are. On a new machine, set them there.
+The address and port, the folders, `http.public_address`, `http.trusted_proxies`, `http.home_networks`, all of `https` with its certificate and token, what the server opened on the router, the key for TMDb, `films.country` and `ffmpeg_path` stay as they are. On a new machine, set them there.
 
 ### Which backups work
 

@@ -55,6 +55,7 @@ use crate::{
     sessions::ConfirmedAdmin,
     settings::Settings,
     setup::ALREADY_SET_UP,
+    tmdb,
 };
 
 /// The folder with the data that the last restore replaced, and its name in the list of backups.
@@ -431,6 +432,8 @@ pub enum TypeAgain {
     /// The token for the domain's DNS, for HTTPS. On the server's machine, `rustfin https` asks for it and
     /// for the server's name.
     DnsToken,
+    /// The key for TMDb, for `setTmdbKey`.
+    TmdbKey,
 }
 
 /// What a restore would do. Show it, and let an admin decide. Times are milliseconds since 1970.
@@ -762,10 +765,15 @@ impl Restores {
             gone,
             gone_names,
             recovery_command: (!has_admin).then(|| RECOVERY.to_owned()),
-            type_again: (backup.had_dns_token && !https::has_token(&folders.config))
-                .then_some(TypeAgain::DnsToken)
-                .into_iter()
-                .collect(),
+            type_again: [
+                (backup.had_dns_token && !https::has_token(&folders.config))
+                    .then_some(TypeAgain::DnsToken),
+                (backup.had_tmdb_key && !tmdb::has_key(&folders.config))
+                    .then_some(TypeAgain::TmdbKey),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         };
         step("prepared");
         Ok(Pending {
@@ -1233,6 +1241,7 @@ fn describe(plan: &Plan) -> String {
     for again in &plan.type_again {
         lines.push(match again {
             TypeAgain::DnsToken => "The server of this backup had HTTPS with a token for its domain's DNS, which is never in a backup. To have HTTPS here, run afterwards: rustfin https".to_owned(),
+            TypeAgain::TmdbKey => "The server of this backup had a key for TMDb, which is never in a backup. To go on getting descriptions and pictures of films, type it in again afterwards.".to_owned(),
         });
     }
     match (plan.asks, plan.record_at) {

@@ -29,6 +29,7 @@ mod passwords;
 mod pictures;
 mod playback;
 mod probe;
+mod ratings;
 mod record;
 mod recover;
 mod restore;
@@ -270,6 +271,8 @@ async fn serve(settings: Settings) -> Result<bool> {
         jobs.start(scan::JOB, HOUR, move || scan::look_through_all(app.clone()));
     }
     {
+        // Another country has other age ratings.
+        jobs::want_if_changed(&db, tmdb::JOB, &settings.films.country).await?;
         let app = app.clone();
         jobs.start(tmdb::JOB, HOUR, move || tmdb::get_information(app.clone()));
     }
