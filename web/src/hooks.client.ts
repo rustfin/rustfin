@@ -9,6 +9,8 @@ import { applyTheme } from "#lib/theme.ts";
 
 chooseLayout();
 hideSecret();
+// Safari on a phone only shows that something is pressed on a page that listens for touches.
+document.addEventListener("touchstart", () => {}, { passive: true });
 
 /** What a page's `load` threw. A server that is away is on the error page already, and is no fault of the app. */
 export const handleError: HandleClientError = ({ kind, error }) => {

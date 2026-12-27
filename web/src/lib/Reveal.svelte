@@ -13,7 +13,7 @@
     isOpen = isNowOpen;
     said = words;
     await tick();
-    place.querySelector<HTMLElement>("input, button")!.focus();
+    place.querySelector<HTMLElement>("input:not([hidden]), button")!.focus();
   }
 </script>
 

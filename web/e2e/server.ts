@@ -4,19 +4,61 @@ import { type Browser, expect, type Locator, type Page, test as base } from "@pl
 import { type Client, createClient } from "@rustfin/toolkit";
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, request as send, type Server as Proxy } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 
 const root = join(import.meta.dirname, "../..");
 const program = join(root, "target/debug/rustfin");
+export const ffmpeg = join(root, "target/ffmpeg/ffmpeg");
 
 /** The first admin. */
 export const ALEX = { name: "alex", password: "seven green lamps by the harbour" };
 /** A regular user. */
 export const ROBIN = { name: "robin", password: "blue kettle sails" };
+
+/** A film for `Server.addFilms`. */
+export type Film = {
+  /** As the server reads it in the file's name, or `addFilms` never finds it. */
+  name: string;
+  year?: number;
+  part?: number;
+  seconds?: number;
+  /** Not a video at all. */
+  isBroken?: boolean;
+  /** This file, in place of a test pattern that every browser plays. */
+  file?: string;
+  age?: number;
+  description?: string;
+  /** Pictures for it, as FFmpeg draws them or from a file. */
+  poster?: string;
+  backdrop?: string;
+};
+
+const HAVE_PICTURES = `SELECT count(*) AS count FROM titles
+  WHERE library_id = ? AND poster IS NOT NULL AND backdrop IS NOT NULL`;
+
+/** A picture that FFmpeg draws, for `Film`. */
+export const PICTURE = "gradients=c0=0x3a2030:c1=0x9a5a30:nb_colors=2:x0=0:y0=0:x1=800:y1=800";
+
+/** Runs the FFmpeg of the tests. */
+export function runFfmpeg(...args: string[]) {
+  const { status, stderr } = spawnSync(ffmpeg, ["-v", "error", "-nostdin", "-y", ...args]);
+  if (status) throw new Error(`FFmpeg failed: ${stderr}`);
+}
 
 /** Where the server is for a browser that goes through `Server.proxy()`: on plain http://, and not this machine. */
 export const HOME = "http://192.168.1.2:8420";
@@ -47,12 +89,14 @@ export class Server {
       RUSTFIN_FOLDERS__CACHE: join(this.#folder, "cache"),
       RUSTFIN_FOLDERS__TRANSCODE: join(this.#folder, "transcode"),
       RUSTFIN_UPDATES__CHECK: "false",
+      RUSTFIN_FFMPEG_PATH: ffmpeg,
       ...this.settings,
     };
   }
 
   async start() {
     if (!existsSync(program)) throw new Error("build the server first: cargo build");
+    if (!existsSync(ffmpeg)) throw new Error("get FFmpeg first: scripts/ffmpeg.sh");
     if (!existsSync(join(root, "web/build/index.html")))
       throw new Error("build the web app first: bun run build");
     const started = spawn(program, { env: this.#env });
@@ -96,8 +140,108 @@ export class Server {
     return join(this.#folder, "config");
   }
 
+  /** Where the folders of its libraries are. */
+  get media() {
+    return join(this.#folder, "media");
+  }
+
   get backups() {
     return join(this.config, "backups");
+  }
+
+  /** Adds a library for films with an empty folder of its own. */
+  addLibrary(app: Client, name: string) {
+    return app.addLibrary({ name, kind: "films", folders: [this.#newFolder()] });
+  }
+
+  #newFolder() {
+    const folder = join(this.media, crypto.randomUUID());
+    mkdirSync(folder, { recursive: true });
+    return folder;
+  }
+
+  /** Puts the files of these films in a new folder, called `Name (year).mp4`, and returns the folder. */
+  makeFilms(films: Film[]) {
+    const folder = this.#newFolder();
+    for (const film of films) {
+      const from = film.file ?? this.#video(film.seconds ?? 8);
+      const year = film.year ? ` (${film.year})` : "";
+      const part = film.part ? ` cd${film.part}` : "";
+      const path = join(folder, `${film.name}${year}${part}${extname(from)}`);
+      if (film.isBroken) writeFileSync(path, "not a video");
+      else copyFileSync(from, path);
+      // One that was written a moment ago may still be on its way, and the server waits with it.
+      utimesSync(path, 1_600_000_000, 1_600_000_000);
+    }
+    return folder;
+  }
+
+  /**
+   * Adds a library with these films, and waits until the server has looked through it and has taken a picture
+   * from each film. What would come from TMDb, which no test can ask, is written by hand after that. Returns
+   * the IDs of the films by name.
+   */
+  async addFilms(app: Client, library: string, films: Film[]) {
+    const added = await app.addLibrary({
+      name: library,
+      kind: "films",
+      folders: [this.makeFilms(films)],
+    });
+    if (added.status !== 201) throw new Error(`refused: ${added.data.error}`);
+    const nameOf = ({ name, part }: { name: string; part?: number | null }) =>
+      part ? `${name} ${part}` : name;
+    const ids: Record<string, string> = {};
+    await expect
+      .poll(
+        async () => {
+          const listed = await app.listTitles({ library: added.data.id, limit: 200 });
+          if (listed.status !== 200) throw new Error(`refused: ${listed.data.error}`);
+          for (const film of listed.data.titles) ids[nameOf(film)] = film.id;
+          return Object.keys(ids).sort();
+        },
+        { timeout: 60_000 },
+      )
+      .toEqual(films.map(nameOf).sort());
+    // Or the picture that is on its way takes the place of the one below.
+    const withPictures = films.filter(({ isBroken }) => !isBroken).length;
+    await expect
+      .poll(() => this.change((db) => db.query(HAVE_PICTURES).get(added.data.id)), { timeout: 60_000 })
+      .toEqual({ count: withPictures });
+    this.change((db) => {
+      const set = db.prepare("UPDATE titles SET age_rating = ?, description = ? WHERE id = ?");
+      for (const film of films) set.run(film.age ?? null, film.description ?? null, ids[nameOf(film)]!);
+    });
+    for (const film of films) {
+      const id = ids[nameOf(film)]!;
+      if (film.poster) this.#addPicture(id, "poster", film.poster, [342, 780]);
+      if (film.backdrop) this.#addPicture(id, "backdrop", film.backdrop, [1280]);
+    }
+    return ids;
+  }
+
+  /** Makes each one once. */
+  #video(seconds: number) {
+    const path = join(this.#folder, `${seconds}.mp4`);
+    if (!existsSync(path)) {
+      const [picture, sound] = [`testsrc2=s=320x180:r=10:d=${seconds}`, `sine=d=${seconds}`];
+      const inputs = ["-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", sound];
+      const video = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "10"];
+      runFfmpeg(...inputs, ...video, "-c:a", "aac", "-movflags", "+faststart", path);
+    }
+    return path;
+  }
+
+  #addPicture(id: string, name: "poster" | "backdrop", from: string, widths: number[]) {
+    const folder = join(this.#folder, "cache/pictures", id);
+    mkdirSync(folder, { recursive: true });
+    const shape = name === "poster" ? "3/2" : "9/16";
+    for (const width of widths) {
+      const size = `scale=${width}:ceil(${width}*${shape}):force_original_aspect_ratio=increase,crop=${width}:ceil(${width}*${shape})`;
+      const input = existsSync(from) ? ["-i", from] : ["-f", "lavfi", "-i", from];
+      const path = join(folder, `${name}-test-${width}`);
+      runFfmpeg(...input, "-vf", size, "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", path);
+    }
+    this.change((db) => db.run(`UPDATE titles SET ${name} = 'test' WHERE id = ?`, [id]));
   }
 
   /** Waits until the process has ended by itself. */
@@ -186,20 +330,27 @@ export class Server {
     return createClient({ baseUrl: this.url, token: reply.data.token });
   }
 
-  #change(query: string) {
+  /** Changes the database behind the server's back. */
+  change<T>(work: (db: Database) => T): T {
     const db = new Database(join(this.#folder, "config/rustfin.db"));
-    db.run(query);
-    db.close();
+    db.run("PRAGMA busy_timeout = 5000");
+    try {
+      return db.transaction(() => work(db))();
+    } finally {
+      db.close();
+    }
   }
 
   /** As if everyone typed their password more than 15 minutes ago. */
   letTimePass() {
-    this.#change("UPDATE sessions SET confirmed_at = 0");
+    this.change((db) => db.run("UPDATE sessions SET confirmed_at = 0"));
   }
 
   /** As if every open link was made too long ago. */
   expireLinks() {
-    this.#change(`UPDATE links SET ends_at = ${Date.now() - 1000} WHERE state = 'open'`);
+    this.change((db) =>
+      db.run(`UPDATE links SET ends_at = ${Date.now() - 1000} WHERE state = 'open'`),
+    );
   }
 }
 
@@ -221,19 +372,25 @@ export const test = base.extend<{ quiet: void }, { server: Server }>({
   baseURL: ({ server }, use) => use(server.url),
   /** Fails when a page complains: a script the page policy refuses only shows up in the console. */
   quiet: [
-    async ({ page }, use) => {
+    async ({ page, browserName }, use) => {
       const said: string[] = [];
       page.on("console", (line) => {
-        // Browsers also write down every refusal of the server, which is a normal answer.
-        const isAnswer = line.location().url.includes("/v1/");
+        // Browsers also write down every refusal of the server, which is a normal answer. So is the end of a pass.
+        const isAnswer = /\/(v1|s)\//.test(line.location().url);
         // And that one header does nothing on http://, except at localhost.
         const isPlain = line.text().includes("Cross-Origin-Opener-Policy header has been ignored");
         // Firefox's number for a font that was still on its way when the page was left.
         const isLeft = line.text().includes("status=2152398850");
         if (line.type() === "error" && !isAnswer && !isPlain && !isLeft) said.push(line.text());
       });
-      page.on("pageerror", (error) => said.push(error.message));
+      page.on("pageerror", ({ message }) => {
+        // The same for a script. The other browsers still tell when a file is missing.
+        const isLeft = message.startsWith("error loading dynamically imported module");
+        if (browserName !== "firefox" || !isLeft) said.push(message);
+      });
       await use();
+      // A call that a test answers itself can still be under way when it ends.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       expect(said).toEqual([]);
     },
     { auto: true },
@@ -297,10 +454,57 @@ export async function reachedByArrows(page: Page) {
   return seen;
 }
 
+/** Holds back every answer from this address until the returned function is called. */
+export async function hold(page: Page, address: string) {
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route(address, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  return free;
+}
+
+/** Notes every answer of the server that the page has read and dealt with: see `dealtWith`. */
+export const noteAnswers = (page: Page) =>
+  page.addInitScript(() => {
+    const answers: string[] = [];
+    Object.assign(window, { answers });
+    const read = Response.prototype.text;
+    Response.prototype.text = async function () {
+      const text = await read.call(this);
+      // Everything that the page does with it at once comes first.
+      setTimeout(() => answers.push(new URL(this.url).pathname));
+      return text;
+    };
+  });
+
+/**
+ * Lets answers go that a test holds back, and waits until the page has dealt with so many from this address: when
+ * nothing has happened by then, nothing will.
+ */
+export async function dealtWith(page: Page, address: string, free: () => void, count = 1) {
+  const answers = () =>
+    page.evaluate((address) => {
+      const { answers } = window as unknown as { answers: string[] };
+      return answers.filter((answer) => answer === address).length;
+    }, address);
+  const before = await answers();
+  free();
+  await expect.poll(answers).toBeGreaterThanOrEqual(before + count);
+}
+
 /** Signs this browser in without the sign-in page. */
 export async function signIn(page: Page, who = ALEX) {
   const reply = await page.request.post("/v1/sign-in", { data: who });
   expect(reply.status()).toBe(200);
+}
+
+/** Signs in on the sign-in page that is open. */
+export async function typeSignIn(page: Page, { name, password } = ALEX) {
+  await field(page, "Name").fill(name);
+  await field(page, "Password").fill(password);
+  await button(page, "Sign in").click();
 }
 
 /** What a screen reader and the browser's own rules would trip over. */

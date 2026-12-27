@@ -8,26 +8,36 @@ mod api;
 mod api_keys;
 mod backup;
 mod clock;
+mod convert;
 mod db;
+mod decide;
 mod dns;
 mod edit_settings;
+mod ffmpeg;
 mod households;
 mod http;
 mod https;
 mod jobs;
+mod keyframes;
+mod libraries;
 mod links;
 mod live;
 mod logging;
 mod logs;
+mod names;
 mod outside;
 mod outside_check;
 mod passwords;
+mod pictures;
 mod playback;
+mod probe;
+mod ratings;
 mod record;
 mod recover;
 mod restore;
 mod review;
 mod router;
+mod scan;
 mod self_check;
 mod sessions;
 mod settings;
@@ -35,6 +45,8 @@ mod setup;
 mod sign_in;
 #[cfg(test)]
 mod testing;
+mod titles;
+mod tmdb;
 mod tries;
 mod updates;
 mod visitor;
@@ -233,7 +245,13 @@ async fn serve(settings: Settings) -> Result<bool> {
 
     backup::clean_up(&settings.folders, &backup::server_id(&db).await?);
 
-    let app = api::App::new(&settings, db.clone());
+    let ffmpeg = ffmpeg::Ffmpeg::find(&settings).await;
+    let app = api::App::new(&settings, db.clone(), ffmpeg.into());
+    // Before anyone is answered. What is left is of a server that was killed.
+    let conversions = app.conversions.clone();
+    tokio::task::spawn_blocking(move || conversions.clean_up()).await?;
+    // Before anyone is answered too: some may only see films up to an age.
+    tmdb::follow_country(&app).await?;
     app.record.save(&db).await?;
     app.https.take_what_is_there(&db, app.clock.now()).await?;
     let secure = app.https.bind(settings.http.address);
@@ -253,6 +271,26 @@ async fn serve(settings: Settings) -> Result<bool> {
                 app.self_check.look(&app).await;
                 looked
             }
+        });
+    }
+    {
+        let app = app.clone();
+        jobs.start(scan::JOB, HOUR, move || scan::look_through_all(app.clone()));
+    }
+    {
+        let app = app.clone();
+        jobs.start(tmdb::JOB, HOUR, move || tmdb::get_information(app.clone()));
+    }
+    {
+        let app = app.clone();
+        jobs.start(pictures::JOB, HOUR, move || {
+            pictures::take_from_films(app.clone())
+        });
+    }
+    {
+        let app = app.clone();
+        jobs.start(pictures::CLEAN_UP, DAY, move || {
+            pictures::clean_up(app.clone())
         });
     }
     if app.https.is_on() {
@@ -312,6 +350,7 @@ async fn serve(settings: Settings) -> Result<bool> {
     });
     let outside = app.outside.clone();
     let (stopping, backups) = (app.restores.clone(), app.backups.clone());
+    let conversions = app.conversions.clone();
     let secure = secure.map(|socket| (socket, app.https.clone()));
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let told = told_to_stop.clone();
@@ -324,7 +363,8 @@ async fn serve(settings: Settings) -> Result<bool> {
         // First: it takes the longest, and goes on beside the rest.
         outside.stop();
         live.stop();
-        stopping.stop().await;
+        // Requests that wait for a part of a film end with it.
+        tokio::join!(conversions.stop(), stopping.stop());
     };
     http::serve(listener, secure, router, stop, REQUESTS_GRACE).await?;
     // They hold connections to the database.

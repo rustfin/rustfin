@@ -6,6 +6,7 @@
   import Invites from "../account/Invites.svelte";
   import People from "../account/People.svelte";
   import Frame from "../Frame.svelte";
+  import TopBar from "../TopBar.svelte";
   import { refusalOf } from "../problem.ts";
   import { session, signOut } from "../session.svelte.ts";
 
@@ -22,6 +23,7 @@
 </script>
 
 <Frame title={m.account_title()} isWide>
+  {#snippet bar()}<TopBar />{/snippet}
   <!-- Neither, for the moment it takes to go to the sign-in page. -->
   {#if me || household}
     <p>

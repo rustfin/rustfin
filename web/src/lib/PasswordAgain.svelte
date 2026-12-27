@@ -5,6 +5,7 @@
   import Field from "./Field.svelte";
   import Form from "./Form.svelte";
   import { ask, passwordTyped, session } from "./session.svelte.ts";
+  import Whose from "./Whose.svelte";
 
   let password = $state("");
 
@@ -29,6 +30,7 @@
     {send}
     oncancel={() => end(false)}
   >
+    <Whose name={session.me?.account?.name ?? ""} />
     <Field
       name="password"
       label={m.password()}

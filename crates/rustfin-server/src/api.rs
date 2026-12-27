@@ -34,12 +34,14 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     abilities, account_settings, accounts, activity, api_keys, backup,
     clock::Clock,
+    convert::Conversions,
     db,
     edit_settings::{self, Running},
+    ffmpeg::Ffmpeg,
     households,
     https::{self, Https},
     jobs::{self, JobList},
-    links,
+    libraries, links,
     live::{self, Live},
     logs,
     outside::{self, Outside},
@@ -49,11 +51,13 @@ use crate::{
     record::Keeper,
     restore::{self, Restores},
     review,
+    scan::Looking,
     self_check::{self, SelfCheck},
     sessions,
     settings::Settings,
     setup::{self, Setup},
-    sign_in,
+    sign_in, titles,
+    tmdb::{self, Tmdb},
     tries::{Tries, WrongSecrets},
     updates,
     visitor::{Place, Visitor, Visitors},
@@ -66,9 +70,12 @@ pub struct App {
     /// Locked for reading while a backup is made, so that a stop can wait for it.
     pub backups: Arc<RwLock<()>>,
     pub clock: Clock,
+    pub conversions: Arc<Conversions>,
+    pub ffmpeg: Arc<Ffmpeg>,
     pub https: Arc<Https>,
     pub jobs: JobList,
     pub live: Live,
+    pub looking: Looking,
     pub looks_for_updates: bool,
     pub log_folder: Arc<FilePath>,
     pub outside: Arc<Outside>,
@@ -82,13 +89,14 @@ pub struct App {
     pub self_check: Arc<SelfCheck>,
     pub settings: Arc<Running>,
     pub setup: Arc<Setup>,
+    pub tmdb: Arc<Tmdb>,
     pub tries: Arc<Tries>,
     pub visitors: Arc<Visitors>,
     pub wrong_links: Arc<WrongSecrets>,
 }
 
 impl App {
-    pub fn new(settings: &Settings, db: SqlitePool) -> Self {
+    pub fn new(settings: &Settings, db: SqlitePool, ffmpeg: Arc<Ffmpeg>) -> Self {
         let http = &settings.http;
         let record = Arc::new(Keeper::new(&settings.folders));
         let outside = Outside::new(settings);
@@ -99,9 +107,12 @@ impl App {
             db,
             backups: Arc::default(),
             clock: Clock::default(),
+            conversions: Arc::new(Conversions::new(settings)),
+            ffmpeg,
             https: Arc::new(Https::new(settings)),
             jobs: JobList::default(),
             live: Live::new(),
+            looking: Looking::default(),
             looks_for_updates: settings.updates.check,
             log_folder: settings.folders.logs().into(),
             outside: Arc::new(outside),
@@ -113,6 +124,7 @@ impl App {
             self_check: Arc::new(SelfCheck::new(settings)),
             settings: Arc::new(Running::new(settings)),
             setup: Arc::new(Setup::new(&settings.folders.config)),
+            tmdb: Arc::new(Tmdb::new(settings)),
             tries: Arc::default(),
             visitors: Arc::new(visitors),
             wrong_links: Arc::default(),
@@ -169,6 +181,9 @@ fn routes() -> OpenApiRouter<App> {
         .merge(sessions::routes())
         .merge(accounts::routes())
         .merge(households::routes())
+        .merge(libraries::routes())
+        .merge(titles::routes())
+        .merge(tmdb::routes())
         .merge(links::routes())
         .merge(api_keys::routes())
         .merge(account_settings::routes())
@@ -239,6 +254,16 @@ pub enum ErrorCode {
     Conflict,
     /// The link was used, got too old, or was cancelled or replaced.
     LinkEnded,
+    /// The film's file can't be reached right now, such as when its disk is off.
+    FileNotThere,
+    /// The server can't read what is in the film's file.
+    FileBroken,
+    /// The film has to be converted, and the server has no FFmpeg that can.
+    FfmpegMissing,
+    /// The server converts as many films as it may at once. Nobody who is watching is stopped.
+    TooManyConversions,
+    /// The film has to be converted, and the disk has no room for that.
+    DiskFull,
     PayloadTooLarge,
     UnsupportedMediaType,
     UnprocessableEntity,
@@ -284,7 +309,13 @@ impl ErrorCode {
             | Self::WrongCode => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Self::Conflict | Self::LinkEnded => StatusCode::CONFLICT,
+            Self::Conflict
+            | Self::LinkEnded
+            | Self::FileNotThere
+            | Self::FileBroken
+            | Self::FfmpegMissing
+            | Self::TooManyConversions
+            | Self::DiskFull => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::UnprocessableEntity | Self::PasswordTooWeak => StatusCode::UNPROCESSABLE_ENTITY,
@@ -403,10 +434,11 @@ impl IntoResponse for Failure {
     }
 }
 
-/// The ID in a route's address. Text that can't be one is not found, like any other wrong ID.
-pub struct Id(pub String);
+/// The ID in a route's address, or more than one thing. Text that can't be one is not found, like any other
+/// wrong ID.
+pub struct Id<T = String>(pub T);
 
-impl<S: Send + Sync> FromRequestParts<S> for Id {
+impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Id<T> {
     type Rejection = Failure;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {

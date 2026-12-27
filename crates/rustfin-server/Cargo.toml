@@ -44,7 +44,7 @@ socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["json", "macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 subtle = "2"
 time = { version = "0.3", default-features = false, features = ["parsing"] }
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml_edit = "0.25"
 tower-http = { version = "0.7", features = ["catch-panic", "cors", "csrf", "fs", "limit", "timeout"] }
 tracing = "0.1"

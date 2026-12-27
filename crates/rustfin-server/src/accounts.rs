@@ -1,5 +1,4 @@
-//! Accounts, of people and of households, and libraries: who there is, what each may do, and every
-//! change to that.
+//! Accounts, of people and of households: who there is, what each may do, and every change to that.
 
 use std::{
     ops::{Deref, DerefMut},
@@ -8,7 +7,7 @@ use std::{
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Deserializer, Serialize};
-use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction, types};
+use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction};
 use unicode_normalization::UnicodeNormalization;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -20,7 +19,7 @@ use crate::{
     logging::Secret,
     passwords::{ADMIN_PIN_DIGITS, NewPassword, good_enough},
     restore,
-    sessions::{self, Admin, ConfirmedAdmin, OrKey, SignedIn},
+    sessions::{self, Admin, ConfirmedAdmin, SignedIn},
 };
 
 const LONGEST_NAME: usize = 64;
@@ -33,8 +32,6 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(switch_off))
         .routes(routes!(switch_on))
         .routes(routes!(require_password))
-        .routes(routes!(list_libraries, add_library))
-        .routes(routes!(remove_library))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, sqlx::Type, ToSchema)]
@@ -840,104 +837,6 @@ async fn require_password(
 ) -> Result<Json<AccountOff>, Failure> {
     let what = What::PasswordRequired;
     set_reason(&app, &by, &id, Reason::NeedsPassword, true, what).await
-}
-
-#[derive(FromRow, Serialize, ToSchema)]
-struct Library {
-    id: String,
-    name: String,
-}
-
-/// The libraries you reach.
-#[utoipa::path(
-    get,
-    path = "/libraries",
-    operation_id = "listLibraries",
-    responses((status = 200, description = "The libraries, by name", body = Vec<Library>), GuardErrors, CommonErrors)
-)]
-async fn list_libraries(
-    OrKey(by): OrKey<SignedIn>,
-    State(app): State<App>,
-) -> Result<Json<Vec<Library>>, Failure> {
-    let libraries = sqlx::query_as(
-        "SELECT id, name FROM libraries WHERE id IN (SELECT value FROM json_each(?))
-         ORDER BY name, id",
-    )
-    .bind(types::Json(&by.account.libraries))
-    .fetch_all(&app.db)
-    .await?;
-    Ok(Json(libraries))
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-struct NewLibrary {
-    #[schema(min_length = 1, max_length = 64)]
-    name: String,
-}
-
-/// Add a library. For admins.
-#[utoipa::path(
-    post,
-    path = "/libraries",
-    operation_id = "addLibrary",
-    request_body = NewLibrary,
-    responses(
-        (status = 201, description = "The new library", body = Library),
-        GuardErrors,
-        InputErrors,
-        CommonErrors,
-    )
-)]
-async fn add_library(
-    by: Admin,
-    State(app): State<App>,
-    Input(new): Input<NewLibrary>,
-) -> Result<(StatusCode, Json<Library>), Failure> {
-    let library = Library {
-        id: db::random_id(),
-        name: clean_name(&new.name)?,
-    };
-    let mut change = Change::start(&app, &by).await?;
-    sqlx::query("INSERT INTO libraries (id, name) VALUES (?, ?)")
-        .bind(&library.id)
-        .bind(&library.name)
-        .execute(&mut **change)
-        .await?;
-    let about = (&*library.id, &*library.name);
-    change.save(What::LibraryAdded, about).await?;
-    Ok((StatusCode::CREATED, Json(library)))
-}
-
-/// Remove a library, for everyone. For admins, after their own password.
-#[utoipa::path(
-    delete,
-    path = "/libraries/{id}",
-    operation_id = "removeLibrary",
-    params(("id" = String, Path)),
-    responses(
-        (status = 204, description = "Removed"),
-        (status = 404, description = "No such library", body = ApiError),
-        GuardErrors,
-        CommonErrors,
-    )
-)]
-async fn remove_library(
-    by: ConfirmedAdmin,
-    State(app): State<App>,
-    Id(id): Id,
-) -> Result<StatusCode, Failure> {
-    let mut change = Change::start(&app, &by).await?;
-    let name: Option<String> =
-        sqlx::query_scalar("DELETE FROM libraries WHERE id = ? RETURNING name")
-            .bind(&id)
-            .fetch_optional(&mut **change)
-            .await?;
-    let Some(name) = name else {
-        return Err(Failure::from(ErrorCode::NotFound).message("There is no such library."));
-    };
-    change.save(What::LibraryRemoved, (&id, &name)).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

@@ -310,7 +310,8 @@ pub struct Https {
     now: Mutex<Now>,
 }
 
-fn secrets(config: &Path) -> PathBuf {
+/// Where keys, tokens and certificates are. Never in a backup.
+pub fn secrets(config: &Path) -> PathBuf {
     config.join("secrets")
 }
 
@@ -330,7 +331,7 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn save(secrets: &Path, name: &str, text: &str) -> Result<()> {
+pub fn save(secrets: &Path, name: &str, text: &str) -> Result<()> {
     let write = || {
         DirBuilder::new()
             .recursive(true)

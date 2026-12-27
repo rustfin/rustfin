@@ -27,11 +27,12 @@ use crate::{
     restore::{REPLACED, hold, step},
     sessions::ConfirmedAdmin,
     settings::{Folders, Settings},
+    tmdb,
 };
 
 /// Every table, and whether a backup holds it. One that isn't listed never gets in, and a test fails
 /// until it is: sign-ins, passes, links and keys to other services never belong in a backup.
-pub const TABLES: [(&str, bool); 19] = [
+pub const TABLES: [(&str, bool); 21] = [
     ("_sqlx_migrations", true),
     ("access_record", true),
     ("account_libraries", true),
@@ -42,9 +43,14 @@ pub const TABLES: [(&str, bool); 19] = [
     ("api_keys", true),
     // They are about this machine: a restore leaves it those it has.
     ("dns_records", false),
+    // They name files, and one from a made-up backup could be any file on this machine. `open_path` in
+    // `titles.rs` only opens what is in a confirmed folder.
+    ("files", true),
     // Each runs once after a restore, whatever a made-up backup says about them.
     ("jobs", false),
     ("libraries", true),
+    // They could be `/`. A restore confirms only those that this machine had already.
+    ("library_folders", true),
     ("link_libraries", false),
     ("links", false),
     ("outside_check", false),
@@ -53,9 +59,7 @@ pub const TABLES: [(&str, bool); 19] = [
     ("self_check", false),
     ("server", true),
     ("sessions", false),
-    // They name files, and whoever sends a title sends its file: one from a made-up backup could be any
-    // file on this machine. Whoever makes them come along has to check that first.
-    ("titles", false),
+    ("titles", true),
 ];
 
 pub const MANIFEST: &str = "manifest.json";
@@ -90,6 +94,9 @@ pub struct Manifest {
     /// The server had a token for its domain's DNS. The token itself stays there.
     #[serde(default)]
     pub had_dns_token: bool,
+    /// The same for the key for TMDb.
+    #[serde(default)]
+    pub had_tmdb_key: bool,
 }
 
 impl Manifest {
@@ -109,6 +116,7 @@ impl Manifest {
             changed_at,
             made_at,
             had_dns_token: false,
+            had_tmdb_key: false,
         })
     }
 
@@ -309,6 +317,7 @@ async fn pack(db: &SqlitePool, settings: &Settings, now: i64, work: &Path) -> Re
     let mut manifest = Manifest::of(&mut *copy.acquire().await?, now).await?;
     copy.close().await;
     manifest.had_dns_token = https::has_token(&settings.folders.config);
+    manifest.had_tmdb_key = tmdb::has_key(&settings.folders.config);
     let texts = [
         serde_json::to_string(&manifest)?,
         serde_json::to_string(&edit_settings::moving(&settings.source)?)?,
@@ -414,7 +423,10 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
     ensure!(problem == "ok", "its database is damaged: {problem}");
     // Only the first: there can be millions.
     let orphan = sqlx::query("PRAGMA foreign_key_check").fetch_optional(copy);
-    ensure!(orphan.await?.is_none(), "its database is missing something");
+    ensure!(
+        orphan.await?.is_none(),
+        "something in its database belongs to nothing there, or to another library"
+    );
 
     // Also refuses a database whose list of changes isn't ours.
     db::update_copy(copy).await?;
@@ -435,6 +447,13 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
             "someone in it has an ID, a password or a PIN that isn't one"
         );
     }
+    drop(texts);
+    // One of these would make every list with it fail.
+    let texts = "SELECT concat_ws(' ', id, name, sort_name, search_name, description, key, poster, backdrop) FROM titles
+         UNION ALL SELECT concat_ws(' ', id, folder, path, fingerprint, container, tracks, broken, keyframes) FROM files
+         UNION ALL SELECT path FROM library_folders";
+    let mut texts = sqlx::query_scalar::<_, String>(texts).fetch(copy);
+    while texts.try_next().await?.is_some() {}
     drop(texts);
     let admins: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE role = 'admin'")
         .fetch_one(copy)
@@ -984,6 +1003,12 @@ mod tests {
             "UPDATE accounts SET name = CAST(x'ff41' AS TEXT)",
             "INSERT INTO libraries (id, name) VALUES (CAST(x'ff41' AS TEXT), 'Films')",
             "INSERT INTO libraries (id, name) VALUES ('films', 'Films')",
+            // Films, in a library that is right.
+            "INSERT INTO libraries (id, name) VALUES ('0123456789abcdef0123456789abcdef', 'Films');
+             INSERT INTO library_folders (library_id, path, confirmed) SELECT id, CAST(x'ff41' AS TEXT), 1 FROM libraries",
+            "INSERT INTO libraries (id, name) VALUES ('0123456789abcdef0123456789abcdef', 'Films');
+             INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
+             SELECT 'film', id, CAST(x'ff41' AS TEXT), '', '', '', 0 FROM libraries",
             "UPDATE accounts SET password_hash = replace(password_hash, 't=2', 't=4294967295')",
             "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1",
             // Two indexes in one place: only a look at the pages themselves finds that.
@@ -992,6 +1017,14 @@ mod tests {
              WHERE name = 'api_keys_by_account'",
             "PRAGMA ignore_check_constraints = ON; UPDATE accounts SET rating_cap = 99",
             "PRAGMA foreign_keys = OFF; INSERT INTO api_keys VALUES ('x', 'nobody', 'x', x'00', 0, NULL)",
+            // Whoever may see the title in one library would play a file of the other.
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO libraries (id, name) VALUES ('0123456789abcdef0123456789abcdef', 'Films'),
+                 ('0123456789abcdef0123456789abcde0', 'Others');
+             INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
+             VALUES ('film', '0123456789abcdef0123456789abcdef', 'film', 'film', 'film', '', 0);
+             INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at)
+             VALUES ('file', 'film', '0123456789abcdef0123456789abcde0', '/others', '/others/film.mp4', 0, 0)",
             "UPDATE server SET access_change = access_change + 1",
             "DELETE FROM server",
         ] {
@@ -1090,6 +1123,7 @@ mod tests {
             changed_at: 0,
             made_at: 0,
             had_dns_token: false,
+            had_tmdb_key: false,
         };
         let manifest = serde_json::to_vec(&manifest).unwrap();
         let database = fs::read(&path).unwrap();

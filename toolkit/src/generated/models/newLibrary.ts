@@ -5,8 +5,16 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { LibraryKind } from './libraryKind';
 
 export interface NewLibrary {
+  /**
+     * Full paths of folders on the server, such as `/media/films`. The server only reads them.
+     * @minItems 1
+     * @maxItems 20
+     */
+  folders: string[];
+  kind: LibraryKind;
   /**
      * @minLength 1
      * @maxLength 64

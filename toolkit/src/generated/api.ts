@@ -21,15 +21,22 @@ import type {
   Device,
   DeviceAbilities,
   FirstAdmin,
+  FolderOfLibrary,
+  GetBackdropParams,
+  GetPosterParams,
   Https,
   JobState,
   Join,
   Leaving,
   Library,
+  LibraryChange,
+  LibraryDetails,
   Link,
   LinkSecret,
   ListActivityParams,
   ListLogsParams,
+  ListServerFoldersParams,
+  ListTitlesParams,
   ListedProfile,
   LiveEvent,
   LogPage,
@@ -44,6 +51,7 @@ import type {
   NewLink,
   NewOutsideCheck,
   NewPlayback,
+  NewTmdbKey,
   NewToken,
   NowPlaying,
   Opening,
@@ -62,6 +70,7 @@ import type {
   RestoredAccount,
   SeenDevice,
   Server,
+  ServerFolder,
   Setting,
   SettingChange,
   SetupCode,
@@ -71,6 +80,9 @@ import type {
   SetupStatus,
   StillIn,
   Switched,
+  TitleDetails,
+  TitlePage,
+  Tmdb,
   Updates,
   Warning
 } from './models';
@@ -423,7 +435,7 @@ export const getListLibrariesUrl = () => {
 
 
 
-export type addLibraryResponse = ResponseOf<{ 201: Library; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+export type addLibraryResponse = ResponseOf<{ 201: Library; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getAddLibraryUrl = () => {
 
@@ -431,6 +443,18 @@ export const getAddLibraryUrl = () => {
 
 
   return `/v1/libraries`
+}
+
+
+
+export type listLibraryDetailsResponse = ResponseOf<{ 200: LibraryDetails[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListLibraryDetailsUrl = () => {
+
+
+
+
+  return `/v1/libraries/details`
 }
 
 
@@ -443,6 +467,54 @@ export const getRemoveLibraryUrl = (id: string,) => {
 
 
   return `/v1/libraries/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type changeLibraryResponse = ResponseOf<{ 200: Library; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getChangeLibraryUrl = (id: string,) => {
+
+
+
+
+  return `/v1/libraries/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type confirmFolderResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getConfirmFolderUrl = (id: string,) => {
+
+
+
+
+  return `/v1/libraries/${encodeURIComponent(String(id))}/confirm-folder`
+}
+
+
+
+export type confirmEmptyFolderResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getConfirmEmptyFolderUrl = (id: string,) => {
+
+
+
+
+  return `/v1/libraries/${encodeURIComponent(String(id))}/empty-folder`
+}
+
+
+
+export type lookThroughLibraryResponse = ResponseOf<{ 202: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getLookThroughLibraryUrl = (id: string,) => {
+
+
+
+
+  return `/v1/libraries/${encodeURIComponent(String(id))}/look`
 }
 
 
@@ -627,7 +699,7 @@ export const getSetMyPinUrl = () => {
 
 
 
-export type startPlaybackResponse = ResponseOf<{ 201: PlaybackPass; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+export type startPlaybackResponse = ResponseOf<{ 201: PlaybackPass; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getStartPlaybackUrl = () => {
 
@@ -915,6 +987,18 @@ export const getGetServerUrl = () => {
 
 
 
+export type listServerFoldersResponse = ResponseOf<{ 200: ServerFolder; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListServerFoldersUrl = (params?: ListServerFoldersParams,) => {
+
+
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/server-folders?${stringifiedParams}` : `/v1/server-folders`
+}
+
+
+
 export type listSettingsResponse = ResponseOf<{ 200: Setting[]; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getListSettingsUrl = () => {
@@ -1031,6 +1115,94 @@ export const getSignOutUrl = () => {
 
 
   return `/v1/sign-out`
+}
+
+
+
+export type listTitlesResponse = ResponseOf<{ 200: TitlePage; 400: ApiError; 401: ApiError; 403: ApiError; 413: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListTitlesUrl = (params?: ListTitlesParams,) => {
+
+
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/titles?${stringifiedParams}` : `/v1/titles`
+}
+
+
+
+export type getTitleResponse = ResponseOf<{ 200: TitleDetails; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetTitleUrl = (id: string,) => {
+
+
+
+
+  return `/v1/titles/${encodeURIComponent(String(id))}`
+}
+
+
+
+export type getBackdropResponse = ResponseOf<{ 200: Blob; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetBackdropUrl = (id: string,
+    version: string,
+    params: GetBackdropParams,) => {
+
+
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/titles/${encodeURIComponent(String(id))}/backdrop/${encodeURIComponent(String(version))}?${stringifiedParams}` : `/v1/titles/${encodeURIComponent(String(id))}/backdrop/${encodeURIComponent(String(version))}`
+}
+
+
+
+export type getPosterResponse = ResponseOf<{ 200: Blob; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetPosterUrl = (id: string,
+    version: string,
+    params: GetPosterParams,) => {
+
+
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/titles/${encodeURIComponent(String(id))}/poster/${encodeURIComponent(String(version))}?${stringifiedParams}` : `/v1/titles/${encodeURIComponent(String(id))}/poster/${encodeURIComponent(String(version))}`
+}
+
+
+
+export type getTmdbResponse = ResponseOf<{ 200: Tmdb; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetTmdbUrl = () => {
+
+
+
+
+  return `/v1/tmdb`
+}
+
+
+
+export type setTmdbKeyResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 409: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSetTmdbKeyUrl = () => {
+
+
+
+
+  return `/v1/tmdb/key`
+}
+
+
+
+export type removeTmdbKeyResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getRemoveTmdbKeyUrl = () => {
+
+
+
+
+  return `/v1/tmdb/key`
 }
 
 
@@ -1407,7 +1579,9 @@ const listLibraries = ( options?: CallOptions) =>
   });
 
 /**
- * @summary Add a library. For admins.
+ * When a folder is refused, `names` says which. A link is followed once, now: the library has the folder it
+ * leads to.
+ * @summary Add a library, and look for films in its folders. For admins, after their own password.
  */
 const addLibrary = (newLibrary: NewLibrary, options?: CallOptions) =>
   execute<addLibraryResponse>({
@@ -1419,12 +1593,85 @@ const addLibrary = (newLibrary: NewLibrary, options?: CallOptions) =>
   });
 
 /**
- * @summary Remove a library, for everyone. For admins, after their own password.
+ * @summary Every library with its folders, and how the server gets on with it. For admins.
+ */
+const listLibraryDetails = ( options?: CallOptions) =>
+  execute<listLibraryDetailsResponse>({
+    url: getListLibraryDetailsUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Remove a library, for everyone. Its files stay where they are. For admins, after their own password.
  */
 const removeLibrary = (id: string, options?: CallOptions) =>
   execute<removeLibraryResponse>({
     url: getRemoveLibraryUrl(id),
     method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
+ * does the film, with what is known about it.
+ * @summary Change the name or the folders of a library. With folders, the server looks through it again. For admins,
+after their own password.
+ */
+const changeLibrary = (id: string,
+    libraryChange: LibraryChange, options?: CallOptions) =>
+  execute<changeLibraryResponse>({
+    url: getChangeLibraryUrl(id),
+    method: 'PATCH',
+    body: libraryChange,
+    contentType: 'application/json',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.
+ * @summary Let the server read a folder that came with a backup, and look for films in it. For admins, after their own
+password.
+ */
+const confirmFolder = (id: string,
+    folderOfLibrary: FolderOfLibrary, options?: CallOptions) =>
+  execute<confirmFolderResponse>({
+    url: getConfirmFolderUrl(id),
+    method: 'POST',
+    body: folderOfLibrary,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by
+ * itself. If the films come back within 90 days, what is known about them is still there.
+ * @summary Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own
+password.
+ */
+const confirmEmptyFolder = (id: string,
+    folderOfLibrary: FolderOfLibrary, options?: CallOptions) =>
+  execute<confirmEmptyFolderResponse>({
+    url: getConfirmEmptyFolderUrl(id),
+    method: 'POST',
+    body: folderOfLibrary,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * The server also does this every hour. It looks through all libraries, one after another, and one that
+ * hasn't changed takes a moment. When an admin asks, it also tries the files again that FFmpeg couldn't
+ * read.
+ * @summary Look for new, changed and missing films. For admins.
+ */
+const lookThroughLibrary = (id: string, options?: CallOptions) =>
+  execute<lookThroughLibraryResponse>({
+    url: getLookThroughLibraryUrl(id),
+    method: 'POST',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
   });
@@ -1613,10 +1860,11 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
   });
 
 /**
- * Put the server's address in front of `address`, and give it to a player. It opens the file of this one
- * title, with `GET` and `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and
- * `Authorization`, and any website may read its answers. So don't show it or write it to a log. A player
- * can ask for a part with `Range`, but only for one part at a time: more than one gets a 416.
+ * Put the server's address in front of `address`, and give it to a player. With `kind` `file` that is the
+ * title's file, and with `hls` a playlist whose parts are beside it. It opens this one title, with `GET` and
+ * `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and `Authorization`, and any website
+ * may read its answers. So don't show it or write it to a log. A player can ask for a part of the file with
+ * `Range`, but only for one part at a time: more than one gets a 416.
  *
  * The pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key
  * does, when someone else is picked on this device or its profile closes, when the person is switched
@@ -1625,7 +1873,20 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  * was made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a
  * wrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.
  *
+ * The same happens while all files of the film are gone, as when their disk is off. Once they are back, the
+ * address works again.
+ *
  * Playing keeps the person's profile open on a household's device.
+ *
+ * With `hls`, the playlist has every part of the film from the start, so a player can go anywhere at once. A part
+ * is made when a player asks for it, or a little before: the answer takes a moment then, at most 20 seconds. After
+ * that, and when the player has asked for another place in the meantime, it is a 503: ask again. Let only one player
+ * at a time use the address, because each place that is asked for moves the conversion there.
+ *
+ * After about 90 seconds without a request the conversion ends, and the next request for a part starts it again. That
+ * can be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`
+ * when its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once
+ * there is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.
  *
  * With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
  * closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
@@ -1644,8 +1905,12 @@ const startPlayback = (newPlayback: NewPlayback, options?: CallOptions) =>
 
 /**
  * Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with
- * `renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7
- * days after its last use.
+ * `renewPass`. `film_gone` is not the end either: ask again now and then. Once the film's files are back,
+ * `ended` is null and the old address works again, or it is one of those two. After anything else, only start
+ * again when the person asks for it. It is forgotten about 7 days after its last use.
+ *
+ * When `ended` is null and `refused` isn't, say why, and let the person try again: ask this again then, and once
+ * `refused` is null too, open the same address at the place where they were.
  * @summary Whether one of your playback sessions still goes on, and if not, why. From any of your devices.
  */
 const getPlayback = (id: string, options?: CallOptions) =>
@@ -1936,6 +2201,17 @@ const getServer = ( options?: CallOptions) =>
   });
 
 /**
+ * @summary The folders on the server, one level at a time, for choosing those of a library. For admins, after their
+own password.
+ */
+const listServerFolders = (params?: ListServerFoldersParams, options?: CallOptions) =>
+  execute<listServerFoldersResponse>({
+    url: getListServerFoldersUrl(params),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary The server's settings. For admins.
  */
 const listSettings = ( options?: CallOptions) =>
@@ -2068,6 +2344,91 @@ const signOut = ( options?: CallOptions) =>
   });
 
 /**
+ * Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.
+ * @summary The titles you may see, by name and part. "The", "A" and "An" at the start don't count.
+ */
+const listTitles = (params?: ListTitlesParams, options?: CallOptions) =>
+  execute<listTitlesResponse>({
+    url: getListTitlesUrl(params),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary One title.
+ */
+const getTitle = (id: string, options?: CallOptions) =>
+  execute<getTitleResponse>({
+    url: getGetTitleUrl(id),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary The wide picture behind a title. Everything else is as with `getPoster`.
+ */
+const getBackdrop = (id: string,
+    version: string,
+    params: GetBackdropParams, options?: CallOptions) =>
+  execute<getBackdropResponse>({
+    url: getGetBackdropUrl(id,version,params),
+    method: 'GET',
+    responseType: 'blob',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * On a household's device it takes no `Rustfin-Switch-Number`, because a page can't send one with a picture. It
+ * goes by who is watching right now, and doesn't count as use.
+ * @summary The poster of a title, at the address that came with the title. It never changes, so keep it.
+ */
+const getPoster = (id: string,
+    version: string,
+    params: GetPosterParams, options?: CallOptions) =>
+  execute<getPosterResponse>({
+    url: getGetPosterUrl(id,version,params),
+    method: 'GET',
+    responseType: 'blob',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * @summary Whether there is a key for TMDb, and whether it works. The key itself is in no answer. For admins.
+ */
+const getTmdb = ( options?: CallOptions) =>
+  execute<getTmdbResponse>({
+    url: getGetTmdbUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * The server then gets information for films that have none. The key is in no answer, no log and no backup.
+ * @summary Save the key for TMDb, if TMDb takes it. For admins, after their own password.
+ */
+const setTmdbKey = (newTmdbKey: NewTmdbKey, options?: CallOptions) =>
+  execute<setTmdbKeyResponse>({
+    url: getSetTmdbKeyUrl(),
+    method: 'PUT',
+    body: newTmdbKey,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * What films have already stays.
+ * @summary Remove the key for TMDb from this server. For admins, after their own password.
+ */
+const removeTmdbKey = ( options?: CallOptions) =>
+  execute<removeTmdbKeyResponse>({
+    url: getRemoveTmdbKeyUrl(),
+    method: 'DELETE',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * With a household's name nobody is watching yet: `account` is none, and `listProfiles` comes next.
  * @summary Sign in with a token, for any app.
  */
@@ -2100,5 +2461,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, removeLibrary, getRemoveLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, removeLibrary, getRemoveLibraryUrl, changeLibrary, getChangeLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };

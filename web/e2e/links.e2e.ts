@@ -5,9 +5,12 @@ import {
   ALEX,
   button,
   COMPUTER,
+  dealtWith,
   expectAccessible,
   field,
+  hold,
   HOME,
+  noteAnswers,
   otherPage,
   person,
   PHONE,
@@ -89,11 +92,12 @@ async function people(app: Client) {
 
 test("an admin copies an invite, and someone joins with exactly what it gives", async ({
   page,
+  own,
   app,
   browser,
 }) => {
-  const films = await app.addLibrary({ name: "Films" });
-  const shows = await app.addLibrary({ name: "Shows" });
+  const films = await own.addLibrary(app, "Films");
+  const shows = await own.addLibrary(app, "Shows");
   if (films.status !== 201 || shows.status !== 201) throw new Error("no libraries");
   await signIn(page);
   await page.goto("/account");
@@ -141,7 +145,8 @@ test("an admin copies an invite, and someone joins with exactly what it gives", 
   await expect(other.getByText("signed in as")).toHaveCount(0);
   await fillJoin(other);
   await button(other, "Join").click();
-  await expect(other).toHaveURL("/account");
+  await expect(other).toHaveURL("/");
+  await other.goto("/account");
   await expect(other.getByText("You are signed in as robin, a regular user.")).toBeVisible();
   expect((await people(app)).find(({ name }) => name === "robin")).toMatchObject({
     role: "regular",
@@ -179,6 +184,8 @@ test("a refused name or password leaves the link open", async ({ page, app }) =>
   await expect(field(page, "Password")).toBeFocused();
   await fillJoin(page);
   await button(page, "Join").click();
+  await expect(page).toHaveURL("/");
+  await page.goto("/account");
   await expect(page.getByText("You are signed in as robin")).toBeVisible();
 });
 
@@ -191,7 +198,7 @@ test("two tabs with one invite make one account", async ({ page, app, browser })
   }
   await fillJoin(page);
   await button(page, "Join").click();
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
   await fillJoin(other, { ...ROBIN, name: "sam" });
   await button(other, "Join").click();
   await expect(title(other)).toHaveText("Already used");
@@ -315,7 +322,7 @@ test("the secret stays nowhere: not in the address, the way back, what is stored
   await expectClean();
   await fillJoin(page, { ...ROBIN, name: "sam" });
   await button(page, "Join").click();
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
   await expectClean();
   const states = await Promise.all(secrets.map((secret) => app.checkLink({ secret })));
   expect(states.map(({ data }) => "state" in data && data.state)).toEqual(["open", "used"]);
@@ -355,6 +362,8 @@ test("who is signed in already reads what joining does, and can leave", async ({
   await page.goto(path);
   await fillJoin(page);
   await button(page, "Join").click();
+  await expect(page).toHaveURL("/");
+  await page.goto("/account");
   await expect(page.getByText("You are signed in as robin")).toBeVisible();
 });
 
@@ -406,6 +415,8 @@ test("a reset for someone whose account works changes nothing until it is used",
   await expect(other.getByText("At least 8 characters, and hard to guess.")).toBeVisible();
   await expect(other.getByText("Apps that use an API key keep working.")).toBeVisible();
   await expect(other.getByText("This browser stays signed in as")).toHaveCount(0);
+  // For a password manager.
+  await expect(other.locator("form [autocomplete=username]")).toHaveValue("robin");
   await field(other, "New password").fill(NEW_PASSWORD);
   await button(other, "Save").click();
   await expect(title(other)).toHaveText("New password saved");
@@ -413,10 +424,12 @@ test("a reset for someone whose account works changes nothing until it is used",
   await expectAccessible(other);
   // It was signed out here too, so this is no way around the new password.
   await other.getByRole("link", { name: "Sign in" }).click();
-  await expect(other).toHaveURL("/sign-in");
-  await field(other, "Name").fill("robin");
+  await expect(other).toHaveURL("/sign-in?name=robin");
+  await expect(field(other, "Name")).toHaveValue("robin");
   await field(other, "Password").fill(NEW_PASSWORD);
   await button(other, "Sign in").click();
+  await expect(other).toHaveURL("/");
+  await other.goto("/account");
   await expect(other.getByText("You are signed in as robin")).toBeVisible();
   await other.context().close();
 });
@@ -535,8 +548,43 @@ test("the list of links waits for a press, and never asks for the password by it
   await expect(dialog(page)).toHaveCount(0);
 });
 
-test("a library that is gone doesn't stand in the way of an invite", async ({ page, app }) => {
-  const [films] = [await app.addLibrary({ name: "Films" }), await app.addLibrary({ name: "Shows" })];
+test("an answer that comes after its form was closed does nothing to the next one", async ({ page }) => {
+  await noteAnswers(page);
+  await signIn(page);
+  await page.goto("/account");
+  /** Sends this, closes the form, and types in it again before the answer comes. `last` is what the form waits for. */
+  const send = async (open: string, typed: string[][], save: string, asked: string, last: string, count = 1) => {
+    await button(page, open).click();
+    for (const [label, text] of typed) await field(page, label!).fill(text!);
+    const free = await hold(page, `**${asked}`);
+    await button(page, save).click();
+    await button(page, "Cancel").click();
+    await button(page, open).click();
+    const first = field(page, typed[0]![0]!);
+    await first.fill("The next one");
+    await dealtWith(page, last, free, count);
+    return first;
+  };
+  const person = [["Name", ROBIN.name], ["Their password", ROBIN.password]];
+  // The new one, and then the list with them.
+  const name = await send("Add a person", person, "Add", "/v1/accounts", "/v1/accounts", 2);
+  await expect(name).toHaveValue("The next one");
+  await button(page, "Cancel").click();
+
+  const passwords = [["Current password", ALEX.password], ["New password", NEW_PASSWORD]];
+  const current = await send("Change password", passwords, "Save", "/v1/me/password", "/v1/me/api-keys");
+  await expect(current).toHaveValue("The next one");
+  await button(page, "Cancel").click();
+
+  // This one is shown all the same: nobody could ever see it again.
+  const age = await send("Make an invite", [["Age limit", "7"]], "Make the invite", "/v1/invites", "/v1/invites");
+  await expect(link(page)).toBeVisible();
+  await button(page, "Done").click();
+  await expect(age).toHaveValue("The next one");
+});
+
+test("a library that is gone doesn't stand in the way of an invite", async ({ page, own, app }) => {
+  const [films] = [await own.addLibrary(app, "Films"), await own.addLibrary(app, "Shows")];
   if (films.status !== 201) throw new Error(films.data.error);
   await signIn(page);
   await page.goto("/account");
@@ -673,11 +721,11 @@ test("links start with the public address, also at localhost", async ({ browser,
 });
 
 /** Every page, dialog and state of this piece, one after the other. */
-async function* everyState(page: Page, app: Client) {
+async function* everyState(page: Page, own: Server, app: Client) {
   const long = "w".repeat(64);
   const added = await app.addAccount({ name: long, role: "regular", password: ROBIN.password });
   if (added.status !== 201) throw new Error(added.data.error);
-  for (const name of ["Films", long]) await app.addLibrary({ name });
+  for (const name of ["Films", long]) await own.addLibrary(app, name);
   const ended = await invite(app);
   await app.cancelLink(ended.id);
   await signIn(page, { name: long, password: ROBIN.password });
@@ -731,18 +779,20 @@ for (const [size, layout] of [
 ] as const) {
   test(`nothing stands in anyone's way at ${size.width} px, ${layout} layout`, async ({
     page,
+    own,
     app,
   }) => {
     test.slow();
     await page.setViewportSize(size);
     await page.goto(`/sign-in?layout=${layout}`);
-    for await (const state of everyState(page, app)) await test.step(state, () => expectAccessible(page));
+    for await (const state of everyState(page, own, app))
+      await test.step(state, () => expectAccessible(page));
   });
 }
 
-test("fits a narrow phone, with room for a thumb", async ({ page, app }) => {
+test("fits a narrow phone, with room for a thumb", async ({ page, own, app }) => {
   await page.setViewportSize({ width: 320, height: 568 });
-  for await (const state of everyState(page, app)) {
+  for await (const state of everyState(page, own, app)) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth), state).toBe(320);
     for (const stop of await page
       .locator("a:visible, button:visible, input:not([type=checkbox]):visible")
@@ -759,9 +809,9 @@ test("in the TV layout the arrow keys reach everything", async ({ page, app, own
   test.slow();
   await page.setViewportSize(TV);
   await page.goto("/sign-in?layout=tv");
-  for await (const state of everyState(page, app)) {
+  for await (const state of everyState(page, own, app)) {
     const place = (await dialog(page).count()) > 0 ? "dialog" : "body";
-    const all = page.locator(place).locator("a, button, input");
+    const all = page.locator(place).locator("a, button, input:not([hidden])");
     await expect(page.locator(":focus")).toHaveCount(1);
     // The arrows have to find their way from wherever a page leaves the focus.
     await page.keyboard.press("ArrowDown");

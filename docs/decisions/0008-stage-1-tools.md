@@ -64,6 +64,7 @@ Written ourselves, because no crate fits: jobs, the daily log file, wrong-try li
 | Type checker | TypeScript | 6.0.3 | run | TypeScript 7: see below |
 | Translations | `@inlang/paraglide-js`, `@inlang/plugin-message-format` | 3.5.1, 4.6.4, MIT | run | |
 | TV focus | `@noriginmedia/norigin-spatial-navigation-core` | 4.2.1, MIT | run (desktop Chrome only) | |
+| Converted films (HLS) | [hls.js](https://www.npmjs.com/package/hls.js), its `light` build and its worker as a file | 1.7.5, Apache-2.0 | run (Chromium and Firefox) | The full build: 70 KB more, gzipped, for subtitles, other sound tracks and copy protection. Safari's own HLS everywhere: only Apple's browsers have a good one |
 
 ### Docker image and Linux program
 

@@ -5,8 +5,10 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { LibraryKind } from './libraryKind';
 
 export interface Library {
   id: string;
+  kind: LibraryKind;
   name: string;
 }

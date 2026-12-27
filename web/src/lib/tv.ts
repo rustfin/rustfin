@@ -9,7 +9,7 @@ import {
 } from "@noriginmedia/norigin-spatial-navigation-core";
 
 const STOPS =
-  "a[href], button:enabled, input:enabled, select:enabled, textarea:enabled, [tabindex]:not([tabindex='-1'])";
+  "a[href], button:enabled, input:enabled, select:enabled, textarea:enabled, video[controls], [tabindex]:not([tabindex='-1'])";
 
 const keys = new Map<Element, string>();
 let made = 0;
@@ -88,6 +88,8 @@ window.addEventListener(
     if (!event.key.startsWith("Arrow")) return;
     look();
     const at = document.activeElement!;
+    // In a film these jump back and ahead: the page that plays it does that.
+    if (at instanceof HTMLVideoElement && ["ArrowLeft", "ArrowRight"].includes(event.key)) return;
     const focusKey = keys.get(at);
     if (focusKey && !movesInText(at, event.key)) {
       // The focus may have moved without Norigin: by a click, or by the screen itself.

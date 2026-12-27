@@ -18,6 +18,7 @@ import {
   testAlone,
   title,
   TV,
+  typeSignIn,
 } from "./server.ts";
 
 /** `old` has alex, robin, and a backup without sam, who joined later. `own` is a new machine. */
@@ -99,11 +100,9 @@ async function openPlan(page: Page, own: Server) {
   await expect(title(page)).toHaveText("Restore this backup?", SOON);
 }
 
-async function signInAs(page: Page, { name, password }: typeof ALEX) {
+async function signInAs(page: Page, who: typeof ALEX) {
   await page.getByRole("link", { name: "Go to the sign-in page" }).click();
-  await field(page, "Name").fill(name);
-  await field(page, "Password").fill(password);
-  await button(page, "Sign in").click();
+  await typeSignIn(page, who);
 }
 
 test("a new machine starts from a backup, once the question is answered", async ({
@@ -182,6 +181,8 @@ test("a new machine starts from a backup, once the question is answered", async 
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   for (const text of [...said, ...asked, page.url(), stored]) expect(text).not.toContain(own.code);
   await signInAs(page, ROBIN);
+  await expect(page).toHaveURL("/");
+  await page.goto("/account");
   await expect(page.getByText("You are signed in as robin")).toBeVisible();
 });
 
@@ -235,6 +236,8 @@ test("a machine that kept its own list asks nothing, and keeps everyone on", asy
   await button(page, "Restore").click();
   await expect(title(page)).toHaveText("Restored", SOON);
   await signInAs(page, ALEX);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("link", { name: "Your account" }).click();
   await expect(page.getByText("You are signed in as alex, an admin")).toBeVisible();
 });
 
@@ -292,7 +295,7 @@ test("cancelling goes back to the list, and set-up works right after", async ({
   await field(page, "Your name").fill(ALEX.name);
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
 });
 
 test("leaving the question gives set-up free, whichever way", async ({ page, own, old }) => {

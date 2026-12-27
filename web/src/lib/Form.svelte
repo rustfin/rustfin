@@ -1,6 +1,6 @@
 <!-- A form that sends once at a time, and says what went wrong and how long to wait: under the field it is about, or else above the button. -->
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { type Snippet, tick } from "svelte";
   import { m } from "#messages";
   import { setForm } from "./form.ts";
   import { type Code, refusalOf } from "./problem.ts";
@@ -21,7 +21,7 @@
   };
   let { button, busy, missing, faults = {}, send, oncancel, children }: Props = $props();
 
-  let form: HTMLFormElement;
+  let form: HTMLFormElement | undefined;
   let isBusy = $state(false);
   let error = $state("");
   let wrong = $state<string>();
@@ -40,18 +40,26 @@
   function refuse(message: string, field?: string) {
     error = message;
     wrong = field;
-    if (!field) return;
+    // The form can be gone by the time the server answers.
+    if (!field || !form) return;
     // The first answer, when it is a question.
     const at = form.querySelector<HTMLInputElement>(`[name="${field}"]`)!;
     at.focus();
     at.select();
+    // What is said below it can be out of sight, or below buttons that stay in sight.
+    void tick().then(() => at.parentElement?.scrollIntoView({ block: "nearest" }));
+  }
+
+  /** Takes back what it said: for when what that was about has changed in another way than by typing. */
+  export function clear() {
+    error = "";
+    wrong = undefined;
+    until = 0;
   }
 
   async function say(work: () => unknown) {
     // Emptied, so the same message is read out again when it comes back.
-    error = "";
-    wrong = undefined;
-    until = 0;
+    clear();
     const problem = await refusalOf(async () => work());
     if (!problem) return;
     if (problem.wait) until = Date.now() + problem.wait * 1000;
@@ -61,7 +69,7 @@
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (isBusy) return;
-    const empty = form.querySelector<HTMLInputElement>("input:invalid");
+    const empty = form!.querySelector<HTMLInputElement>("input:invalid");
     if (empty) return refuse(missing, empty.name);
     isBusy = true;
     try {
@@ -125,7 +133,8 @@
 
   .buttons {
     display: flex;
-    gap: var(--rf-space-l);
+    flex-wrap: wrap;
+    gap: 0 var(--rf-space-l);
   }
 
   [type="submit"] {

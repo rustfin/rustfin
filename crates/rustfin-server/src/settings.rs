@@ -25,8 +25,12 @@ const NETWORKS: &str =
 /// Every setting, and what it takes, for people who change it through `/v1`. None: only on the
 /// server's machine, because a wrong value could run any program or leave no way back in.
 /// The parser refuses an unknown setting too, but can't say which file it is in.
-pub const KEYS: [(&str, Option<&str>); 21] = [
+pub const KEYS: [(&str, Option<&str>); 24] = [
     ("ffmpeg_path", None),
+    (
+        "films.country",
+        Some("This takes the two letters of a country, such as US or DE."),
+    ),
     ("folders.backups", None),
     ("folders.cache", None),
     ("folders.config", None),
@@ -71,6 +75,14 @@ pub const KEYS: [(&str, Option<&str>); 21] = [
         "log.level",
         Some("This takes error, warn, info, debug or trace."),
     ),
+    (
+        "playback.conversions",
+        Some("This takes a whole number from 1 to 100."),
+    ),
+    (
+        "playback.threads",
+        Some("This takes a whole number from 1 to 64."),
+    ),
     ("updates.check", Some("This takes true or false.")),
 ];
 
@@ -110,8 +122,12 @@ pub struct Settings {
     #[serde(default)]
     pub log: Log,
     #[serde(default)]
+    pub playback: Playback,
+    #[serde(default)]
     pub updates: Updates,
-    ffmpeg_path: Option<PathBuf>,
+    #[serde(default)]
+    pub films: Films,
+    pub ffmpeg_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -221,6 +237,25 @@ pub struct Log {
     pub level: LogLevel,
 }
 
+/// Converting films while they are watched.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Playback {
+    /// How many at once. None: one for every 4 processor threads.
+    pub conversions: Option<u32>,
+    /// How many threads each one gets, for reading the film and again for the result.
+    pub threads: u32,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            conversions: None,
+            threads: 4,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Updates {
@@ -231,6 +266,22 @@ pub struct Updates {
 impl Default for Updates {
     fn default() -> Self {
         Self { check: true }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Films {
+    /// Whose age ratings count, as two capital letters.
+    #[serde(deserialize_with = "country")]
+    pub country: String,
+}
+
+impl Default for Films {
+    fn default() -> Self {
+        Self {
+            country: "US".to_owned(),
+        }
     }
 }
 
@@ -325,6 +376,17 @@ impl Source {
                 "https.name is too long for outside access, which adds -home to its first part: choose a shorter name, or set https.outside_access to off"
             );
         }
+        let playback = &settings.playback;
+        ensure!(
+            playback
+                .conversions
+                .is_none_or(|most| (1..=100).contains(&most)),
+            "playback.conversions must be from 1 to 100"
+        );
+        ensure!(
+            (1..=64).contains(&playback.threads),
+            "playback.threads must be from 1 to 64"
+        );
         let files = [
             ("https.certificate", &https.certificate),
             ("https.key", &https.key),
@@ -396,6 +458,13 @@ impl Folders {
 
     pub fn logs(&self) -> PathBuf {
         self.config.join("logs")
+    }
+
+    /// All of them as they really are, with links followed: nothing in here is a film.
+    pub fn own(&self) -> Vec<PathBuf> {
+        let folders = self.all().into_iter();
+        let real = |(_, path): (_, PathBuf)| path.canonicalize().unwrap_or(path);
+        folders.map(real).collect()
     }
 
     fn all(&self) -> [(&'static str, PathBuf); 4] {
@@ -504,6 +573,15 @@ pub fn is_server_name(name: &str) -> bool {
         && name.split('.').all(is_label)
         // An IP address has only digits after the last dot.
         && name.rsplit('.').next().is_some_and(|last| !last.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn country<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let country = String::deserialize(deserializer)?;
+    if country.len() == 2 && country.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return Ok(country.to_ascii_uppercase());
+    }
+    let problem = format!("{country:?} is not the two letters of a country, such as US or DE");
+    Err(D::Error::custom(problem))
 }
 
 fn home_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Ipv4Addr>, D::Error> {
@@ -781,6 +859,20 @@ mod tests {
         assert_eq!(load("off", Some(&name(63))), Ok(OutsideAccess::Off));
         assert_eq!(load("off", None), Ok(OutsideAccess::Off));
         assert!(load("yes", Some(&name(2))).is_err());
+    }
+
+    #[test]
+    fn a_country_has_two_letters() {
+        let load = |country: &str| {
+            let set = env(&[("HOME", "/h"), ("RUSTFIN_FILMS__COUNTRY", country)]);
+            Settings::load(None, set).map(|settings| settings.films.country)
+        };
+        assert_eq!(load("de").unwrap(), "DE");
+        for wrong in ["", "D", "DEU", "D1", "\u{e9}", "Germany"] {
+            assert!(load(wrong).is_err(), "{wrong}");
+        }
+        let nothing_set = Settings::load(None, env(&[("HOME", "/h")])).unwrap();
+        assert_eq!(nothing_set.films.country, "US");
     }
 
     #[test]

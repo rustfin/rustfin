@@ -27,11 +27,14 @@ export class Problem extends Error {
   readonly code: Code;
   /** Seconds until it makes sense to try again. */
   readonly wait: number;
+  /** Whom or what the message is about, when it doesn't say. */
+  readonly names: string[];
 
-  constructor(code: Code, message?: string, wait = 0) {
+  constructor(code: Code, message?: string, wait = 0, names: string[] = []) {
     super(WORDS[code]?.() ?? message ?? m.problem_unknown());
     this.code = code;
     this.wait = wait;
+    this.names = names;
   }
 }
 
@@ -46,9 +49,9 @@ export async function refusalOf(work: () => Promise<unknown>) {
 }
 
 export function problemIn(reply: { data: unknown; headers: Headers }) {
-  const { error, message } = Object(reply.data) as Partial<ApiError>;
+  const { error, message, names } = Object(reply.data) as Partial<ApiError>;
   // Not from Rustfin: a proxy's own page, for one.
   if (!error) return new Problem("no_answer");
   const wait = error === "too_many_requests" ? Number(reply.headers.get("retry-after")) : 0;
-  return new Problem(error, message, wait);
+  return new Problem(error, message, wait, names);
 }

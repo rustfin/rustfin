@@ -2,7 +2,7 @@
 # Runs the real program with HTTPS at home, in a network namespace without a way out: a test certificate
 # authority (Pebble) takes the place of Let's Encrypt, and stand-ins.py that of Cloudflare and of all DNS.
 # The program is the same as everywhere: only names, addresses and the list of trusted certificates differ.
-# Needs Linux, sudo for the namespace, and curl, jq, openssl and python3.
+# Needs Linux, sudo for the namespace, and curl, jq, openssl and python3. It gets FFmpeg, as the tests do.
 set -euo pipefail
 # A usual one, or the check on the rights of files would pass by itself.
 umask 022
@@ -14,6 +14,7 @@ home_address=192.168.77.2
 if [ $# = 0 ]; then
   cd "$(dirname "$0")/.."
   cargo build --locked
+  scripts/ffmpeg.sh
   dir=$(mktemp -d)
   # A name of its own, because another run can go on at the same time.
   namespace=rf-https-${dir##*.} is_made=
@@ -59,7 +60,7 @@ if [ $# = 3 ]; then
 fi
 
 cd "$dir"
-rustfin=$(dirname "$0")/../target/debug/rustfin
+rustfin=$(dirname "$0")/../target/debug/rustfin ffmpeg=$(realpath "$(dirname "$0")/../target/ffmpeg/ffmpeg")
 say() { echo "== $1"; }
 fail() {
   echo "FAILED: $1" >&2
@@ -108,7 +109,8 @@ leads_to() { [ "$(records $name A)" = "$1" ]; }
 empty() { for id in $(cloudflare "?name=$1&type=$2" | jq -r '.result[].id'); do cloudflare "/$id" -X DELETE >/dev/null; done; }
 
 export SSL_CERT_FILE=$dir/ca.pem RUSTFIN_UPDATES__CHECK=false RUSTFIN_FOLDERS__CONFIG=$dir/config \
-  RUSTFIN_FOLDERS__CACHE=$dir/cache RUSTFIN_FOLDERS__TRANSCODE=$dir/transcode RUSTFIN_LOG__LEVEL=trace
+  RUSTFIN_FOLDERS__CACHE=$dir/cache RUSTFIN_FOLDERS__TRANSCODE=$dir/transcode RUSTFIN_LOG__LEVEL=trace \
+  RUSTFIN_FFMPEG_PATH=$ffmpeg
 start() {
   "$@" "$rustfin" >>console 2>>log &
   server=$!
@@ -195,14 +197,20 @@ is "not for another name that leads here" \
 page=(-H "Origin: https://$name:8421" -H "Sec-Fetch-Site: same-origin")
 https /v1/sign-in -f "${page[@]}" -c cookies --json "{\"name\": \"alex\", \"password\": \"$password\"}" >/dev/null
 grep -q __Host-rustfin cookies || fail "the cookie is not one for HTTPS"
-is "a change with the cookie" "$(https /v1/libraries -b cookies "${page[@]}" --json '{"name": "Films"}' -o library -w '%{http_code}')" 201
-is "one from another website" "$(https /v1/libraries -b cookies -H "Origin: https://evil.example" --json '{"name": "No"}' -o /dev/null -w '%{http_code}')" 403
+mkdir films
+# In a form that every browser plays as it is.
+"$ffmpeg" -v error -nostdin -f lavfi -i testsrc2=s=320x180:r=24:d=2 -f lavfi -i sine=d=2 -c:v libx264 -pix_fmt yuv420p \
+  -c:a aac "films/Test Pattern (2020).mp4"
+films="{\"name\": \"Films\", \"kind\": \"films\", \"folders\": [\"$dir/films\"]}"
+is "a change with the cookie" "$(https /v1/libraries -b cookies "${page[@]}" --json "$films" -o /dev/null -w '%{http_code}')" 201
+is "one from another website" "$(https /v1/libraries -b cookies -H "Origin: https://evil.example" --json "$films" -o /dev/null -w '%{http_code}')" 403
 head -c 2000000 /dev/zero >big
 is "a body that is too large" "$(https /v1/tokens -H "Content-Type: application/json" --data-binary @big -o /dev/null -w '%{http_code}')" 413
-printf 0123456789 >film.mp4
-database "INSERT INTO titles (id, name, library_id, file) VALUES ('film', 'film', '$(jq -r .id library)', '$dir/film.mp4')"
-film=$(v1 POST me/playback '{"title_id": "film"}' | jq -r .address)
-is "a part of a film" "$(https "$film" -H "Range: bytes=2-4" -w ' %{http_code}')" "234 206"
+has_film() { v1 GET titles | jq -e '.titles[0].id'; }
+until_ok "the server finds the film" has_film
+film=$(v1 POST me/playback "{\"title_id\": $(has_film)}" | jq -r .address)
+# Every MP4 begins with its kind.
+is "a part of a film" "$(https "$film" -H "Range: bytes=4-7" -w ' %{http_code}')" "ftyp 206"
 grep -q '/s/{pass}/video.*status=206' log || fail "the request is not in the log"
 # Begins HTTP/2 and then asks for nothing.
 python3 - $home_address <<'PYTHON' || fail "a silent visitor keeps the connection"

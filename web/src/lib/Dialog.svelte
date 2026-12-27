@@ -2,22 +2,28 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  type Props = { isOpen: boolean; title: string; onclose: () => void; children: Snippet };
-  let { isOpen, title, onclose, children }: Props = $props();
+  type Props = {
+    isOpen: boolean;
+    title: string;
+    /** On a touch screen the focus goes to its title: a field would bring up the keyboard, over the rest. */
+    isCalm?: boolean;
+    onclose: () => void;
+    children: Snippet;
+  };
+  let { isOpen, title, isCalm = false, onclose, children }: Props = $props();
 
   const id = $props.id();
   let dialog: HTMLDialogElement;
+  let isTouch = $derived(isOpen && isCalm && matchMedia("(pointer: coarse)").matches);
 
-  $effect(() => {
-    if (isOpen) dialog.showModal();
-    else dialog.close();
-  });
+  $effect(() => (isOpen ? dialog.showModal() : dialog.close()));
 </script>
 
 <!-- The browser also says so when we closed it ourselves. -->
 <dialog bind:this={dialog} aria-labelledby={id} onclose={() => isOpen && onclose()}>
   {#if isOpen}
-    <h2 {id}>{title}</h2>
+    <!-- svelte-ignore a11y_autofocus, a11y_no_noninteractive_tabindex (or the browser chooses the first field) -->
+    <h2 {id} tabindex={isTouch ? -1 : undefined} autofocus={isTouch}>{title}</h2>
     {@render children()}
   {/if}
 </dialog>
@@ -31,6 +37,12 @@
     background: var(--rf-raised);
     border: 1px solid var(--rf-line);
     border-radius: var(--rf-radius);
+  }
+
+  /* Safari gives it the focus when a dialog over it closes, and says so with a frame around everything. */
+  dialog,
+  h2 {
+    outline: none;
   }
 
   dialog::backdrop {

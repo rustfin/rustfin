@@ -1,7 +1,10 @@
 //! Live updates: one stream of Server-Sent Events per open app.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
@@ -48,6 +51,11 @@ pub enum LiveEvent {
     },
     /// Some events were missed: load again what is on the screen.
     Reload,
+    /// Titles came, went or changed: load them again. At most once a second. It says nothing about which,
+    /// and comes to everyone.
+    TitlesChanged,
+    /// A library, its folders or a look through it changed. At most once a second.
+    LibrariesChanged,
 }
 
 /// What every stream listens to.
@@ -57,6 +65,9 @@ pub struct Live {
     events: Arc<Mutex<Option<Sender<LiveEvent>>>>,
     /// Tells each stream to look again at whose it is.
     look_again: watch::Sender<()>,
+    /// Whether that event is about to go out.
+    titles: Arc<AtomicBool>,
+    libraries: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -64,7 +75,36 @@ impl Live {
         Self {
             events: Arc::new(Mutex::new(Some(Sender::new(BACKLOG)))),
             look_again: watch::Sender::new(()),
+            titles: Arc::default(),
+            libraries: Arc::default(),
         }
+    }
+
+    /// Call it after the change is saved, as often as there is one.
+    pub fn titles_changed(&self) {
+        self.send_soon(&self.titles, LiveEvent::TitlesChanged);
+    }
+
+    pub fn libraries_changed(&self) {
+        self.send_soon(&self.libraries, LiveEvent::LibrariesChanged);
+    }
+
+    /// Every change in the next second goes with the same event.
+    fn send_soon(&self, is_waiting: &Arc<AtomicBool>, event: LiveEvent) {
+        if is_waiting.swap(true, SeqCst) {
+            return;
+        }
+        let (events, is_waiting) = (self.events.clone(), is_waiting.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(LOOK_EVERY).await;
+            // First: a change from now on needs an event of its own.
+            is_waiting.store(false, SeqCst);
+            let events = events.lock().expect("no panic while locked");
+            if let Some(events) = &*events {
+                // An error says that nobody listens.
+                let _ = events.send(event);
+            }
+        });
     }
 
     /// Makes every stream look again after any change to the database, no matter who made it: a
@@ -240,6 +280,16 @@ mod tests {
         Some(String::from_utf8(bytes.to_vec()).unwrap())
     }
 
+    /// Whether the next event is `Reload`, apart from what the calls of a test change in libraries.
+    async fn is_reload(stream: &mut BodyDataStream) -> bool {
+        loop {
+            let event = next(stream).await.unwrap();
+            if !event.contains("_changed") {
+                return event.contains("reload");
+            }
+        }
+    }
+
     fn send(server: &TestServer, event: LiveEvent) {
         let channel = server.app.live.events.lock().unwrap();
         channel.as_ref().unwrap().send(event).ok().unwrap();
@@ -283,6 +333,25 @@ mod tests {
         assert!(next(&mut slow).await.unwrap().contains("hello"));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn many_changes_in_a_second_are_one_event_and_none_is_lost() {
+        let live = Live::new();
+        let mut events = live.subscribe().unwrap();
+        let start = Instant::now();
+        for second in 1..=3 {
+            for _ in 0..100 {
+                live.titles_changed();
+            }
+            let event = events.recv().await;
+            assert!(matches!(event, Ok(LiveEvent::TitlesChanged)));
+            assert_eq!(start.elapsed().as_secs(), second);
+        }
+        // The next one, so there were no more of the others.
+        live.libraries_changed();
+        let event = events.recv().await;
+        assert!(matches!(event, Ok(LiveEvent::LibrariesChanged)));
+    }
+
     #[tokio::test]
     async fn a_stream_ends_when_what_its_person_may_do_changes() {
         let server = TestServer::new().await;
@@ -313,11 +382,11 @@ mod tests {
             // Already before the server has looked, nothing new goes out.
             send(&server, LiveEvent::Reload);
             assert_eq!(next(&mut told).await, None, "{what}");
-            assert!(next(&mut robins).await.unwrap().contains("reload"));
+            assert!(is_reload(&mut robins).await);
             server.app.live.look_again.send_replace(());
             assert_eq!(next(&mut sams).await, None, "{what}");
             send(&server, LiveEvent::Reload);
-            assert!(next(&mut robins).await.unwrap().contains("reload"));
+            assert!(is_reload(&mut robins).await);
         }
 
         // An API key, once it is removed.
@@ -335,7 +404,7 @@ mod tests {
         let almost = Duration::from_millis((90 * DAY - MINUTE) as u64);
         server.app.clock.move_on(almost);
         send(&server, LiveEvent::Reload);
-        assert!(next(&mut stream).await.unwrap().contains("reload"));
+        assert!(is_reload(&mut stream).await);
         server.app.clock.move_on(Duration::from_secs(60));
         server.app.live.look_again.send_replace(());
         assert_eq!(next(&mut stream).await, None);
@@ -390,7 +459,12 @@ mod tests {
     #[test]
     fn events_are_as_described() {
         let mut schema: serde_json::Value = serde_json::from_str(crate::api::openapi()).unwrap();
-        let events = [LiveEvent::Hello { version: "1" }, LiveEvent::Reload];
+        let events = [
+            LiveEvent::Hello { version: "1" },
+            LiveEvent::Reload,
+            LiveEvent::TitlesChanged,
+            LiveEvent::LibrariesChanged,
+        ];
         let described = &schema["components"]["schemas"]["LiveEvent"]["oneOf"];
         assert_eq!(described.as_array().unwrap().len(), events.len());
         schema["$ref"] = "#/components/schemas/LiveEvent".into();

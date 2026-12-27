@@ -103,6 +103,10 @@ pub struct SignedIn {
 /// person since its screen was loaded. Only for asking who is there, and for signing out.
 pub struct Anyone(pub Session);
 
+/// Whoever is watching right now, and API keys, for a picture in a page: browsers send no header of ours with
+/// that. It never counts as use, because the page can be one that is out of date.
+pub struct Viewer(pub SignedIn);
+
 /// A device that a household signed in, whoever is watching, and also when nobody is.
 pub struct OnHousehold {
     pub session: Session,
@@ -189,6 +193,19 @@ impl FromRequestParts<App> for Anyone {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
         load(parts, app, true).await.map(Self)
+    }
+}
+
+impl FromRequestParts<App> for Viewer {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
+        parts
+            .headers
+            .insert(BACKGROUND, HeaderValue::from_static("1"));
+        let session = load(parts, app, true).await?;
+        let person = session.into_person().map_err(Failure::into_response)?;
+        Ok(Self(person))
     }
 }
 
@@ -815,7 +832,7 @@ mod tests {
         "POST /v1/outside-access/check/answer",
     ];
     /// Everyone who is signed in may call these. Everything else is for admins.
-    const FOR_EVERYONE: [&str; 20] = [
+    const FOR_EVERYONE: [&str; 24] = [
         "GET /v1/live",
         "GET /v1/me",
         "POST /v1/me/password",
@@ -825,6 +842,10 @@ mod tests {
         "DELETE /v1/me/devices/{id}",
         "POST /v1/sign-out",
         "GET /v1/libraries",
+        "GET /v1/titles",
+        "GET /v1/titles/{id}",
+        "GET /v1/titles/{id}/poster/{version}",
+        "GET /v1/titles/{id}/backdrop/{version}",
         "GET /v1/me/settings",
         "PATCH /v1/me/settings",
         "GET /v1/me/api-keys",
@@ -852,11 +873,20 @@ mod tests {
     ];
     /// These work without the switch number, and for a household also while nobody is picked.
     const FROM_ANY_SCREEN: [&str; 2] = ["GET /v1/me", "POST /v1/sign-out"];
+    /// These work without the switch number too, but not while nobody is picked: they are for pictures in a page.
+    const PICTURES: [&str; 2] = [
+        "GET /v1/titles/{id}/poster/{version}",
+        "GET /v1/titles/{id}/backdrop/{version}",
+    ];
     /// An API key may call these, and nothing else.
-    const FOR_KEYS: [&str; 17] = [
+    const FOR_KEYS: [&str; 21] = [
         "GET /v1/live",
         "GET /v1/me",
         "GET /v1/libraries",
+        "GET /v1/titles",
+        "GET /v1/titles/{id}",
+        "GET /v1/titles/{id}/poster/{version}",
+        "GET /v1/titles/{id}/backdrop/{version}",
         "GET /v1/me/settings",
         "PATCH /v1/me/settings",
         "GET /v1/jobs",
@@ -873,7 +903,7 @@ mod tests {
         "DELETE /v1/playback/{id}",
     ];
     /// An admin may call these without typing their password again.
-    const WITHOUT_PASSWORD: [&str; 17] = [
+    const WITHOUT_PASSWORD: [&str; 19] = [
         "GET /v1/https",
         "GET /v1/outside-access",
         "GET /v1/outside-access/check",
@@ -882,7 +912,9 @@ mod tests {
         "GET /v1/accounts",
         "GET /v1/devices",
         "DELETE /v1/devices/{id}",
-        "POST /v1/libraries",
+        "GET /v1/libraries/details",
+        "POST /v1/libraries/{id}/look",
+        "GET /v1/tmdb",
         "GET /v1/activity",
         "GET /v1/logs",
         "GET /v1/settings",
@@ -971,7 +1003,7 @@ mod tests {
                     );
                 }
                 let refused = |code: &str| (403, Value::from(code));
-                if !is(&FROM_ANY_SCREEN) {
+                if !is(&FROM_ANY_SCREEN) && !is(&PICTURES) {
                     // On every one of the household's devices, a screen has to say whom it shows.
                     for tv in [&picker, &kids, &with_pin] {
                         assert_eq!(ask(&tv.token).await, refused("profile_changed"), "{call}");

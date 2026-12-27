@@ -37,6 +37,8 @@ export const background = { headers: { "Rustfin-Background": "1" } };
 export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions) {
   const base = baseUrl.replace(/\/+$/, "");
   let switchNumber: Me["switch_number"];
+  /** How often someone came through here. */
+  let visits = 0;
 
   const send = async (path: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
@@ -52,14 +54,18 @@ export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions
     return reply;
   };
 
-  /** Goes on as whoever the answer says is there. */
+  /** Goes on as whoever the answer says is there. `isVisit`: because of this call. */
   const follow =
     <Sent extends unknown[], R extends { status: number; data: unknown }>(
       call: (...sent: Sent) => Promise<R>,
+      isVisit = true,
     ) =>
     async (...sent: Sent) => {
+      const before = visits;
       const reply = await call(...sent);
-      if (reply.status === 200) {
+      // Who was there before says nothing about who came since.
+      if (reply.status === 200 && (isVisit || visits === before)) {
+        if (isVisit) visits += 1;
         const who = reply.data as Partial<Switched>;
         switchNumber = who.switch_number;
         // The one before it stopped working.
@@ -75,7 +81,7 @@ export function createClient({ baseUrl, token, onProfileChanged }: ClientOptions
   return {
     ...calls,
     // Every call that answers who is there, except `createToken`: that token is for another client.
-    getMe: follow(calls.getMe),
+    getMe: follow(calls.getMe, false),
     signIn: signsIn(calls.signIn),
     setUp: signsIn(calls.setUp),
     join: signsIn(calls.join),

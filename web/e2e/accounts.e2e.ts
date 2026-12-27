@@ -17,18 +17,13 @@ import {
   testAlone as test,
   title,
   TV,
+  typeSignIn,
 } from "./server.ts";
 
 /** Live updates wait longer after each failed try. */
 const RECOVERS = { timeout: 30_000 };
 
 const signedInAs = (page: Page, name: string) => page.getByText(`You are signed in as ${name}`);
-
-async function typeSignIn(page: Page, { name, password } = ALEX) {
-  await field(page, "Name").fill(name);
-  await field(page, "Password").fill(password);
-  await button(page, "Sign in").click();
-}
 
 async function addRobin(own: Server) {
   const app = await own.app();
@@ -75,7 +70,9 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
 
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
+  await expect(title(page)).toHaveText("Add your films");
+  await page.goto("/account");
   await expect(signedInAs(page, "alex, an admin")).toBeVisible();
   const cookies = await context.cookies();
   expect(cookies).toMatchObject([{ name: "rustfin_http", httpOnly: true, sameSite: "Strict" }]);
@@ -87,7 +84,7 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await expect(page.getByText("You were signed out")).toHaveCount(0);
   expect(await context.cookies()).toEqual([]);
   await page.goto("/account");
-  await expect(page).toHaveURL("/sign-in");
+  await expect(page).toHaveURL("/sign-in?next=%2Faccount");
   await typeSignIn(page);
   await expect(signedInAs(page, "alex")).toBeVisible();
 });
@@ -307,6 +304,10 @@ test("a household that signs in reads that its profiles aren't shown yet, and ca
   await button(page, "Sign out").click();
 
   await typeSignIn(page, HOME);
+  await expect(page).toHaveURL("/");
+  await expect(page.getByText("signed in with the household home.")).toBeVisible();
+  await expectAccessible(page);
+  await page.goto("/account");
   await expect(page.getByText("signed in with the household home.")).toBeVisible();
   await expect(page.getByRole("heading", { level: 2 })).toHaveCount(0);
   await expectAccessible(page);
@@ -322,7 +323,7 @@ test("a household that signs in reads that its profiles aren't shown yet, and ca
   await button(page, "Sign out").click();
   await expect(page).toHaveURL("/sign-in");
   await page.goto("/account");
-  await expect(page).toHaveURL("/sign-in");
+  await expect(page).toHaveURL("/sign-in?next=%2Faccount");
 });
 
 test("a page never acts for whoever signed in after it was opened", async ({ page, own }) => {
@@ -368,14 +369,14 @@ test("signing in goes to the page that was asked for, and never to another websi
   // Signed in already, and then after typing the password.
   for (const next of bad) {
     await page.goto(`/sign-in?next=${encodeURIComponent(next)}`);
-    await expect(title(page)).toHaveText(/Your account|Page not found/);
+    await expect(title(page)).toHaveText(/Add your films|Page not found/);
     expect(new URL(page.url()).origin, next).toBe(baseURL);
   }
   for (const next of bad) {
     await page.context().clearCookies();
     await page.goto(`/sign-in?next=${encodeURIComponent(next)}`);
     await typeSignIn(page);
-    await expect(title(page)).toHaveText("Your account");
+    await expect(title(page)).toHaveText("Add your films");
     expect(new URL(page.url()).origin, next).toBe(baseURL);
   }
   expect(elsewhere).toEqual([]);
@@ -444,9 +445,12 @@ test("signing out a device that is signed out already is no error", async ({ pag
   const devices = page.getByRole("button", { name: "Sign out Bun" });
   await expect(devices).toHaveCount(2);
   await app.signOut();
+  const signedOut = page.getByText("Signed out", { exact: true });
   await devices.first().click();
+  // Until then the first one is still the same one.
+  await expect(signedOut).toHaveCount(1);
   await devices.first().click();
-  await expect(page.getByText("Signed out", { exact: true })).toHaveCount(2);
+  await expect(signedOut).toHaveCount(2);
   await expect(problem(page.getByRole("listitem"))).toHaveCount(0);
 });
 
@@ -599,7 +603,7 @@ test.describe("with 30 people, and one of the longest names", () => {
     await page.setViewportSize({ width: 320, height: 568 });
     const expectFits = async () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-      for (const stop of await page.locator("button:visible, input:not([type=checkbox])").all()) {
+      for (const stop of await page.locator("button:visible, input:not([type=checkbox], [hidden])").all()) {
         const box = (await stop.boundingBox())!;
         expect(box.height).toBeGreaterThanOrEqual(44);
         expect(box.x).toBeGreaterThanOrEqual(0);
@@ -652,20 +656,20 @@ test("in the TV layout the arrow keys reach everything, dialogs included", async
   await page.goto("/set-up?layout=tv");
   // Shown after a question to the server, and the focus still finds its place.
   await expect(field(page, "Setup code")).toBeFocused();
-  expect((await reached()).size).toBe(await page.locator("a, button, input").count());
+  expect((await reached()).size).toBe(await page.locator("a, button, input:not([hidden])").count());
 
   await own.claim();
   await addRobin(own);
   await signIn(page);
   await page.goto("/account");
-  await expect(button(page, "Sign out")).toBeFocused();
+  await expect(page.getByRole("link", { name: "Rustfin" })).toBeFocused();
   await expect(person(page, "robin")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out Bun" })).toHaveCount(2);
   await button(page, "Change password").focus();
   await page.keyboard.press("Enter");
   await button(page, "Add a person").focus();
   await page.keyboard.press("Enter");
-  expect((await reached()).size).toBe(await page.locator("a, button, input").count());
+  expect((await reached()).size).toBe(await page.locator("a, button, input:not([hidden])").count());
   // A remote has nothing but Enter to tick a box with.
   const box = page.getByRole("checkbox");
   await box.focus();

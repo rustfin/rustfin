@@ -2610,7 +2610,8 @@
         }
       },
       "post": {
-        "summary": "Add a library. For admins.",
+        "summary": "Add a library, and look for films in its folders. For admins, after their own password.",
+        "description": "When a folder is refused, `names` says which. A link is followed once, now: the library has the folder it\nleads to.",
         "operationId": "addLibrary",
         "requestBody": {
           "content": {
@@ -2655,6 +2656,16 @@
           },
           "403": {
             "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A folder is inside or around one of another library, or one named here",
             "content": {
               "application/json": {
                 "schema": {
@@ -2716,9 +2727,80 @@
         }
       }
     },
+    "/v1/libraries/details": {
+      "get": {
+        "summary": "Every library with its folders, and how the server gets on with it. For admins.",
+        "operationId": "listLibraryDetails",
+        "responses": {
+          "200": {
+            "description": "The libraries, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LibraryDetails"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/libraries/{id}": {
       "delete": {
-        "summary": "Remove a library, for everyone. For admins, after their own password.",
+        "summary": "Remove a library, for everyone. Its files stay where they are. For admins, after their own password.",
         "operationId": "removeLibrary",
         "parameters": [
           {
@@ -2733,6 +2815,489 @@
         "responses": {
           "204": {
             "description": "Removed"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change the name or the folders of a library. With folders, the server looks through it again. For admins,\nafter their own password.",
+        "description": "A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so\ndoes the film, with what is known about it.",
+        "operationId": "changeLibrary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The library as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Library"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A folder is inside or around one of another library, or one named here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/libraries/{id}/confirm-folder": {
+      "post": {
+        "summary": "Let the server read a folder that came with a backup, and look for films in it. For admins, after their own\npassword.",
+        "description": "A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.",
+        "operationId": "confirmFolder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderOfLibrary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Confirmed"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such library, or it has no such folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The folder is confirmed already, or it is inside or around another one of a library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/libraries/{id}/empty-folder": {
+      "post": {
+        "summary": "Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own\npassword.",
+        "description": "A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by\nitself. If the films come back within 90 days, what is known about them is still there.",
+        "operationId": "confirmEmptyFolder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderOfLibrary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Its films are gone"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such library, or it has no such folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The folder isn't offline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/libraries/{id}/look": {
+      "post": {
+        "summary": "Look for new, changed and missing films. For admins.",
+        "description": "The server also does this every hour. It looks through all libraries, one after another, and one that\nhasn't changed takes a moment. When an admin asks, it also tries the files again that FFmpeg couldn't\nread.",
+        "operationId": "lookThroughLibrary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "It begins, or it goes on and begins once more after that"
           },
           "401": {
             "description": "Not signed in",
@@ -4132,7 +4697,7 @@
     "/v1/me/playback": {
       "post": {
         "summary": "Start playing a title: makes a playback session, and an address with a video pass in it.",
-        "description": "Put the server's address in front of `address`, and give it to a player. It opens the file of this one\ntitle, with `GET` and `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and\n`Authorization`, and any website may read its answers. So don't show it or write it to a log. A player\ncan ask for a part with `Range`, but only for one part at a time: more than one gets a 416.\n\nThe pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key\ndoes, when someone else is picked on this device or its profile closes, when the person is switched\noff or may not watch the title any more, when they or an admin stop it, after 2 hours without a\nrequest or an answer under way that is being read (at most a minute sooner), and 24 hours after it\nwas made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a\nwrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.\n\nPlaying keeps the person's profile open on a household's device.\n\nWith `on_chromecast`, the film goes on when someone else is picked on this device or its profile\ncloses, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast\nsend a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second\nfilm doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.",
+        "description": "Put the server's address in front of `address`, and give it to a player. With `kind` `file` that is the\ntitle's file, and with `hls` a playlist whose parts are beside it. It opens this one title, with `GET` and\n`HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and `Authorization`, and any website\nmay read its answers. So don't show it or write it to a log. A player can ask for a part of the file with\n`Range`, but only for one part at a time: more than one gets a 416.\n\nThe pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key\ndoes, when someone else is picked on this device or its profile closes, when the person is switched\noff or may not watch the title any more, when they or an admin stop it, after 2 hours without a\nrequest or an answer under way that is being read (at most a minute sooner), and 24 hours after it\nwas made. Then a long answer is cut off, and every request gets a 404 that doesn't say why, like a\nwrong address does: ask `getPlayback`. After the 2 or 24 hours, `renewPass` makes a new one.\n\nThe same happens while all files of the film are gone, as when their disk is off. Once they are back, the\naddress works again.\n\nPlaying keeps the person's profile open on a household's device.\n\nWith `hls`, the playlist has every part of the film from the start, so a player can go anywhere at once. A part\nis made when a player asks for it, or a little before: the answer takes a moment then, at most 20 seconds. After\nthat, and when the player has asked for another place in the meantime, it is a 503: ask again. Let only one player\nat a time use the address, because each place that is asked for moves the conversion there.\n\nAfter about 90 seconds without a request the conversion ends, and the next request for a part starts it again. That\ncan be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`\nwhen its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once\nthere is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.\n\nWith `on_chromecast`, the film goes on when someone else is picked on this device or its profile\ncloses, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast\nsend a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second\nfilm doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.",
         "operationId": "startPlayback",
         "requestBody": {
           "content": {
@@ -4187,6 +4752,16 @@
           },
           "404": {
             "description": "No such title, or you may not watch it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It can't be played right now: `file_not_there`, `file_broken`, `ffmpeg_missing`, `too_many_conversions` or `disk_full`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4251,7 +4826,7 @@
     "/v1/me/playback/{id}": {
       "get": {
         "summary": "Whether one of your playback sessions still goes on, and if not, why. From any of your devices.",
-        "description": "Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with\n`renewPass`. After anything else, only start again when the person asks for it. It is forgotten about 7\ndays after its last use.",
+        "description": "Ask this when the player stops. After `silence` and `time_limit` the player can go on by itself with\n`renewPass`. `film_gone` is not the end either: ask again now and then. Once the film's files are back,\n`ended` is null and the old address works again, or it is one of those two. After anything else, only start\nagain when the person asks for it. It is forgotten about 7 days after its last use.\n\nWhen `ended` is null and `refused` isn't, say why, and let the person try again: ask this again then, and once\n`refused` is null too, open the same address at the place where they were.",
         "operationId": "getPlayback",
         "parameters": [
           {
@@ -4473,7 +5048,7 @@
             }
           },
           "409": {
-            "description": "The pass still works, or this playback session is over",
+            "description": "The pass still works, this playback session is over, or `file_not_there`: the film's files are gone right now",
             "content": {
               "application/json": {
                 "schema": {
@@ -6333,6 +6908,115 @@
         ]
       }
     },
+    "/v1/server-folders": {
+      "get": {
+        "summary": "The folders on the server, one level at a time, for choosing those of a library. For admins, after their\nown password.",
+        "operationId": "listServerFolders",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The full path of a folder. Without it: `/`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerFolder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something after the ? is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such folder on the server, or the server may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`path` is not a full path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/settings": {
       "get": {
         "summary": "The server's settings. For admins.",
@@ -7399,6 +8083,760 @@
         }
       }
     },
+    "/v1/titles": {
+      "get": {
+        "summary": "The titles you may see, by name and part. \"The\", \"A\" and \"An\" at the start don't count.",
+        "description": "Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.",
+        "operationId": "listTitles",
+        "parameters": [
+          {
+            "name": "library",
+            "in": "query",
+            "description": "Only from this library: an ID.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Only with all of these words in the name, or the start or a part of them. Upper case, accents and\npunctuation don't matter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many on one page.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitlePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something after the ? is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`limit` is not from 1 to 200, or `after` is not a `next`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/titles/{id}": {
+      "get": {
+        "summary": "One title.",
+        "operationId": "getTitle",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The title",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such title, or you may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/titles/{id}/backdrop/{version}": {
+      "get": {
+        "summary": "The wide picture behind a title. Everything else is as with `getPoster`.",
+        "operationId": "getBackdrop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "description": "In pixels. A poster has 342 and 780, a backdrop 1280.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something after the ? is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such title or picture, or you may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/titles/{id}/poster/{version}": {
+      "get": {
+        "summary": "The poster of a title, at the address that came with the title. It never changes, so keep it.",
+        "description": "On a household's device it takes no `Rustfin-Switch-Number`, because a page can't send one with a picture. It\ngoes by who is watching right now, and doesn't count as use.",
+        "operationId": "getPoster",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "description": "In pixels. A poster has 342 and 780, a backdrop 1280.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something after the ? is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such title or picture, or you may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tmdb": {
+      "get": {
+        "summary": "Whether there is a key for TMDb, and whether it works. The key itself is in no answer. For admins.",
+        "operationId": "getTmdb",
+        "responses": {
+          "200": {
+            "description": "How it is",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tmdb"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tmdb/key": {
+      "put": {
+        "summary": "Save the key for TMDb, if TMDb takes it. For admins, after their own password.",
+        "description": "The server then gets information for films that have none. The key is in no answer, no log and no backup.",
+        "operationId": "setTmdbKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTmdbKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
+          },
+          "400": {
+            "description": "Not valid JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "TMDb refuses the key, or doesn't answer. An old key stays",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not sent as JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not the JSON this needs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove the key for TMDb from this server. For admins, after their own password.",
+        "description": "What films have already stays.",
+        "operationId": "removeTmdbKey",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tokens": {
       "post": {
         "summary": "Sign in with a token, for any app.",
@@ -7851,7 +9289,7 @@
               "string",
               "null"
             ],
-            "description": "The account, library, title or unused invite it is about. None for a setting, for the server\nitself, for the token for DNS, and for a refused sign-in with a name nobody has."
+            "description": "The account, library, title or unused invite it is about. None for a setting, for the server\nitself, for the token for DNS or the TMDb key, and for a refused sign-in with a name nobody has."
           },
           "subject_name": {
             "type": [
@@ -7882,6 +9320,7 @@
           "account_removed",
           "admin_recovered",
           "library_added",
+          "library_changed",
           "library_removed",
           "api_key_added",
           "api_key_removed",
@@ -7889,6 +9328,8 @@
           "server_restarted",
           "dns_token_set",
           "dns_token_removed",
+          "tmdb_key_set",
+          "tmdb_key_removed",
           "invite_added",
           "invite_cancelled",
           "invite_used",
@@ -8058,6 +9499,16 @@
           }
         }
       },
+      "CanPlay": {
+        "type": "string",
+        "description": "Whether it can be played right now. The best that any of its files can do comes first.",
+        "enum": [
+          "yes",
+          "needs_ffmpeg",
+          "offline",
+          "broken"
+        ]
+      },
       "CertificateFrom": {
         "type": "string",
         "description": "Where a certificate comes from.",
@@ -8163,6 +9614,35 @@
           }
         },
         "additionalProperties": false
+      },
+      "ConversionReason": {
+        "type": "object",
+        "description": "Why a file isn't played as it is.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ConversionReasonCode"
+          },
+          "message": {
+            "type": "string",
+            "description": "The same in plain words, in English."
+          }
+        }
+      },
+      "ConversionReasonCode": {
+        "type": "string",
+        "enum": [
+          "container",
+          "picture_format",
+          "picture_size",
+          "interlaced",
+          "hdr",
+          "keyframes",
+          "sound_format"
+        ]
       },
       "Credentials": {
         "type": "object",
@@ -8281,6 +9761,11 @@
           "method_not_allowed",
           "conflict",
           "link_ended",
+          "file_not_there",
+          "file_broken",
+          "ffmpeg_missing",
+          "too_many_conversions",
+          "disk_full",
           "payload_too_large",
           "unsupported_media_type",
           "unprocessable_entity",
@@ -8288,6 +9773,15 @@
           "too_many_requests",
           "internal_server_error",
           "service_unavailable"
+        ]
+      },
+      "FfmpegProblem": {
+        "type": "string",
+        "description": "Why this machine has no good FFmpeg.",
+        "enum": [
+          "not_found",
+          "too_old",
+          "incomplete"
         ]
       },
       "FirstAdmin": {
@@ -8316,6 +9810,27 @@
           }
         },
         "additionalProperties": false
+      },
+      "FolderOfLibrary": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "As `listLibraryDetails` has it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FolderState": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "offline",
+          "not_confirmed"
+        ]
       },
       "Household": {
         "type": "object",
@@ -8525,14 +10040,159 @@
         "type": "object",
         "required": [
           "id",
-          "name"
+          "name",
+          "kind"
         ],
         "properties": {
           "id": {
             "type": "string"
           },
+          "kind": {
+            "$ref": "#/components/schemas/LibraryKind"
+          },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "LibraryChange": {
+        "type": "object",
+        "description": "What to change. Everything left out stays as it is.",
+        "properties": {
+          "folders": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "All of them, not only new ones. Those that the library has already stay as they are: `confirmFolder`\nconfirms one that isn't confirmed.",
+            "maxItems": 20,
+            "minItems": 1
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "LibraryDetails": {
+        "type": "object",
+        "description": "How the server gets on with a library.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "folders",
+          "films",
+          "unmatched",
+          "broken"
+        ],
+        "properties": {
+          "broken": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many files the server can't read."
+          },
+          "films": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many films people can see in it."
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryFolder"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LibraryKind"
+          },
+          "looked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the last look ended, in milliseconds since 1970. None: there was none yet."
+          },
+          "looking": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LibraryLook",
+                "description": "None: it isn't being looked through right now."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "unmatched": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of those TMDB was asked about and gave no information."
+          }
+        }
+      },
+      "LibraryFolder": {
+        "type": "object",
+        "required": [
+          "path",
+          "state",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many films' files are in it, as of the last look."
+          },
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FolderState"
+          }
+        }
+      },
+      "LibraryKind": {
+        "type": "string",
+        "enum": [
+          "films",
+          "series"
+        ]
+      },
+      "LibraryLook": {
+        "type": "object",
+        "description": "How far a look is.",
+        "required": [
+          "found",
+          "done"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of those are done.",
+            "minimum": 0
+          },
+          "found": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many films' files were found so far.",
+            "minimum": 0
           }
         }
       },
@@ -8699,6 +10359,36 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Titles came, went or changed: load them again. At most once a second. It says nothing about which,\nand comes to everyone.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "titles_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A library, its folders or a look through it changed. At most once a second.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "libraries_changed"
+                ]
+              }
+            }
           }
         ],
         "description": "One live update."
@@ -8821,7 +10511,9 @@
           "id",
           "title_id",
           "on_chromecast",
-          "started_at"
+          "started_at",
+          "way",
+          "reasons"
         ],
         "properties": {
           "ended": {
@@ -8841,6 +10533,24 @@
           "on_chromecast": {
             "type": "boolean"
           },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversionReason"
+            },
+            "description": "Why it is converted. Empty for `as_is`."
+          },
+          "refused": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErrorCode",
+                "description": "Why a player that goes on now gets no part of a converted film: `too_many_conversions` or `disk_full`, as the\n`error` of its answer. It can pass by itself. None: nothing is in the way, or `ended` says why it is over."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "started_at": {
             "type": "integer",
             "format": "int64",
@@ -8848,6 +10558,9 @@
           },
           "title_id": {
             "type": "string"
+          },
+          "way": {
+            "$ref": "#/components/schemas/PlaybackWay"
           }
         }
       },
@@ -8982,9 +10695,23 @@
       "NewLibrary": {
         "type": "object",
         "required": [
-          "name"
+          "name",
+          "kind",
+          "folders"
         ],
         "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Full paths of folders on the server, such as `/media/films`. The server only reads them.",
+            "maxItems": 20,
+            "minItems": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LibraryKind"
+          },
           "name": {
             "type": "string",
             "maxLength": 64,
@@ -9055,6 +10782,22 @@
         },
         "additionalProperties": false
       },
+      "NewTmdbKey": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "format": "password",
+            "description": "From the page \"API\" in the settings at TMDb. The short key and the long token both work.",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "NewToken": {
         "allOf": [
           {
@@ -9107,7 +10850,9 @@
           "device",
           "on_chromecast",
           "started_at",
-          "last_used_at"
+          "last_used_at",
+          "way",
+          "reasons"
         ],
         "properties": {
           "device": {
@@ -9132,6 +10877,13 @@
           "person_name": {
             "type": "string"
           },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversionReason"
+            },
+            "description": "Why it is converted. Empty for `as_is`."
+          },
           "started_at": {
             "type": "integer",
             "format": "int64",
@@ -9142,6 +10894,9 @@
           },
           "title_name": {
             "type": "string"
+          },
+          "way": {
+            "$ref": "#/components/schemas/PlaybackWay"
           }
         }
       },
@@ -9541,11 +11296,22 @@
           "signed_out",
           "profile_switched",
           "access_lost",
+          "film_gone",
           "switched_off",
           "stopped",
           "stopped_by_admin",
+          "conversion_failed",
+          "disk_full",
           "silence",
           "time_limit"
+        ]
+      },
+      "PlaybackKind": {
+        "type": "string",
+        "description": "What is at the address of a playback session.",
+        "enum": [
+          "file",
+          "hls"
         ]
       },
       "PlaybackPass": {
@@ -9553,18 +11319,51 @@
         "description": "A playback session with its new pass.",
         "required": [
           "id",
-          "address"
+          "address",
+          "kind",
+          "way",
+          "reasons"
         ],
         "properties": {
           "address": {
             "type": "string",
             "description": "What comes after the server's address, such as `/s/rf_v_.../video`. It is shown only now."
           },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long the film is, in milliseconds. None: its file doesn't say."
+          },
           "id": {
             "type": "string",
             "description": "Of the playback session, for `getPlayback`, `stopPlayback` and `renewPass`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PlaybackKind"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversionReason"
+            },
+            "description": "Why it is converted. Empty for `as_is`."
+          },
+          "way": {
+            "$ref": "#/components/schemas/PlaybackWay"
           }
         }
+      },
+      "PlaybackWay": {
+        "type": "string",
+        "description": "How a file is played. The first is the cheapest.",
+        "enum": [
+          "as_is",
+          "sound",
+          "both"
+        ]
       },
       "PreparedRestore": {
         "type": "object",
@@ -9800,6 +11599,39 @@
           "your_place": {
             "$ref": "#/components/schemas/Place",
             "description": "Where the server thinks this request comes from."
+          }
+        }
+      },
+      "ServerFolder": {
+        "type": "object",
+        "description": "A folder on the server and the folders in it.",
+        "required": [
+          "path",
+          "folders",
+          "is_readable"
+        ],
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the folders in it, sorted, at most 1,000. Without hidden ones, and in `/` without those of the\nsystem, such as `etc`. Whoever knows the path of one can still use it."
+          },
+          "is_readable": {
+            "type": "boolean",
+            "description": "False: the server may not look inside."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder around it. None: this is `/`."
+          },
+          "path": {
+            "type": "string",
+            "description": "With every link followed."
           }
         }
       },
@@ -10060,6 +11892,218 @@
         ],
         "description": "Who is watching now."
       },
+      "TitleDetails": {
+        "type": "object",
+        "description": "Everything about one title.",
+        "required": [
+          "id",
+          "library_id",
+          "name",
+          "can_play",
+          "match"
+        ],
+        "properties": {
+          "age_rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For people of this age and up. None: nobody knows, and people with a rating cap don't see it.",
+            "maximum": 18,
+            "minimum": 0
+          },
+          "backdrop": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same, with `?width=1280`."
+          },
+          "can_play": {
+            "$ref": "#/components/schemas/CanPlay"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file_names": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "For admins: the names of its files, without their folders. None for everyone else."
+          },
+          "id": {
+            "type": "string"
+          },
+          "library_id": {
+            "type": "string"
+          },
+          "match": {
+            "$ref": "#/components/schemas/TitleMatch"
+          },
+          "name": {
+            "type": "string"
+          },
+          "part": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The film comes in parts, and this is the title of one of them. Show it beside the name.",
+            "minimum": 0
+          },
+          "poster": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no\npicture."
+          },
+          "runtime_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long it is, in milliseconds."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "TitleInList": {
+        "type": "object",
+        "description": "A title in a list.",
+        "required": [
+          "id",
+          "name",
+          "can_play"
+        ],
+        "properties": {
+          "can_play": {
+            "$ref": "#/components/schemas/CanPlay"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "part": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The film comes in parts, and this is the title of one of them. Show it beside the name.",
+            "minimum": 0
+          },
+          "poster": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no\npicture."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "TitleMatch": {
+        "type": "string",
+        "description": "What is known about a film.",
+        "enum": [
+          "none",
+          "unsure",
+          "matched"
+        ]
+      },
+      "TitlePage": {
+        "type": "object",
+        "required": [
+          "titles"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send it as `after` to get the next page. None: this was the last."
+          },
+          "titles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TitleInList"
+            }
+          }
+        }
+      },
+      "Tmdb": {
+        "type": "object",
+        "description": "Whether films get their information from TMDb.",
+        "required": [
+          "has_key"
+        ],
+        "properties": {
+          "has_key": {
+            "type": "boolean"
+          },
+          "problem": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TmdbProblem",
+                "description": "Why there is none right now. Also none until the server has asked, after a start."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "TmdbProblem": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/TmdbProblemCode"
+          },
+          "message": {
+            "type": "string",
+            "description": "What to do about it, in English."
+          }
+        }
+      },
+      "TmdbProblemCode": {
+        "type": "string",
+        "description": "What keeps the server from getting film information.",
+        "enum": [
+          "key_refused",
+          "no_answer"
+        ]
+      },
       "TriedClip": {
         "type": "object",
         "description": "One clip, and whether it really played. Leave out what it didn't have. Every name is written as FFmpeg\ndoes, in 1 to 64 characters.",
@@ -10115,7 +12159,8 @@
         "type": "string",
         "description": "Something no backup holds, so that someone has to type it in again.",
         "enum": [
-          "dns_token"
+          "dns_token",
+          "tmdb_key"
         ]
       },
       "Updates": {
@@ -10460,6 +12505,59 @@
               },
               "problem": {
                 "$ref": "#/components/schemas/OutsideAccessProblem"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "There is no FFmpeg that the server can use. The server looks for it only at its start.",
+            "required": [
+              "problem",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ffmpeg_missing"
+                ]
+              },
+              "problem": {
+                "$ref": "#/components/schemas/FfmpegProblem"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A folder of a library can't be reached, or everything in it was suddenly gone. There is one warning for\neach. It goes away when a look finds films in it again, or when an admin says that it really is empty.",
+            "required": [
+              "library_id",
+              "library",
+              "path",
+              "since",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "folder_offline"
+                ]
+              },
+              "library": {
+                "type": "string"
+              },
+              "library_id": {
+                "type": "string",
+                "description": "The library's ID."
+              },
+              "path": {
+                "type": "string"
+              },
+              "since": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The look that found it."
               }
             }
           }

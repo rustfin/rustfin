@@ -5,6 +5,8 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { ConversionReason } from './conversionReason';
+import type { PlaybackWay } from './playbackWay';
 
 /**
  * Something that is being played.
@@ -19,8 +21,11 @@ export interface NowPlaying {
   on_chromecast: boolean;
   person_id: string;
   person_name: string;
+  /** Why it is converted. Empty for `as_is`. */
+  reasons: ConversionReason[];
   /** Milliseconds since 1970. */
   started_at: number;
   title_id: string;
   title_name: string;
+  way: PlaybackWay;
 }

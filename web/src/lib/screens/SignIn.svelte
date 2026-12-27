@@ -8,13 +8,14 @@
   import { ask, enter, session } from "../session.svelte.ts";
   import Spot from "../Spot.svelte";
 
-  let name = $state("");
+  // Filled in for whoever just set a new password.
+  let name = $state(page.url.searchParams.get("name") ?? "");
   let password = $state("");
 
   const send = () =>
     enter(
       ask((client) => client.signIn({ name, password })),
-      page.url.searchParams.get("next"),
+      page.url.searchParams,
     );
 </script>
 

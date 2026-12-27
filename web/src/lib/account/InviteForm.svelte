@@ -4,6 +4,7 @@
   import { m } from "#messages";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
+  import { ifStillOpen } from "../form.ts";
   import { ask } from "../session.svelte.ts";
   import { needAddress } from "./need-address.ts";
 
@@ -17,6 +18,7 @@
   const id = $props.id();
   let age = $state("");
   let ticked = $state<string[]>([]);
+  const closeMade = ifStillOpen(() => close());
 
   async function send() {
     await needAddress();
@@ -28,7 +30,7 @@
       }),
     );
     // First, so the browser gives the focus back to the button when the link's dialog closes.
-    await close();
+    await closeMade();
     onmade(link);
   }
 </script>

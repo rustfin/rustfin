@@ -72,7 +72,7 @@ jobs:
           - { arch: amd64, runner: ubuntu-latest }
           - { arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -81,9 +81,15 @@ jobs:
           path: docker/dist
       # Artifacts don't keep the right to run a file.
       - run: chmod +x docker/dist/*
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docker/dist/ffmpeg-${{ matrix.arch }}
+          key: ffmpeg-image-${{ matrix.arch }}-${{ hashFiles('scripts/ffmpeg.sh') }}
+      - run: scripts/ffmpeg.sh "docker/dist/ffmpeg-${{ matrix.arch }}"
       - run: docker build -t rustfin:test docker
       - run: docker/smoke.sh rustfin:test "docker/dist/rustfin-${{ matrix.arch }}"
 
+  # Before the image is made public: mirror FFmpeg's source and build recipe in a release of ours, and name that in SOURCE.txt (docs/decisions/0003-ffmpeg.md).
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: image
@@ -101,6 +107,9 @@ jobs:
           pattern: program-*
           path: docker/dist
           merge-multiple: true
+      # Both on this one machine, so each by name.
+      - run: scripts/ffmpeg.sh docker/dist/ffmpeg-amd64 x86_64
+      - run: scripts/ffmpeg.sh docker/dist/ffmpeg-arm64 aarch64
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -126,4 +135,4 @@ jobs:
           create-storage-record: false
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: docker/dist/*
+          subject-path: docker/dist/rustfin-*

@@ -14,4 +14,5 @@ export type TypeAgain = typeof TypeAgain[keyof typeof TypeAgain];
 
 export const TypeAgain = {
   dns_token: 'dns_token',
+  tmdb_key: 'tmdb_key',
 } as const;

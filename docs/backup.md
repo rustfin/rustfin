@@ -37,11 +37,11 @@ An admin can do the same through `/v1/backups`. The server doesn't make backups 
 
 A server that is told to stop finishes a backup that it is making, and then stops. If it is killed first, as Docker does after 10 seconds, there is no backup, and the next start removes what is left of it.
 
-**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries, people's own settings, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
+**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries with their folders and what is known about their films, people's own settings, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
 
 A PIN that is off after too many wrong tries works again after a restore: the count is as it was in the backup.
 
-**Never in a backup:** signed-in devices, invites, reset links and the outside check. What the server knows about updates and visits without HTTPS isn't either: it finds that out again. The certificate for HTTPS, its key and the token for your domain's DNS stay in `secrets` in the config folder: a backup only says that there was a token, so that a restore on a new machine can tell you to run `rustfin https` again.
+**Never in a backup:** the films themselves and their pictures, signed-in devices, invites, reset links and the outside check. What the server knows about updates and visits without HTTPS isn't either: it finds that out again. The key for TMDb, the certificate for HTTPS, its key and the token for your domain's DNS stay in `secrets` in the config folder: a backup only says that there was a key for TMDb or a token, so that a restore on a new machine can tell you to type the key in again, or to run `rustfin https` again.
 
 ## The access record
 
@@ -83,6 +83,9 @@ Everyone is signed out, and all invites and reset links have ended. Each person 
 |---|---|
 | Someone was removed | Back in the list, but off until an admin allows them by name |
 | A library was removed | Back, but only admins see it until one gives it to people again |
+| A library got another folder, or this is another machine | Its films are there, but nothing in that folder plays or is looked at until an admin confirms the folder with `POST /v1/libraries/{id}/confirm-folder` |
+| You restored another server's backup, and now undo that | As on another machine: an admin has to confirm every folder again, because the server only compares with what it had right before |
+| A film has another age rating | The higher one counts. If it has none here or in the backup, it has none, and people with a rating cap don't see it. The server then asks TMDb for all films again. Ratings from another country than `films.country` here all go, until TMDb has answered |
 | Someone joined | Gone |
 | Someone has another password | Off until they set a new one with a reset link |
 | A PIN is new or was changed or removed | No PIN works. The profile asks for the password until there is a new PIN |
@@ -117,7 +120,7 @@ That is a restore too: everyone is signed out again, and what was taken away in 
 
 ### What stays with the machine
 
-The address and port, the folders, `http.public_address`, `http.trusted_proxies`, `http.home_networks`, all of `https` with its certificate and token, what the server opened on the router, and `ffmpeg_path` stay as they are. On a new machine, set them there.
+The address and port, the folders, `http.public_address`, `http.trusted_proxies`, `http.home_networks`, all of `https` with its certificate and token, what the server opened on the router, the key for TMDb, `films.country`, `playback.conversions`, `playback.threads` and `ffmpeg_path` stay as they are. On a new machine, set them there.
 
 ### Which backups work
 

@@ -55,6 +55,7 @@ use crate::{
     sessions::ConfirmedAdmin,
     settings::Settings,
     setup::ALREADY_SET_UP,
+    tmdb,
 };
 
 /// The folder with the data that the last restore replaced, and its name in the list of backups.
@@ -101,6 +102,9 @@ pub fn step(_name: &str) {
 pub async fn hold(_config: &Path, _file: &str) {
     #[cfg(debug_assertions)]
     while _config.join(_file).exists() {
+        // That tells them that it does. Never makes the file again: they can have removed it by now.
+        let file = File::options().write(true).open(_config.join(_file));
+        let _ = file.and_then(|mut file| io::Write::write_all(&mut file, b"here"));
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -431,6 +435,8 @@ pub enum TypeAgain {
     /// The token for the domain's DNS, for HTTPS. On the server's machine, `rustfin https` asks for it and
     /// for the server's name.
     DnsToken,
+    /// The key for TMDb, for `setTmdbKey`.
+    TmdbKey,
 }
 
 /// What a restore would do. Show it, and let an admin decide. Times are milliseconds since 1970.
@@ -467,7 +473,7 @@ pub struct Plan {
 struct Undecided {
     folder: PathBuf,
     is_decided: bool,
-    _lock: File,
+    lock: File,
 }
 
 impl Drop for Undecided {
@@ -477,6 +483,10 @@ impl Drop for Undecided {
             && let Err(error) = backup::remove_folder(&self.folder)
         {
             tracing::warn!(%error, "can't remove a restore that was given up");
+        }
+        // Closing the file is not enough: a program that starts right now, such as FFmpeg, has it open too for a moment.
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(%error, "can't free the lock of a restore");
         }
     }
 }
@@ -662,7 +672,7 @@ impl Restores {
         let work = Undecided {
             folder: self.work(),
             is_decided: false,
-            _lock: lock,
+            lock,
         };
         backup::new_folder(&work.folder)?;
         let prepared = self.prepare_in(work, live, name, clock).await;
@@ -762,10 +772,15 @@ impl Restores {
             gone,
             gone_names,
             recovery_command: (!has_admin).then(|| RECOVERY.to_owned()),
-            type_again: (backup.had_dns_token && !https::has_token(&folders.config))
-                .then_some(TypeAgain::DnsToken)
-                .into_iter()
-                .collect(),
+            type_again: [
+                (backup.had_dns_token && !https::has_token(&folders.config))
+                    .then_some(TypeAgain::DnsToken),
+                (backup.had_tmdb_key && !tmdb::has_key(&folders.config))
+                    .then_some(TypeAgain::TmdbKey),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         };
         step("prepared");
         Ok(Pending {
@@ -981,6 +996,8 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     };
     let mut live = None;
     let mut dns_records = Vec::new();
+    let mut folders: Vec<(String, String)> = Vec::new();
+    let mut ratings = "[]".to_owned();
     if config.join(DATABASE).exists() {
         match db::open(config).await {
             Ok(db) => {
@@ -990,6 +1007,12 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
                 swap.old = Some(Manifest::of(&mut old, ready.at).await?);
                 swap.keep_old = is_set_up(&mut old).await?;
                 dns_records = dns::all(&mut old).await?;
+                let confirmed = "SELECT library_id, path FROM library_folders WHERE confirmed";
+                folders = sqlx::query_as(confirmed).fetch_all(&mut *old).await?;
+                let all = "SELECT json_group_array(json_array(id, library_id, key, age_rating,
+                     (SELECT iif(count(DISTINCT tmdb_id) = 1, max(tmdb_id), NULL) FROM files WHERE title_id = titles.id)))
+                     FROM titles";
+                ratings = sqlx::query_scalar(all).fetch_one(&mut *old).await?;
                 old.rollback().await?;
                 db.close().await;
             }
@@ -1008,6 +1031,14 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     let case = choice.case(ready.confirmed);
     apply(&mut change, &choice.record, case, ready.backup.change).await?;
     dns::put_back(&mut change, &dns_records).await?;
+    confirm_folders(&mut change, &folders).await?;
+    narrow_ratings(&mut change, &ratings).await?;
+    // No backup has the pictures, and a rating can be missing now. The jobs have to get them again.
+    sqlx::query(
+        "UPDATE titles SET poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL, tmdb_at = NULL",
+    )
+    .execute(&mut *change)
+    .await?;
     // Once, also when this is done again after a crash.
     sqlx::query(
         "INSERT INTO activity (at, what, by_id, by_name, address) SELECT ?1, ?2, ?3, ?4, ?5
@@ -1024,6 +1055,50 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     new.close().await;
     step("applied the record");
     Ok(swap)
+}
+
+/// Leaves only those folders of libraries confirmed that this machine had `before`, each for the same library.
+/// Any other could be made up, to have the server hand out files that nobody put in a library.
+async fn confirm_folders(
+    db: &mut SqliteConnection,
+    before: &[(String, String)],
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE library_folders SET confirmed = 0")
+        .execute(&mut *db)
+        .await?;
+    for (library, path) in before {
+        sqlx::query("UPDATE library_folders SET confirmed = 1 WHERE library_id = ? AND path = ?")
+            .bind(library)
+            .bind(path)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Gives each title that this machine had only the age rating that both sides allow: none, so that nobody with a
+/// rating cap sees it, if either has none, or else the higher one. `before` has the ID, library, key and rating of
+/// every title here, and the ID at TMDb if the names of its files say one, as JSON.
+async fn narrow_ratings(db: &mut SqliteConnection, before: &str) -> sqlx::Result<()> {
+    for query in [
+        "UPDATE titles SET age_rating = max(age_rating, was.rating)
+         FROM (SELECT value ->> 0 AS id, value ->> 3 AS rating FROM json_each(?)) AS was
+         WHERE titles.id = was.id",
+        // The same film, found again under another ID, so not one that is here as it was. Nor do two films with
+        // one name count, whose files say which is which. `max` leaves out what is none, so they are counted.
+        "WITH was AS (SELECT value ->> 0 AS id, value ->> 1 AS library, value ->> 2 AS key, value ->> 3 AS rating,
+                 value ->> 4 AS told FROM json_each(?)),
+             again AS (SELECT t.id, iif(count(*) = count(was.rating), max(was.rating), NULL) AS rating
+                 FROM titles t JOIN was ON was.library = t.library_id AND was.key = t.key
+                 WHERE (t.id, t.key) NOT IN (SELECT id, key FROM was)
+                     AND (was.told <> (SELECT iif(count(DISTINCT tmdb_id) = 1, max(tmdb_id), NULL) FROM files
+                         WHERE title_id = t.id)) IS NOT TRUE
+                 GROUP BY t.id)
+         UPDATE titles SET age_rating = max(age_rating, again.rating) FROM again WHERE titles.id = again.id",
+    ] {
+        sqlx::query(query).bind(before).execute(&mut *db).await?;
+    }
+    Ok(())
 }
 
 /// Puts the new data in place and keeps the old. It can be cut off anywhere and begun again: each step
@@ -1182,6 +1257,7 @@ fn describe(plan: &Plan) -> String {
     for again in &plan.type_again {
         lines.push(match again {
             TypeAgain::DnsToken => "The server of this backup had HTTPS with a token for its domain's DNS, which is never in a backup. To have HTTPS here, run afterwards: rustfin https".to_owned(),
+            TypeAgain::TmdbKey => "The server of this backup had a key for TMDb, which is never in a backup. To go on getting descriptions and pictures of films, type it in again afterwards.".to_owned(),
         });
     }
     match (plan.asks, plan.record_at) {
@@ -1654,6 +1730,7 @@ mod tests {
     use crate::{
         settings::Http,
         testing::{ADMIN_PASSWORD, Answer, PASSWORD, TestServer, choice},
+        titles,
     };
 
     const NEW_PASSWORD: &str = "nine red kites over the hill";
@@ -1694,6 +1771,7 @@ mod tests {
                 ("sam", sam),
                 ("home", home),
                 ("films", films),
+                ("shows", shows),
                 ("key", key),
             ];
             Self {
@@ -2240,6 +2318,123 @@ mod tests {
         all_off(&mut server).await;
     }
 
+    /// A backup can name any folder, as one that has the server's secrets.
+    #[tokio::test]
+    async fn only_folders_that_this_machine_had_are_read_after_a_restore() {
+        let mut full = Full::new().await;
+        let films = full.ids["films"].clone();
+        let server = &full.server;
+        for (id, library) in [("film", &films), ("show", &full.ids["shows"])] {
+            server.add_title(library, id, None, b"film").await;
+        }
+        let set = "UPDATE titles SET poster = 'v1', tmdb_at = 1 WHERE id = 'film'";
+        sqlx::query(set).execute(&server.app.db).await.unwrap();
+        let backup = server.back_up().await;
+        let mut new = new_machine(server).await;
+        // By title: whether its file is opened.
+        let opens = async |server: &TestServer| -> HashMap<String, bool> {
+            let files: Vec<(String, String, String)> =
+                sqlx::query_as("SELECT title_id, library_id, path FROM files")
+                    .fetch_all(&server.app.db)
+                    .await
+                    .unwrap();
+            let mut opens = HashMap::new();
+            for (title, library, path) in files {
+                let opened = titles::open_path(&server.app, &library, &path).await;
+                opens.insert(title, opened.unwrap().is_ok());
+            }
+            opens
+        };
+        let both = |film, show| HashMap::from([("film".into(), film), ("show".into(), show)]);
+        assert_eq!(opens(server).await, both(true, true));
+
+        restore_new(&mut new, &backup, json!(false)).await;
+        assert_eq!(opens(&new).await, both(false, false));
+
+        // Here the folder of the shows belongs to another library since, which not everyone may see.
+        let moved = "INSERT INTO libraries (id, name) VALUES ('other', 'Other');
+             UPDATE library_folders SET library_id = 'other'
+             WHERE library_id = (SELECT id FROM libraries WHERE name = 'Shows')";
+        sqlx::raw_sql(moved).execute(&server.app.db).await.unwrap();
+        full.restore(&backup, Value::Null).await;
+        let server = &full.server;
+        assert_eq!(opens(server).await, both(true, false));
+        // The pictures aren't in the backup, and are asked for again.
+        let film: (Option<String>, Option<i64>) =
+            sqlx::query_as("SELECT poster, tmdb_at FROM titles WHERE id = 'film'")
+                .fetch_one(&server.app.db)
+                .await
+                .unwrap();
+        assert_eq!(film, (None, None));
+    }
+
+    /// A child must not see a film because a backup says something else about it.
+    #[tokio::test]
+    async fn an_age_rating_is_only_what_both_the_backup_and_this_machine_allow() {
+        let mut full = Full::new().await;
+        let films = full.ids["films"].clone();
+        let shows = full.ids["shows"].clone();
+        // The rating in the backup, the one here, and what counts.
+        let cases = [
+            ("lower-here", Some(12), Some(6), Some(12)),
+            ("higher-here", Some(6), Some(12), Some(12)),
+            ("none-here", Some(6), None, None),
+            ("none-there", None, Some(6), None),
+            ("again", Some(6), Some(16), Some(16)),
+            ("again-none", Some(6), None, None),
+            ("again-twice", Some(6), Some(6), None),
+            ("elsewhere", Some(6), Some(18), Some(6)),
+            ("gone-here", Some(6), Some(18), Some(6)),
+            // Films with one name, and nothing about them has changed.
+            ("twin-1", Some(6), Some(6), Some(6)),
+            ("twin-2", Some(18), Some(18), Some(18)),
+            ("twin", Some(12), Some(12), Some(12)),
+            // The one here says that it is another film.
+            ("again-other", Some(6), Some(18), Some(6)),
+        ];
+        for (id, there, ..) in cases {
+            full.server.add_title(&films, id, there, b"film").await;
+        }
+        let db = &full.server.app.db;
+        let set = "UPDATE titles SET tmdb_at = 1, key = iif(key LIKE 'twin%', 'twin', key);
+             UPDATE files SET tmdb_id = 101 WHERE id IN ('twin-1', 'again-other');
+             UPDATE files SET tmdb_id = 202 WHERE id = 'twin-2'";
+        sqlx::raw_sql(set).execute(db).await.unwrap();
+        let backup = full.server.back_up().await;
+        for (id, _, here, _) in cases {
+            let set = sqlx::query("UPDATE titles SET age_rating = ? WHERE id = ?");
+            set.bind(here).bind(id).execute(db).await.unwrap();
+        }
+        // Its file has another name now.
+        let renamed = "UPDATE titles SET key = 'renamed' WHERE id = 'none-here'";
+        sqlx::query(renamed).execute(db).await.unwrap();
+        // Found again: another ID and the same key.
+        for (id, key, library, rating) in [
+            ("new-1", "again", &films, Some(16)),
+            ("new-2", "again none", &films, None),
+            ("new-3", "again twice", &films, Some(6)),
+            ("new-4", "again twice", &films, None),
+            ("new-5", "elsewhere", &shows, Some(18)),
+            ("new-6", "again other", &films, Some(18)),
+        ] {
+            full.server.add_title(library, id, rating, b"film").await;
+            let set = sqlx::query("UPDATE titles SET key = ? WHERE id = ?");
+            set.bind(key).bind(id).execute(db).await.unwrap();
+        }
+        let gone = "UPDATE files SET tmdb_id = 202 WHERE id = 'new-6';
+             DELETE FROM titles WHERE id LIKE 'again%' OR id IN ('elsewhere', 'gone-here')";
+        sqlx::raw_sql(gone).execute(db).await.unwrap();
+        full.restore(&backup, Value::Null).await;
+        let found: Vec<(String, Option<u8>, Option<i64>)> =
+            sqlx::query_as("SELECT id, age_rating, tmdb_at FROM titles ORDER BY id")
+                .fetch_all(&full.server.app.db)
+                .await
+                .unwrap();
+        let mut expected = cases.map(|(id, .., counts)| (id.to_owned(), counts, None));
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+
     /// Restore case 3: nobody is in until an admin says so, and the way back in works.
     async fn all_off(server: &mut TestServer) {
         let waits = json!(["restore_review"]);
@@ -2475,6 +2670,14 @@ mod tests {
 
         fn stand_still(&self) {
             fs::write(self.server.config().join("hold-check"), "").unwrap();
+        }
+
+        /// Until the check has unpacked everything and stands still. A test that hangs here has failed.
+        async fn until_it_stands_still(&self) {
+            let hold = self.server.config().join("hold-check");
+            while fs::metadata(&hold).unwrap().len() == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
         }
 
         fn go_on(&self) {
@@ -2736,8 +2939,14 @@ mod tests {
         assert!(slow.prepare_as(&old, 0).await.body["plan"].is_object());
         slow.server.app.clock.move_on(Duration::from_secs(15 * 60));
         assert!(slow.prepare_as(&new, 0).await.body["plan"].is_object());
+        // A program that the server starts right now has all its open files for a moment, and so the lock too.
+        let program = match &slow.server.app.restores.progress.lock().await.stage {
+            Some(Stage::Waits { pending, .. }) => pending.work.lock.try_clone().unwrap(),
+            _ => panic!("nothing waits"),
+        };
         assert_eq!(slow.cancel_as(&new).await, 204);
-        assert!(!slow.is_restoring().await);
+        assert!(!slow.is_restoring().await && !slow.is_locked());
+        drop(program);
     }
 
     #[tokio::test]
@@ -2962,6 +3171,8 @@ mod tests {
             },
             async {
                 slow.until_asked_by(1).await;
+                // A stop before that ends the unpacking, and with it the check.
+                slow.until_it_stands_still().await;
                 // From here on the clock only goes on when there is nothing left to do.
                 tokio::time::pause();
                 let paused = Instant::now();
