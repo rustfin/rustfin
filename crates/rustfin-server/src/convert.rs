@@ -297,6 +297,19 @@ impl Plan {
         self.cuts.len() - 1
     }
 
+    /// The part that FFmpeg says is ready, such as `12.ts,48.000000,52.021000`: its name, and from when to when it
+    /// goes. None: it says something else, or it couldn't write all of it. On a full disk it says that too.
+    fn ready(&self, line: &str) -> Option<usize> {
+        let mut values = line.split(',');
+        let part = values.next()?.strip_suffix(".ts")?.parse().ok()?;
+        let end: f64 = values.nth(1)?.parse().ok()?;
+        let planned = *self.cuts.get(part + 1)?;
+        // Nobody knows how long a copied picture is at the end.
+        let is_open = part + 1 == self.parts() && matches!(self.picture, Picture::AsIs);
+        let is_whole = is_open || (end * SECOND as f64) as i64 >= planned - SECOND / 5;
+        is_whole.then_some(part)
+    }
+
     /// The whole playlist: every part of the film, before any is made. So a player can go anywhere at once.
     pub fn playlist(&self) -> String {
         let lengths = || self.cuts.windows(2).map(|cuts| cuts[1] - cuts[0]);
@@ -969,15 +982,12 @@ impl Work {
 
     /// FFmpeg says that a part is ready.
     async fn keep(&mut self, line: &str) -> Result<(), End> {
-        let name = line.split(',').next().unwrap_or_default();
-        let part = name.strip_suffix(".ts").and_then(|part| part.parse().ok());
-        let part = part.filter(|part| *part < self.plan.parts());
-        let (Some(run), Some(part)) = (&mut self.run, part) else {
+        let (Some(run), Some(part)) = (&mut self.run, self.plan.ready(line)) else {
             return Ok(());
         };
         run.next = part + 1;
         let had_places_to = run.first + MOST_PARTS;
-        let path = run.folder.join(name);
+        let path = run.folder.join(format!("{part}.ts"));
         self.has_failed = false;
         if let Some(old) = self.parts.insert(part, path.clone()) {
             remove(vec![old]).await;
@@ -2054,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_never_endless() {
+    fn a_plan_is_never_endless_and_knows_its_parts() {
         let plan = |change: fn(&mut Tracks), duration| {
             let mut tracks = testing::Film::default().tracks;
             change(&mut tracks);
@@ -2083,6 +2093,19 @@ mod tests {
         let (_, after) = longest.arguments(20_000, Path::new("/films 100%"), 4);
         assert!(after.iter().all(|one| one.len() < 100_000));
         assert_eq!(after.last().unwrap(), "file:/films 100%%/%d.ts");
+        // As FFmpeg said it on a full disk, and then with room.
+        let five = plan(|_| (), Some(20_000)).unwrap();
+        for (line, expected) in [
+            ("0.ts,0.000000,3.461800", None),
+            ("0.ts,0.000000,4.021333", Some(0)),
+            ("4.ts,16.000000,19.500000", None),
+            ("4.ts,16.000000,20.010667", Some(4)),
+            ("5.ts,20.000000,24.000000", None),
+            ("0.ts", None),
+            ("", None),
+        ] {
+            assert_eq!(five.ready(line), expected, "{line}");
+        }
         // No last part with only one picture.
         let little_more = plan(|_| (), Some(8_021)).unwrap();
         assert_eq!(little_more.cuts, [0, 4 * SECOND, 8_033_333]);
