@@ -817,11 +817,8 @@ mod tests {
         let password = json!({"password": PASSWORD});
         assert_eq!(server.switch(&mut tv, &robin, password).await.status, 200);
         for expected in [200, 403] {
-            server
-                .app
-                .clock
-                .move_on(Duration::from_secs(2 * 60 * 60 + 1));
-            assert_eq!(status(&tv.token, "wild").await, expected);
+            server.app.clock.move_on(Duration::from_secs(130 * 60));
+            assert_eq!(status(&tv.token, "wild").await, expected, "{expected}");
         }
 
         // The one before, which nobody removed yet.

@@ -280,6 +280,16 @@ mod tests {
         Some(String::from_utf8(bytes.to_vec()).unwrap())
     }
 
+    /// Whether the next event is `Reload`, apart from what the calls of a test change in libraries.
+    async fn is_reload(stream: &mut BodyDataStream) -> bool {
+        loop {
+            let event = next(stream).await.unwrap();
+            if !event.contains("_changed") {
+                return event.contains("reload");
+            }
+        }
+    }
+
     fn send(server: &TestServer, event: LiveEvent) {
         let channel = server.app.live.events.lock().unwrap();
         channel.as_ref().unwrap().send(event).ok().unwrap();
@@ -323,28 +333,23 @@ mod tests {
         assert!(next(&mut slow).await.unwrap().contains("hello"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn many_changes_in_a_second_are_one_event_and_none_is_lost() {
-        let server = TestServer::new().await;
-        let admin = server.admin().await;
-        let mut stream = connect(&server, &admin).await;
-        tokio::time::pause();
-        // A beat can come in between.
-        let mut event = async || loop {
-            let event = next(&mut stream).await.unwrap();
-            if !event.starts_with(':') {
-                return event;
-            }
-        };
-        for _ in 0..3 {
+        let live = Live::new();
+        let mut events = live.subscribe().unwrap();
+        let start = Instant::now();
+        for second in 1..=3 {
             for _ in 0..100 {
-                server.app.live.titles_changed();
+                live.titles_changed();
             }
-            assert_eq!(event().await, "data: {\"type\":\"titles_changed\"}\n\n");
+            let event = events.recv().await;
+            assert!(matches!(event, Ok(LiveEvent::TitlesChanged)));
+            assert_eq!(start.elapsed().as_secs(), second);
         }
         // The next one, so there were no more of the others.
-        server.app.live.libraries_changed();
-        assert!(event().await.contains("libraries_changed"));
+        live.libraries_changed();
+        let event = events.recv().await;
+        assert!(matches!(event, Ok(LiveEvent::LibrariesChanged)));
     }
 
     #[tokio::test]
@@ -377,11 +382,11 @@ mod tests {
             // Already before the server has looked, nothing new goes out.
             send(&server, LiveEvent::Reload);
             assert_eq!(next(&mut told).await, None, "{what}");
-            assert!(next(&mut robins).await.unwrap().contains("reload"));
+            assert!(is_reload(&mut robins).await);
             server.app.live.look_again.send_replace(());
             assert_eq!(next(&mut sams).await, None, "{what}");
             send(&server, LiveEvent::Reload);
-            assert!(next(&mut robins).await.unwrap().contains("reload"));
+            assert!(is_reload(&mut robins).await);
         }
 
         // An API key, once it is removed.
@@ -399,7 +404,7 @@ mod tests {
         let almost = Duration::from_millis((90 * DAY - MINUTE) as u64);
         server.app.clock.move_on(almost);
         send(&server, LiveEvent::Reload);
-        assert!(next(&mut stream).await.unwrap().contains("reload"));
+        assert!(is_reload(&mut stream).await);
         server.app.clock.move_on(Duration::from_secs(60));
         server.app.live.look_again.send_replace(());
         assert_eq!(next(&mut stream).await, None);
