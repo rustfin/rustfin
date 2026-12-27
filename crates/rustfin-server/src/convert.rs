@@ -33,7 +33,7 @@ use crate::{
     clock,
     db::random_id,
     decide::{self, Way},
-    ffmpeg::Program,
+    ffmpeg::{Program, normal_colors},
     playback,
     probe::{Audio, Tracks, Video},
     settings::Settings,
@@ -191,49 +191,20 @@ fn filters(video: &Video, (pictures, seconds): Rate) -> String {
         filters += "bwdif=mode=send_frame,";
     }
     let (width, height) = size(video);
+    // When the picture ends before the film does, the last one stays. Before anything is left out: someone can start
+    // after that end, and then it is one from before the start.
+    let _ = write!(
+        filters,
+        "fps={pictures}/{seconds},tpad=stop=-1:stop_mode=clone,"
+    );
     // From the first moment on, whatever the film has there: it holds the first picture until the next.
     let _ = write!(
         filters,
         "fps={pictures}/{seconds}:start_time=0,scale={width}:{height}:out_range=tv,setsar=1,"
     );
-    let is_hdr = decide::is_hdr(video);
-    if is_hdr || video.color_primaries.as_deref() == Some("bt2020") {
-        // `zscale` refuses what isn't said, and many files leave some of it out.
-        let or = |said: &Option<String>, usual: &str| {
-            let known = |is: &&String| {
-                [
-                    "bt2020",
-                    "bt2020nc",
-                    "bt2020c",
-                    "bt709",
-                    "smpte2084",
-                    "arib-std-b67",
-                    "bt2020-10",
-                    "bt2020-12",
-                ]
-                .contains(&&***is)
-            };
-            said.as_ref()
-                .filter(known)
-                .map_or(usual, String::as_str)
-                .to_owned()
-        };
-        let _ = write!(
-            filters,
-            "setparams=color_primaries={}:color_trc={}:colorspace={},",
-            or(&video.color_primaries, "bt2020"),
-            or(&video.color_transfer, "bt2020-10"),
-            or(&video.color_space, "bt2020nc"),
-        );
-        // After making it smaller: this is the most work of all.
-        filters += if is_hdr {
-            "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
-        } else {
-            "zscale=p=bt709:t=bt709:m=bt709:r=tv,"
-        };
-    }
-    // When the picture ends before the film does, the last one stays.
-    filters += "format=yuv420p,tpad=stop=-1:stop_mode=clone";
+    // After making it smaller: this is the most work of all.
+    filters += &normal_colors(video);
+    filters += "format=yuv420p";
     filters
 }
 
@@ -1618,6 +1589,8 @@ mod tests {
         begins: f64,
         /// How long a picture can stay before the next part.
         stays: f64,
+        /// When it has no more pictures. The last one stays until the end of the film.
+        ends: f64,
     }
 
     impl Check<'_> {
@@ -1699,7 +1672,7 @@ mod tests {
                 "{name} ends at {last}, not {end}"
             );
             // When the sound is longer, the last picture stays.
-            let last = (self.clip.seconds * rate).ceil() as usize - 1;
+            let last = (self.clip.seconds.min(self.ends) * rate).ceil() as usize - 1;
             for (shown, number) in seen.pictures.iter().filter(|(_, number)| *number < last) {
                 // They count from 0 again in a long film.
                 let round = f64::from(1 << BITS) / rate;
@@ -1742,6 +1715,7 @@ mod tests {
                 apart: 0.0,
                 begins: 0.0,
                 stays: 0.0,
+                ends: f64::MAX,
             }
         }
     }
@@ -1944,7 +1918,22 @@ mod tests {
             ..Check::default()
         };
 
-        tokio::join!(hevc.run(), old.run(), vp9.run(), av1.run(), short.run());
+        // The picture ends sooner, so a jump can go to where the film has none.
+        let clip = Clip {
+            name: "ends.mkv",
+            seconds: 21.4,
+            video: "trim=end=9",
+            how: &how,
+            ..Clip::default()
+        };
+        let ends = Check {
+            clip,
+            ends: 9.0,
+            ..Check::default()
+        };
+
+        tokio::join!(hevc.run(), old.run(), vp9.run(), av1.run());
+        tokio::join!(short.run(), ends.run());
     }
 
     #[tokio::test]
