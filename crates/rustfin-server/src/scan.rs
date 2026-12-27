@@ -2,10 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     future::Future,
     io::{self, ErrorKind},
-    os::unix::fs::{FileExt, MetadataExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -383,7 +383,7 @@ async fn walk(app: &App, progress: &Progress, folder: &str) -> Option<Walk> {
     };
     while let Some(next) = all.folders.pop() {
         let (path, own) = (next.clone(), own.clone());
-        let read = spawn_blocking(move || read_folder(&path, &own));
+        let read = || spawn_blocking(move || read_folder(&path, &own));
         // Without an answer the disk is stuck, and the rest of it would be too.
         let read = ask_disk(folder, LONGEST_LIST, read).await?.ok()?;
         if !read.files.is_empty() {
@@ -418,12 +418,14 @@ async fn walk(app: &App, progress: &Progress, folder: &str) -> Option<Walk> {
 /// Which folder is at this path right now. None: none that can be a library's.
 async fn which(folder: &str) -> Option<(u64, u64)> {
     let path = PathBuf::from(folder);
-    let look = spawn_blocking(move || {
-        // A library has the folder itself, and not one that a link leads to by now.
-        let is_itself = path.canonicalize()? == path;
-        let data = path.symlink_metadata()?;
-        io::Result::Ok((is_itself && data.is_dir()).then(|| (data.dev(), data.ino())))
-    });
+    let look = || {
+        spawn_blocking(move || {
+            // A library has the folder itself, and not one that a link leads to by now.
+            let is_itself = path.canonicalize()? == path;
+            let data = path.symlink_metadata()?;
+            io::Result::Ok((is_itself && data.is_dir()).then(|| (data.dev(), data.ino())))
+        })
+    };
     ask_disk(folder, LONGEST_READ, look).await?.ok()?.ok()?
 }
 
@@ -434,7 +436,18 @@ fn read_folder(folder: &Path, own: &[PathBuf]) -> Walk {
         return found;
     }
     let read = (|| {
-        for entry in fs::read_dir(folder)? {
+        // It waited for its turn, and a link can be at its path by now, or on the way there. So what counts is
+        // where the folder is that was opened, and that one is read, whatever is at the path.
+        let mut options = OpenOptions::new();
+        let open = options
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(folder)?;
+        let open_path = titles::open_as_path(&open);
+        if fs::read_link(&open_path)? != folder {
+            return Err(io::Error::other("a link leads to another folder"));
+        }
+        for entry in fs::read_dir(open_path)? {
             let entry = entry?;
             let kind = entry.file_type()?;
             let name = entry.file_name();
@@ -449,7 +462,7 @@ fn read_folder(folder: &Path, own: &[PathBuf]) -> Walk {
             if kind.is_dir() {
                 let lower = shown.to_lowercase();
                 if !SKIPPED.contains(&&*lower) {
-                    found.folders.push(entry.path());
+                    found.folders.push(folder.join(&name));
                 } else if ["bdmv", "video_ts"].contains(&&*lower) {
                     found.discs += 1;
                 }
@@ -464,7 +477,7 @@ fn read_folder(folder: &Path, own: &[PathBuf]) -> Walk {
             if !kind.is_file() {
                 continue;
             }
-            let Some(path) = entry.path().to_str().map(str::to_owned) else {
+            let Some(path) = folder.join(&name).to_str().map(str::to_owned) else {
                 found.odd += 1;
                 continue;
             };
@@ -492,18 +505,18 @@ fn facts(data: &fs::Metadata) -> (i64, i64) {
 /// Folders on a disk that hasn't answered in time, and still hasn't.
 static STUCK: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Waits for something that a disk does. None: it takes too long. That goes on, because nothing can end it, and
-/// until it does nothing more is asked about that folder: the threads for it would run out.
-pub async fn ask_disk<T: Send + 'static>(
-    folder: &str,
-    longest: Duration,
-    work: impl Future<Output = T> + Send + 'static,
-) -> Option<T> {
+/// Starts something that a disk does, and waits for it. None: it takes too long. That goes on, because nothing can
+/// end it, and until it does nothing more is even started for that folder: the threads for it would run out.
+pub async fn ask_disk<T, F>(folder: &str, longest: Duration, start: impl FnOnce() -> F) -> Option<T>
+where
+    T: Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
     let stuck = || STUCK.lock().expect("no panic while locked");
     if stuck().iter().any(|stuck| stuck == folder) {
         return None;
     }
-    let mut work = tokio::spawn(work);
+    let mut work = tokio::spawn(start());
     if let Ok(done) = timeout(longest, &mut work).await {
         return done.ok();
     }
@@ -711,7 +724,7 @@ async fn look_at(
     };
     let open = {
         let (app, library, path) = (app.clone(), library.to_owned(), found.path.clone());
-        async move { titles::open_path(&app, &library, &path).await }
+        || async move { titles::open_path(&app, &library, &path).await }
     };
     let file = match ask_disk(&found.folder, LONGEST_READ, open).await {
         Some(Ok(Ok(file))) => file,
@@ -722,7 +735,7 @@ async fn look_at(
     };
     let print = async || {
         let file = file.try_clone().ok()?;
-        let read = spawn_blocking(move || fingerprint(&file));
+        let read = || spawn_blocking(move || fingerprint(&file));
         ask_disk(&found.folder, LONGEST_READ, read).await?.ok()
     };
     let (before, first) = match print().await {
@@ -881,14 +894,15 @@ async fn save_seen(
     Ok(has_news)
 }
 
-/// The title that a file with this name belongs to. Makes it if there is none.
+/// The title that a file with this name belongs to. Makes it if there is none. Never one that is another film by the
+/// ID in the name.
 async fn title_for(
     db: &mut SqliteConnection,
     library: &str,
     found: &Found,
     now: i64,
 ) -> sqlx::Result<String> {
-    if let Some(title) = title_with_key(db, library, &found.key).await? {
+    if let Some(title) = title_with_name(db, library, found).await? {
         if let Some(id) = found.name.tmdb_id {
             // The files before this one didn't say it.
             sqlx::query(
@@ -902,6 +916,19 @@ async fn title_for(
         }
         return Ok(title);
     }
+    let id = add_title(db, library, found, now).await?;
+    if found.name.tmdb_id.is_some() {
+        set_apart(db, library, &found.key, now).await?;
+    }
+    Ok(id)
+}
+
+async fn add_title(
+    db: &mut SqliteConnection,
+    library: &str,
+    found: &Found,
+    now: i64,
+) -> sqlx::Result<String> {
     let id = db::random_id();
     sqlx::query(
         "INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
@@ -916,18 +943,118 @@ async fn title_for(
     Ok(id)
 }
 
-async fn title_with_key(
+/// The title with the key of this file, and with the ID that is in its name, if one is. When only one of the two has
+/// an ID they are the same film, but not when several titles have that key: nobody knows which of them it is then.
+async fn title_with_name(
+    db: &mut SqliteConnection,
+    library: &str,
+    found: &Found,
+) -> sqlx::Result<Option<String>> {
+    let titles: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT id, tmdb_id FROM titles WHERE library_id = ? AND key = ? ORDER BY added_at, id",
+    )
+    .bind(library)
+    .bind(&found.key)
+    .fetch_all(db)
+    .await?;
+    let told = found.name.tmdb_id;
+    let same = titles.iter().find(|(_, id)| *id == told);
+    let only = match &titles[..] {
+        [only] if told.is_none() || only.1.is_none() => Some(only),
+        _ => None,
+    };
+    Ok(same.or(only).map(|(title, _)| title.clone()))
+}
+
+/// Now there are two films with this key, told apart by the IDs in the names of their files. A file without one was
+/// put with the first only because of its name, and can be either: it gets a title of its own, or it could have the
+/// age rating of the wrong film. So it doesn't matter which file is found first.
+async fn set_apart(
     db: &mut SqliteConnection,
     library: &str,
     key: &str,
-) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT id FROM titles WHERE library_id = ? AND key = ? ORDER BY added_at, id LIMIT 1",
+    now: i64,
+) -> sqlx::Result<()> {
+    let files: Vec<(String, String, Option<i64>, String, String)> = sqlx::query_as(
+        "SELECT f.id, t.id, t.tmdb_id, f.folder, f.path FROM titles t JOIN files f ON f.title_id = t.id
+         WHERE t.library_id = ? AND t.key = ? ORDER BY f.path",
     )
     .bind(library)
     .bind(key)
-    .fetch_optional(db)
-    .await
+    .fetch_all(&mut *db)
+    .await?;
+    let (mut told, mut untold) = (HashSet::new(), Vec::new());
+    for (file, title, title_id, folder, path) in files {
+        let Some(found) = by_own_name(folder, path) else {
+            continue;
+        };
+        if found.name.tmdb_id.is_none() {
+            // With another key it isn't here by its name: TMDb said that it is this film.
+            if found.key == key {
+                untold.push((file, title, found));
+            }
+        } else if found.name.tmdb_id == title_id {
+            told.insert(title);
+        }
+    }
+    // A title that has its ID from a search has it by the name alone, and that was sure.
+    untold.retain(|(_, title, _)| told.contains(title));
+    for (file, _, found) in untold {
+        let title = match title_with_name(db, library, &found).await? {
+            Some(title) => title,
+            None => add_title(db, library, &found, now).await?,
+        };
+        move_file(db, &file, &title).await?;
+    }
+    Ok(())
+}
+
+/// Puts a file in another title. Whoever is watching it goes on.
+async fn move_file(db: &mut SqliteConnection, file: &str, to: &str) -> sqlx::Result<()> {
+    for query in [
+        // What isn't from TMDb can be a picture from this file.
+        "UPDATE titles SET poster = NULL, backdrop = NULL
+         WHERE id <> ?1 AND id = (SELECT title_id FROM files WHERE id = ?2) AND match <> 'matched'",
+        "UPDATE files SET title_id = ?1 WHERE id = ?2",
+        "UPDATE playbacks SET title_id = ?1 WHERE file_id = ?2",
+    ] {
+        sqlx::query(query)
+            .bind(to)
+            .bind(file)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Gives a title the name of its file back, when it isn't the film any more that TMDb said. Files of it whose names
+/// say something else were only in it because of that, and go.
+pub async fn name_by_files(db: &mut SqliteConnection, title: &str, now: i64) -> sqlx::Result<()> {
+    let files: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, library_id, folder, path FROM files WHERE title_id = ?
+         ORDER BY missing_since IS NOT NULL, path",
+    )
+    .bind(title)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut first: Option<Found> = None;
+    for (file, library, folder, path) in files {
+        let Some(found) = by_own_name(folder, path) else {
+            continue;
+        };
+        let Some(first) = &first else {
+            name_title(db, title, &found).await?;
+            first = Some(found);
+            continue;
+        };
+        let told = found.name.tmdb_id;
+        if found.key != first.key || (told.is_some() && told != first.name.tmdb_id) {
+            let to = title_for(db, &library, &found, now).await?;
+            move_file(db, &file, &to).await?;
+            titles::follow_files(db, &library, now).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Gives a title its name from the file. What it had from TMDb was about another name, so maybe about another
@@ -941,7 +1068,7 @@ async fn name_title(db: &mut SqliteConnection, id: &str, found: &Found) -> sqlx:
     } = &found.name;
     sqlx::query(
         "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = ?, part = ?, tmdb_id = ?, key = ?,
-             match = 'none', tmdb_at = NULL, age_rating = NULL, description = NULL, runtime_ms = NULL,
+             match = 'none', tmdb_at = NULL, tmdb_got_at = NULL, age_rating = NULL, description = NULL, runtime_ms = NULL,
              poster = NULL, backdrop = NULL
          WHERE id = ?",
     )
@@ -963,6 +1090,19 @@ fn own_name(folder: &str, path: &str) -> Option<Name> {
     let path = Path::new(path);
     let below = path.strip_prefix(folder).unwrap_or(path);
     names::read(&[below], OffsetDateTime::now_utc().year()).remove(0)
+}
+
+/// A file as a look finds it that sees nothing else.
+fn by_own_name(folder: String, path: String) -> Option<Found> {
+    let name = own_name(&folder, &path)?;
+    Some(Found {
+        key: key(&name, &path),
+        folder,
+        path,
+        size: 0,
+        modified_at: 0,
+        name,
+    })
 }
 
 #[derive(FromRow)]
@@ -1002,35 +1142,21 @@ async fn follow_name(
     let stays = title.is_matched && says_the_same;
     // Someone wrote it in the name to say which film it is. If they did before, TMDb has no such film.
     let is_told = !stays && name.tmdb_id.is_some() && name.tmdb_id != title.tmdb_id;
-    if is_told && title.key == found.key {
-        return name_title(db, &title.id, found).await;
-    }
     let files: Vec<String> =
         sqlx::query_scalar("SELECT id FROM files WHERE title_id = ? AND missing_since IS NULL")
             .bind(&title.id)
             .fetch_all(&mut *db)
             .await?;
     let is_with_it = |other: &String| other != file && !leaving.contains(other);
-    let other = title_with_key(db, library, &found.key).await?;
+    let other = title_with_name(db, library, found).await?;
     let has_other_title = other.is_some_and(|other| other != title.id);
     let is_same_key = title.key == found.key;
-    if !is_same_key && (has_other_title || files.iter().any(is_with_it)) {
+    if (is_told || !is_same_key) && (has_other_title || files.iter().any(is_with_it)) {
         if stays {
             return Ok(());
         }
         let other = title_for(db, library, found, now).await?;
-        // Whoever is watching this file goes on.
-        for query in [
-            "UPDATE files SET title_id = ? WHERE id = ?",
-            "UPDATE playbacks SET title_id = ? WHERE file_id = ?",
-        ] {
-            sqlx::query(query)
-                .bind(&other)
-                .bind(file)
-                .execute(&mut *db)
-                .await?;
-        }
-        return Ok(());
+        return move_file(db, file, &other).await;
     }
     // Often it now has the name that TMDb gave it, or only its folder has another one, or its letters.
     let is_same =
@@ -1498,6 +1624,169 @@ mod tests {
         assert_eq!(home.list(known).await, ["Known"]);
     }
 
+    /// Two films can have the same name and year. Whichever is found first, neither may get what is known about the
+    /// other, and a file that doesn't say which one it is belongs to neither.
+    #[tokio::test]
+    async fn files_with_different_ids_in_their_names_are_never_one_film() {
+        let home = Home::new().await;
+        const FILMS: &str = "SELECT group_concat(name, ' + ') FROM (
+                 SELECT title_id, replace(path, folder || '/', '') || ifnull(' = ' || tmdb_id, '') AS name
+                 FROM files JOIN titles ON titles.id = title_id WHERE files.missing_since IS NULL ORDER BY path)
+             GROUP BY title_id ORDER BY 1";
+        let (one, two, untold) = (
+            "Orbit (2001) {tmdb-101}.mkv",
+            "Orbit (2001) {tmdb-202}.mkv",
+            "Orbit (2001).mkv",
+        );
+        let alone = [
+            "Orbit (2001) {tmdb-101}.mkv = 101",
+            "Orbit (2001) {tmdb-202}.mkv = 202",
+            "Orbit (2001).mkv",
+        ];
+        for order in [
+            [one, two, untold],
+            [one, untold, two],
+            [two, one, untold],
+            [two, untold, one],
+            [untold, one, two],
+            [untold, two, one],
+        ] {
+            for file in order {
+                home.add(file, file.as_bytes());
+                home.look().await;
+            }
+            assert_eq!(home.list(FILMS).await, alone, "{order:?}");
+            home.look().await;
+            assert_eq!(home.list(FILMS).await, alone, "{order:?} later");
+            for file in order {
+                fs::remove_file(home.path(file)).unwrap();
+            }
+            home.sql("DELETE FROM titles").await;
+        }
+
+        // Only one says it. A copy of the same is the same film, also one that comes in its place.
+        for file in [untold, one, "Orbit.2001.2160p.{tmdb-101}.mkv"] {
+            home.add(file, file.as_bytes());
+        }
+        home.look().await;
+        let (id, _) = home.one().await;
+        for file in [one, "Orbit.2001.2160p.{tmdb-101}.mkv"] {
+            fs::remove_file(home.path(file)).unwrap();
+        }
+        home.look().await;
+        assert_eq!(home.one().await.0, id);
+
+        // Parts of one film, of which one says something else.
+        fs::remove_file(home.path(untold)).unwrap();
+        home.sql("DELETE FROM titles").await;
+        for file in [
+            "Orbit (2001) {tmdb-101} CD1.mkv",
+            "Orbit (2001) {tmdb-101} CD2.mkv",
+            "Orbit (2001) {tmdb-202} CD2.mkv",
+        ] {
+            home.add(file, file.as_bytes());
+        }
+        home.look().await;
+        let parts = "SELECT part || ' ' || tmdb_id FROM titles ORDER BY 1";
+        assert_eq!(home.list(parts).await, ["1 101", "2 101", "2 202"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_gets_another_id_takes_nothing_along_and_changes_no_copy() {
+        let home = Home::new().await;
+        home.add("Orbit (2001) {tmdb-101}.mkv", b"one");
+        home.add("Orbit.2001.1080p.{tmdb-101}.mkv", b"a copy");
+        home.look().await;
+        let (id, _) = home.one().await;
+        let about =
+            "SELECT concat_ws(' ', tmdb_id, match, age_rating, poster) FROM titles ORDER BY 1";
+        for (known, is_known) in [
+            (
+                "UPDATE titles SET match = 'matched', age_rating = 6, poster = 'v1'",
+                true,
+            ),
+            (
+                "UPDATE titles SET match = 'none', age_rating = NULL, poster = 'v1'",
+                false,
+            ),
+        ] {
+            home.sql(known).await;
+            let rename = |from, to| {
+                let name = |id| home.path(&format!("Orbit.2001.1080p.{{tmdb-{id}}}.mkv"));
+                fs::rename(name(from), name(to)).unwrap();
+            };
+            rename("101", "202");
+            home.look().await;
+            // A picture from the film can be from the file that went.
+            let first = if is_known {
+                "101 matched 6 v1"
+            } else {
+                "101 none"
+            };
+            assert_eq!(home.list(about).await, [first, "202 none"]);
+            let first = "SELECT id FROM titles WHERE tmdb_id = 101";
+            assert_eq!(home.list(first).await, [&*id]);
+            rename("202", "101");
+            home.look().await;
+            assert_eq!(home.one().await.0, id);
+            home.sql("DELETE FROM titles WHERE tmdb_id = 202").await;
+        }
+        // Both at once are still the same film as each other.
+        for name in [
+            "Orbit (2001) {tmdb-101}.mkv",
+            "Orbit.2001.1080p.{tmdb-101}.mkv",
+        ] {
+            fs::rename(home.path(name), home.path(&name.replace("101", "303"))).unwrap();
+        }
+        home.look().await;
+        assert_eq!(home.one().await.0, id);
+        assert_eq!(home.list(about).await, ["303 none"]);
+    }
+
+    /// A folder waits for its turn, and until then someone puts a link in its place, or in the place of one around it.
+    #[test]
+    fn a_folder_is_only_read_where_it_really_is() {
+        let media = tempfile::tempdir().unwrap();
+        let media = media.path().canonicalize().unwrap();
+        fs::create_dir_all(media.join("outside/deep")).unwrap();
+        fs::write(media.join("outside/Secret.mkv"), "secret").unwrap();
+        fs::write(media.join("outside/deep/Secret.mkv"), "secret").unwrap();
+        fs::create_dir(media.join("films")).unwrap();
+        symlink(media.join("outside"), media.join("films/link")).unwrap();
+        for folder in ["films/link", "films/link/deep"] {
+            let folder = media.join(folder);
+            let found = read_folder(&folder, &[]);
+            let paths: Vec<_> = found.files.iter().map(|file| &file.path).collect();
+            assert_eq!(paths, [""; 0]);
+            assert!(found.folders.is_empty());
+            // So nothing in it counts as gone.
+            assert_eq!(found.unread, [folder.to_str().unwrap()]);
+        }
+        let found = read_folder(&media.join("outside/../outside"), &[]);
+        assert_eq!((found.files.len(), found.unread.len()), (0, 1));
+        let found = read_folder(&media.join("outside"), &[]);
+        assert_eq!(
+            found.files[0].path,
+            media.join("outside/Secret.mkv").to_str().unwrap()
+        );
+        assert_eq!(found.folders, [media.join("outside/deep")]);
+    }
+
+    /// The folder was read, and then a link took its place. That is no broken film.
+    #[tokio::test]
+    async fn a_file_that_a_link_leads_away_from_is_not_saved() {
+        let home = Home::new().await;
+        let outside = home.server.media().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("Film.mkv"), "secret").unwrap();
+        symlink(outside, home.path("link")).unwrap();
+        let path = home.path("link/Film.mkv").to_str().unwrap().to_owned();
+        let folder = home.folder.to_str().unwrap().to_owned();
+        let found = by_own_name(folder, path).unwrap();
+        let looked = look_at(&home.server.app, &home.library, 0, found, None).await;
+        assert!(matches!(looked, Looked::CantTell));
+    }
+
     /// A film comes back, and a copy of it is somewhere else now. One of the two would lose its place.
     #[tokio::test]
     async fn a_copy_of_a_film_that_is_back_has_not_moved() {
@@ -1919,14 +2208,20 @@ mod tests {
     async fn a_disk_that_never_answers_holds_up_one_question_and_no_more() {
         let (answer, wait) = oneshot::channel();
         let short = Duration::from_millis(10);
-        assert_eq!(ask_disk("/stuck", short, wait).await, None);
+        assert_eq!(ask_disk("/stuck", short, || wait).await, None);
         // Not even asked, and others are.
         let long = Duration::from_secs(1000);
-        assert_eq!(ask_disk("/stuck", long, async { 1 }).await, None);
-        assert_eq!(ask_disk("/fine", long, async { 1 }).await, Some(1));
+        let mut is_started = false;
+        let start = || {
+            is_started = true;
+            async { 1 }
+        };
+        assert_eq!(ask_disk("/stuck", long, start).await, None);
+        assert!(!is_started);
+        assert_eq!(ask_disk("/fine", long, || async { 1 }).await, Some(1));
         answer.send(()).unwrap();
         // A test that hangs here has failed.
-        while ask_disk("/stuck", long, async { 1 }).await.is_none() {
+        while ask_disk("/stuck", long, || async { 1 }).await.is_none() {
             sleep(Duration::from_millis(5)).await;
         }
     }

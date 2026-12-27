@@ -250,6 +250,8 @@ async fn serve(settings: Settings) -> Result<bool> {
     // Before anyone is answered. What is left is of a server that was killed.
     let conversions = app.conversions.clone();
     tokio::task::spawn_blocking(move || conversions.clean_up()).await?;
+    // Before anyone is answered too: some may only see films up to an age.
+    tmdb::follow_country(&app).await?;
     app.record.save(&db).await?;
     app.https.take_what_is_there(&db, app.clock.now()).await?;
     let secure = app.https.bind(settings.http.address);
@@ -276,8 +278,6 @@ async fn serve(settings: Settings) -> Result<bool> {
         jobs.start(scan::JOB, HOUR, move || scan::look_through_all(app.clone()));
     }
     {
-        // Another country has other age ratings.
-        jobs::want_if_changed(&db, tmdb::JOB, &settings.films.country).await?;
         let app = app.clone();
         jobs.start(tmdb::JOB, HOUR, move || tmdb::get_information(app.clone()));
     }

@@ -76,7 +76,7 @@ Playing works through `/v1` too. An app starts one with `startPlayback` and gets
 
 - Best is `The Matrix (1999)/The Matrix (1999).mkv`. The folder can be left out, and names such as `The.Matrix.1999.1080p.mkv` work too. The year keeps films with the same name apart. Without one, only files in the same folder are the same film.
 - Several files with the same name and year are one film, such as a 1080p and a 4K copy. What is behind the year doesn't count.
-- With `{tmdb-603}` or `[tmdbid=603]` in the name of the file or its folder there is no doubt which film it is.
+- With `{tmdb-603}` or `[tmdbid=603]` in the name of the file or its folder there is no doubt which film it is. Files with the same name and year but different IDs are different films. One without an ID is then a film of its own, until TMDb is sure which it is. If only one ID is there, they are all that film.
 - A film in several files has `CD1`, `Disc 1` or `part1` in each name. Each part is shown by itself.
 - Trailers, samples and extras aren't shown. Nor does the log name them, so look here when a film is missing. In all of these, big and small letters are the same, and `.`, `_` and `-` in the name of a folder count as spaces:
   - Everything in a folder called `Trailer`, `Trailers`, `Extra`, `Extras`, `Special Features`, `Featurette`, `Featurettes`, `Behind The Scenes`, `Deleted Scenes`, `Bonus`, `Sample` or `Samples`. The same for `Interviews`, `Scenes`, `Short`, `Shorts`, `Other` and `Others`, but only inside another folder.
@@ -104,7 +104,7 @@ Settings are optional. They go in `rustfin.toml` in the config folder, or in the
 | `https.certificate`, `https.key` | none | Files of your own instead of a certificate from Let's Encrypt, in PEM form. Set both. New ones in the same place count within the hour |
 | `https.home_address` | found by itself | This machine's IPv4 address at home, where `https.name` should lead. Set it in Docker, unless you use host networking |
 | `https.outside_access` | `off` | `on`: the server asks your router to let `https.port` in, so that people can reach it from outside your home. `by_hand`: you open that port on the router yourself, and the server asks the router for nothing. Both need `https.name`, and use a second name beside it: `tv-home.example.com` for `tv.example.com`. `rustfin outside-access on`, `by-hand` or `off` sets it too. See the [outside access guide](docs/guides/outside-access.md) |
-| `films.country` | `US` | Whose age ratings count, as the two letters of a country, such as `DE`. A film without a rating there that the server knows gets the one from the United States. After a change the server asks TMDb about all films again |
+| `films.country` | `US` | Whose age ratings count, as the two letters of a country, such as `DE`. A film without a rating there that the server knows gets the one from the United States. After a change the age ratings of the country before are gone at once, and the server asks TMDb about all films again. Until it has the answer for a film, and as long as there is no key, people with a rating cap don't see it |
 | `folders.config` | `~/.config/rustfin` | Database, settings, secrets and logs, and the data that the last restore replaced. Must be on a local disk |
 | `folders.cache` | `~/.cache/rustfin` | Files that can be made again |
 | `folders.transcode` | `~/.cache/rustfin/transcode` | Converted video, for a short time: up to three minutes of each film that is being watched, which is mostly less than 200 MB, and can be 1 GB when the picture stays as it is. The server keeps it in the folder `playing` in here, and empties that at every start and stop, so never let two servers share this. It converts nothing new while less than 2 GiB is free |
@@ -152,11 +152,12 @@ The server looks for weak spots in how it is set up. Admins see them through `GE
 
 With a key of your own for [TMDb](https://www.themoviedb.org), films get their name, description, age rating and pictures from there. An admin sets it with `setTmdbKey` in `/v1`. Get one, for free if you don't earn money with it, in your settings at TMDb, on the page "API". Both kinds there work. The server keeps it in the folder `secrets`: it is in no backup, log or answer.
 
-- **A film only gets a description and a poster when the server is sure which one it is:** the same name (in any language TMDb knows) and the same year, or one year off. Files without a year only when very many people know the film: it has at least 1,000 votes at TMDb. If several films have the name, and the year if there is one, it is the one with at least 1,000 votes and 100 times as many as each of the others, or else none. A file twice as long as the film, or half as long, isn't it. When it isn't sure, the film keeps the name of its file.
-- An ID in the name of a file or its folder always decides, unless TMDb has no such film.
+- **A film only gets a description and a poster when the server is sure which one it is:** the same name (in any language TMDb knows) and the same year, or one year off. Files without a year only when very many people know the film: it has at least 1,000 votes at TMDb. If several films have the name, and the year if there is one, it is the one with at least 1,000 votes and 100 times as many as each of the others, or else none. A file that is at least twice as long as the film, or at most half as long, isn't it. When it isn't sure, the film keeps the name of its file.
+- An ID in the name of a file or its folder always decides, unless TMDb has no such film. Then the name counts, and the file can become one film with others.
 - Two files that turn out to be the same film become one. The parts of a film that comes in parts stay apart.
 - It never asks for films that TMDb marks as adult, and never takes one.
 - TMDb allows no copy older than 6 months. So the server asks again after 5, and if it can't, because the key is gone or TMDb doesn't answer, description, age rating and pictures go after 6. Then people with a rating cap don't see the film until it has a rating again.
+- If TMDb no longer has a film that it had, and finds no other by its name, the film gets the name of its file back.
 - What isn't found is asked for again every week, and what isn't sure after 5 months.
 
 This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.

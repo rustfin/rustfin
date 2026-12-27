@@ -38,6 +38,7 @@ use crate::{
     logging::Secret,
     pictures::{self, Source},
     ratings::{self, Release},
+    scan,
     sessions::{Admin, ConfirmedAdmin},
     settings::Settings,
     titles::{Picture, fold, follow_files, picture_folder, picture_type, sort_name},
@@ -496,12 +497,12 @@ impl Wanted {
         !self.name.is_empty() && film.names().any(|name| plain(name) == self.name)
     }
 
-    /// Not when one is twice as long as the other: longer cuts aren't, and a short film is no feature. Yes when
+    /// Not when one is twice as long as the other, or more: longer cuts aren't, and a short film is no feature. Yes when
     /// nobody knows.
     fn fits_length(&self, film: &Film) -> bool {
         let runtime = film.runtime.unwrap_or(0).saturating_mul(60_000);
         let known = self.duration_ms.filter(|is| *is > 0 && runtime > 0);
-        known.is_none_or(|is| is / 2 <= runtime && runtime / 2 <= is)
+        known.is_none_or(|is| is < runtime.saturating_mul(2) && runtime < is.saturating_mul(2))
     }
 
     /// The IDs of those that have to be looked at more closely: the ones with this name, and the ones that more
@@ -658,23 +659,28 @@ impl Due {
     }
 }
 
+/// Takes away the age ratings of another country than the one in the settings, and asks for new ones. Until those are
+/// here, people with a rating cap don't see these films: what is for 13 in one country can be for 16 in another. At
+/// each start, before anyone is answered. A restore can bring such ratings too.
+pub async fn follow_country(app: &App) -> sqlx::Result<()> {
+    let cleared = sqlx::query(
+        "UPDATE titles SET age_rating = NULL, rated_for = NULL, tmdb_at = NULL WHERE rated_for <> ?",
+    )
+    .bind(&app.tmdb.country)
+    .execute(&app.db)
+    .await?;
+    if cleared.rows_affected() > 0 {
+        jobs::want(&app.db, JOB).await?;
+    }
+    Ok(())
+}
+
 /// Gets what is missing or old. The job.
 ///
 /// `titles.tmdb_at` is written last, when the pictures are there too. So whatever a stop cuts off is done again.
 pub async fn get_information(app: App) -> Result<()> {
     let now = app.clock.now();
     forget_old(&app, now).await?;
-    let went_by: Option<String> = sqlx::query_scalar("SELECT went_by FROM jobs WHERE name = ?")
-        .bind(JOB)
-        .fetch_optional(&app.db)
-        .await?
-        .flatten();
-    if went_by.as_ref() != Some(&app.tmdb.country) {
-        sqlx::query("UPDATE titles SET tmdb_at = NULL WHERE \"match\" = 'matched'")
-            .execute(&app.db)
-            .await?;
-        jobs::goes_by(&app.db, JOB, &app.tmdb.country).await?;
-    }
     if !app.tmdb.has_key() {
         return Ok(());
     }
@@ -712,8 +718,8 @@ async fn forget_old(app: &App, now: i64) -> Result<()> {
     let _keeping = pictures::KEEPING.lock().await;
     let old: Vec<String> = sqlx::query_scalar(
         "UPDATE titles SET description = NULL, runtime_ms = NULL, age_rating = NULL, poster = NULL,
-             backdrop = NULL, tmdb_at = NULL
-         WHERE \"match\" = 'matched' AND tmdb_at <= ? RETURNING id",
+             backdrop = NULL, tmdb_at = NULL, tmdb_got_at = NULL
+         WHERE \"match\" = 'matched' AND tmdb_got_at <= ? RETURNING id",
     )
     .bind(now - MAY_BE_KEPT_FOR)
     .fetch_all(&app.db)
@@ -852,6 +858,11 @@ impl Run<'_> {
             ),
         ];
         match self.ask::<Film>(&format!("movie/{id}"), &with).await {
+            // Someone else's name and age rating would count as sure.
+            Ok(film) if film.id != id => {
+                let why = "it answered about another film, or didn't say which";
+                Err(Refused::Useless(why.to_owned()))
+            }
             Ok(film) => {
                 let is_ours = !film.adult && text(&film.title, LONGEST_NAME).is_some();
                 Ok(is_ours.then_some(film))
@@ -928,7 +939,7 @@ impl Run<'_> {
         if !title.is_unchanged(&mut change).await? {
             return Ok(());
         }
-        save(&mut change, title, &film, &app.tmdb.country).await?;
+        save(&mut change, title, &film, &app.tmdb.country, now).await?;
         let is_there = merge(&mut change, title, film.id, now).await?;
         change.commit().await?;
         app.live.titles_changed();
@@ -954,8 +965,7 @@ impl Run<'_> {
             }
         }
         // It can have got another name again, and then nothing was asked about that yet.
-        let done =
-            "UPDATE titles SET tmdb_at = ? WHERE id = ? AND \"match\" = 'matched' AND tmdb_id = ?";
+        let done = "UPDATE titles SET tmdb_at = ?1, tmdb_got_at = ?1 WHERE id = ?2 AND \"match\" = 'matched' AND tmdb_id = ?3";
         sqlx::query(done)
             .bind(now)
             .bind(&title.id)
@@ -965,18 +975,23 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Shows nothing of a film that it may not be. What came from TMDb before goes, but not a picture that was
-    /// taken from the file.
+    /// Shows nothing of a film that it may not be. What came from TMDb before goes, the name too, but not a picture
+    /// that was taken from the file.
     async fn save_none(&self, title: &Due, found: &str, now: i64) -> Result<(), Refused> {
         let app = self.app;
+        // What was found was for the name from TMDb. Its own is asked for in a week, and not in months.
+        let found = if title.is_matched { "none" } else { found };
         // See `forget_old`.
         let _keeping = pictures::KEEPING.lock().await;
         let mut change = db::change(&app.db).await?;
         if !title.is_unchanged(&mut change).await? {
             return Ok(());
         }
+        if title.is_matched {
+            scan::name_by_files(&mut change, &title.id, now).await?;
+        }
         sqlx::query(
-            "UPDATE titles SET \"match\" = ?1, tmdb_at = ?2, description = NULL, runtime_ms = NULL,
+            "UPDATE titles SET \"match\" = ?1, tmdb_at = ?2, tmdb_got_at = NULL, description = NULL, runtime_ms = NULL,
                  age_rating = NULL, poster = iif(\"match\" = 'matched', NULL, poster),
                  backdrop = iif(\"match\" = 'matched', NULL, backdrop),
                  tmdb_id = iif(\"match\" = 'matched', NULL, tmdb_id)
@@ -1051,6 +1066,7 @@ async fn save(
     title: &Due,
     film: &Film,
     country: &str,
+    now: i64,
 ) -> sqlx::Result<()> {
     let name = text(&film.title, LONGEST_NAME).unwrap_or_else(|| title.name.clone());
     // People also look for it by its original name, and by the one that its file has.
@@ -1068,7 +1084,10 @@ async fn save(
         .filter(|minutes| (1..=100_000).contains(minutes));
     sqlx::query(
         "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = coalesce(?, year), description = ?,
-             runtime_ms = ?, age_rating = ?, \"match\" = 'matched', tmdb_id = ? WHERE id = ?",
+             runtime_ms = ?, age_rating = ?, rated_for = ?, \"match\" = 'matched', tmdb_id = ?,
+             -- The pictures of the last time are still here.
+             tmdb_got_at = coalesce(tmdb_got_at, ?)
+         WHERE id = ?",
     )
     .bind(&name)
     .bind(sort_name(&name, title.part))
@@ -1077,7 +1096,9 @@ async fn save(
     .bind(text(&film.overview, LONGEST_DESCRIPTION))
     .bind(runtime.map(|minutes| minutes * 60_000))
     .bind(film.age_rating(country))
+    .bind(country)
     .bind(film.id)
+    .bind(now)
     .bind(&title.id)
     .execute(db)
     .await?;
@@ -1261,10 +1282,7 @@ mod tests {
     use tokio::{net::TcpListener, sync::Notify};
 
     use super::*;
-    use crate::{
-        scan,
-        testing::{Film as File, PASSWORD, TestServer, run_ffmpeg},
-    };
+    use crate::testing::{Film as File, PASSWORD, TestServer, run_ffmpeg};
 
     const LONG_KEY: &str = "eyJMARKED.MARKED.MARKED";
     const SHORT_KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -1627,6 +1645,11 @@ mod tests {
             ("Pebble", Some(2010), 7, sure(80)),
             ("Pebble", Some(2010), 0, sure(80)),
             ("Pebble", Some(2010), 90, unsure()),
+            // Exactly twice, exactly half, and a minute less than that.
+            ("Harbour Lights", Some(1994), 200, unsure()),
+            ("Harbour Lights", Some(1994), 50, unsure()),
+            ("Harbour Lights", Some(1994), 199, sure(1)),
+            ("Harbour Lights", Some(1994), 51, sure(1)),
             ("Harbour Lights", Some(1994), 190, sure(1)),
             ("Harbour Lights", Some(1994), 7, unsure()),
             // Without a year only what everyone knows.
@@ -1926,7 +1949,7 @@ mod tests {
             "Harbour",
             Picture::Backdrop,
             taken,
-            Source::Film,
+            Source::File("Harbour", "Harbour"),
         )
         .await;
         run(&server).await.unwrap();
@@ -2020,10 +2043,104 @@ mod tests {
         add(&server, &films, "Harbour Lights", Some(1994)).await;
         for (country, expected) in [("US", 13), ("DE", 16), ("FR", 13)] {
             stand.stand_in(&mut server, country);
+            // As at the start.
+            follow_country(&server.app).await.unwrap();
             run(&server).await.unwrap();
             let what = "GET /v1/titles/Harbour-Lights";
             let shown = server.ask(&admin, what, Value::Null).await.body;
             assert_eq!(shown["age_rating"], expected, "{country}");
+        }
+    }
+
+    /// The owner took the key away, or restored a backup on a machine that has none.
+    #[tokio::test]
+    async fn without_a_key_no_old_age_rating_stays() {
+        for is_restored in [false, true] {
+            let stand = Stand::with(vec![film(1, "Comet", "1994-05-01", 9000)]).await;
+            let (mut server, admin, library) = stand.server().await;
+            add(&server, &library, "Comet", Some(1994)).await;
+            let sam = server.add(&admin, "sam", "regular").await;
+            let rights = json!({"libraries": [library], "rating_cap": 13});
+            server.change(&admin, &sam, rights).await;
+            let sees = async |server: &TestServer| {
+                let sam = server.sign_in("sam", PASSWORD).await;
+                let page = server.ask(&sam, "GET /v1/titles", Value::Null).await;
+                page.body["titles"].as_array().unwrap().len()
+            };
+            let rating = async |server: &TestServer| {
+                let shown = "SELECT age_rating FROM titles";
+                let shown: Option<u8> = sqlx::query_scalar(shown)
+                    .fetch_one(&server.app.db)
+                    .await
+                    .unwrap();
+                shown
+            };
+            run(&server).await.unwrap();
+            assert_eq!(sees(&server).await, 1);
+            fs::remove_file(server.config().join("secrets").join(KEY)).unwrap();
+            if is_restored {
+                // As a restore does.
+                sql(
+                    &server,
+                    "UPDATE titles SET tmdb_at = NULL; DELETE FROM jobs",
+                )
+                .await;
+            }
+            // The same country again takes nothing.
+            follow_country(&server.app).await.unwrap();
+            run(&server).await.unwrap();
+            assert_eq!(rating(&server).await, Some(13));
+
+            server.app.clock.move_on(days(179));
+            run(&server).await.unwrap();
+            assert_eq!(rating(&server).await, Some(13));
+            server.app.clock.move_on(days(2));
+            run(&server).await.unwrap();
+            assert_eq!(rating(&server).await, None);
+
+            // Another country, where 13 can be too young: at once, before anyone asks.
+            save_key(&server.app.tmdb, &LONG_KEY.into()).unwrap();
+            run(&server).await.unwrap();
+            assert_eq!(sees(&server).await, 1);
+            fs::remove_file(server.config().join("secrets").join(KEY)).unwrap();
+            stand.stand_in(&mut server, "DE");
+            follow_country(&server.app).await.unwrap();
+            assert_eq!((sees(&server).await, rating(&server).await), (0, None));
+            let wanted: bool = sqlx::query_scalar("SELECT is_wanted FROM jobs WHERE name = ?")
+                .bind(JOB)
+                .fetch_one(&server.app.db)
+                .await
+                .unwrap();
+            assert!(wanted);
+        }
+    }
+
+    /// Everything about it would be about the other film, the age rating too.
+    #[tokio::test]
+    async fn an_answer_about_another_film_than_the_one_asked_for_is_no_answer() {
+        for other in [
+            film(2, "Comet", "1994-05-01", 9000),
+            with(film(1, "Comet", "1994-05-01", 9000), json!({"id": null})),
+            {
+                let mut film = film(1, "Comet", "1994-05-01", 9000);
+                film.as_object_mut().unwrap().remove("id");
+                film
+            },
+        ] {
+            let stand = Stand::with(vec![film(1, "Comet", "1994-05-01", 9000)]).await;
+            let (server, _, library) = stand.server().await;
+            add(&server, &library, "by-id", None).await;
+            add(&server, &library, "Comet", Some(1994)).await;
+            sql(&server, "UPDATE titles SET tmdb_id = 1 WHERE id = 'by-id'").await;
+            let body = other.to_string();
+            stand.says(move |what| {
+                what.starts_with("/movie/")
+                    .then(|| says(200, &body))
+                    .flatten()
+            });
+            run(&server).await.unwrap_err();
+            assert_eq!(state(&server, "by-id").await, json!(["none", 1, 1]));
+            assert_eq!(state(&server, "Comet").await, json!(["none", null, 1]));
         }
     }
 
@@ -2856,6 +2973,77 @@ mod tests {
         looking.await.unwrap().unwrap();
         let harbour = json!(["Harbour Lights", 1994, 13, "matched"]);
         assert_eq!(films.films().await, [harbour]);
+    }
+
+    /// It was matched under another name, and then TMDb takes that film out.
+    #[tokio::test]
+    async fn a_film_that_tmdb_no_longer_has_gets_its_files_name_back() {
+        let mut films = Films::new().await;
+        for name in [
+            "Hafenlichter (1994) {tmdb-777}.mkv",
+            "Hafenlichter (1994) {tmdb-888}.mkv",
+            "Harbour Lights (1995).mkv",
+        ] {
+            films.add(name, name.as_bytes());
+        }
+        films.look().await;
+        assert_eq!(films.films().await.len(), 3);
+        films.run().await;
+        // TMDb has no film with one of those IDs, and is sure by the names.
+        assert_eq!(
+            films.films().await,
+            [json!(["Harbour Lights", 1994, 13, "matched"])]
+        );
+        films.stand.says(|what| {
+            what.starts_with("/movie/")
+                .then(|| says(404, "{}"))
+                .flatten()
+        });
+        films.server.app.clock.move_on(days(151));
+        films.admin = films.server.admin().await;
+        films.run().await;
+        // What only TMDb had put together comes apart.
+        let all =
+            "SELECT concat_ws(' ', name, year, sort_name, search_name, tmdb_id, match) FROM titles
+             WHERE missing_since IS NULL ORDER BY 1";
+        let all: Vec<String> = sqlx::query_scalar(all)
+            .fetch_all(&films.server.app.db)
+            .await
+            .unwrap();
+        let expected = [
+            "Hafenlichter 1994 hafenlichter hafenlichter 777 none",
+            "Hafenlichter 1994 hafenlichter hafenlichter 888 none",
+            "Harbour Lights 1995 harbour lights harbour lights none",
+        ];
+        assert_eq!(all, expected);
+        films.look().await;
+        assert_eq!(films.films().await.len(), 3);
+    }
+
+    /// One of two copies was found by its name. The other says that it is a film of the same name.
+    #[tokio::test]
+    async fn an_id_in_a_name_counts_for_more_than_what_a_search_found_for_a_copy() {
+        let films = Films::new().await;
+        films.add("Harbour Lights (1994).mkv", b"by name");
+        films.look().await;
+        films.run().await;
+        let harbour = json!(["Harbour Lights", 1994, 13, "matched"]);
+        films.add("Harbour Lights (1994) {tmdb-2}.mkv", b"told");
+        films.look().await;
+        let expected = [
+            json!(["Harbour Lights", 1994, null, "none"]),
+            harbour.clone(),
+        ];
+        let mut found = films.films().await;
+        found.sort_by_key(|film| film["match"].to_string() + &film[3].to_string());
+        assert_eq!(found, [expected[1].clone(), expected[0].clone()]);
+        films.run().await;
+        let train = json!(["Night Train", 1979, 13, "matched"]);
+        assert_eq!(films.films().await, [harbour.clone(), train]);
+        // And one that says the same as the search is the same film.
+        films.add("Harbour Lights (1994) {tmdb-1}.mkv", b"told too");
+        films.look().await;
+        assert_eq!(films.films().await.len(), 2);
     }
 
     #[tokio::test]

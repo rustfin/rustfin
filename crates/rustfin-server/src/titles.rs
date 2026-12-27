@@ -256,7 +256,7 @@ pub async fn open_path(app: &App, library: &str, path: &str) -> sqlx::Result<io:
         let is_in = |folder: &String| real.starts_with(folder);
         if !folders.iter().any(is_in) || own.iter().any(|own| real.starts_with(own)) {
             let error = "it is not in a confirmed folder of its library";
-            return Err(io::Error::new(ErrorKind::PermissionDenied, error));
+            return Err(io::Error::new(ErrorKind::InvalidInput, error));
         }
         Ok(file)
     });
@@ -662,7 +662,9 @@ async fn send(
     };
     let headers = [
         (CONTENT_TYPE, kind),
-        // Another picture has another address. Only for this browser, because others may not see it.
+        // Another picture has another address. Only for this browser, because others may not see it. It stays there
+        // after another profile is opened: whoever may not see the title never gets the address, and without this the
+        // wall would load every poster again at each visit.
         (CACHE_CONTROL, "private, max-age=31536000, immutable"),
     ];
     Ok((headers, bytes).into_response())

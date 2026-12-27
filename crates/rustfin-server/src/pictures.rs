@@ -91,7 +91,8 @@ async fn take(app: &App, title: &str) -> Result<()> {
     let Some(video) = file.tracks().video else {
         return Ok(());
     };
-    let more = "SELECT folder, ifnull(fingerprint, '') FROM files WHERE id = ?";
+    // One without a fingerprint can't be read.
+    let more = "SELECT folder, fingerprint FROM files WHERE id = ? AND fingerprint IS NOT NULL";
     let more: Option<(String, String)> = sqlx::query_as(more)
         .bind(&file.id)
         .fetch_optional(&app.db)
@@ -105,7 +106,7 @@ async fn take(app: &App, title: &str) -> Result<()> {
     }
     let open = {
         let (app, library, path) = (app.clone(), file.library_id.clone(), file.path.clone());
-        async move { open_path(&app, &library, &path).await }
+        || async move { open_path(&app, &library, &path).await }
     };
     let Some(film) = ask_disk(&folder, LONGEST_READ, open).await else {
         return Ok(());
@@ -123,10 +124,11 @@ async fn take(app: &App, title: &str) -> Result<()> {
         anyhow::bail!("FFmpeg gets none out of it");
     };
     let poster = vec![(342, small), (780, large)];
-    let kept = keep(app, title, Picture::Poster, poster, Source::Film).await?;
+    let from = Source::File(&file.id, &fingerprint);
+    let kept = keep(app, title, Picture::Poster, poster, from).await?;
     if kept.is_some() {
         let backdrop = vec![(1280, wide)];
-        keep(app, title, Picture::Backdrop, backdrop, Source::Film).await?;
+        keep(app, title, Picture::Backdrop, backdrop, from).await?;
     }
     Ok(())
 }
@@ -282,11 +284,12 @@ pub async fn clean_up(app: App) -> Result<()> {
 
 /// Where a picture comes from, which says when it is still wanted once it is here.
 #[derive(Clone, Copy)]
-pub enum Source {
+pub enum Source<'a> {
     /// TMDb, for the film with this ID: as long as the title is that film. A look can have given it another name.
     Tmdb(i64),
-    /// The film: as long as there is no other. TMDb's are better, and can come at the same time.
-    Film,
+    /// A file with this ID and fingerprint: as long as that is still so and the file is of this title, and there is
+    /// no other picture. TMDb's are better, and can come at the same time. A look can have given it another title.
+    File(&'a str, &'a str),
 }
 
 /// Keeps a picture of a title, in each of its widths, in the place of the one before. The one way to do that.
@@ -297,7 +300,7 @@ pub async fn keep(
     title: &str,
     picture: Picture,
     sizes: Vec<(u32, Vec<u8>)>,
-    from: Source,
+    from: Source<'_>,
 ) -> Result<Option<String>> {
     let widths = sizes.iter().map(|(width, _)| width);
     ensure!(
@@ -338,21 +341,25 @@ pub async fn keep(
     })
     .await?
     .context("can't keep a picture in folders.cache")?;
-    let film = match from {
-        Source::Tmdb(film) => Some(film),
-        Source::Film => None,
+    let (film, file) = match from {
+        Source::Tmdb(film) => (Some(film), None),
+        Source::File(file, fingerprint) => (None, Some((file, fingerprint))),
     };
+    let (file, fingerprint) = file.unzip();
     let query = match picture {
         Picture::Poster => {
             "UPDATE titles SET poster = ?1 WHERE id = ?2
-                 AND iif(?3 IS NULL, poster IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)"
+                 AND iif(?3 IS NULL, poster IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)
+                 AND (?4 IS NULL OR (?4, id, ?5) IN (SELECT id, title_id, fingerprint FROM files))"
         }
         Picture::Backdrop => {
             "UPDATE titles SET backdrop = ?1 WHERE id = ?2
-                 AND iif(?3 IS NULL, backdrop IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)"
+                 AND iif(?3 IS NULL, backdrop IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)
+                 AND (?4 IS NULL OR (?4, id, ?5) IN (SELECT id, title_id, fingerprint FROM files))"
         }
     };
     let set = sqlx::query(query).bind(&version).bind(title).bind(film);
+    let set = set.bind(file).bind(fingerprint);
     let is_kept = set.execute(&app.db).await?.rows_affected() > 0;
     let now = match picture {
         Picture::Poster => "SELECT poster FROM titles WHERE id = ?",
@@ -466,7 +473,7 @@ mod tests {
         }
         assert_eq!(shown().await.0, format!("/v1/titles/film/poster/{second}"));
         // One that comes too late: TMDb's is there already, or the title is another film by now.
-        for from in [Source::Film, Source::Tmdb(2)] {
+        for from in [Source::File("film", "film"), Source::Tmdb(2)] {
             let kept = keep_from(from, Picture::Poster, poster(JPEG)).await;
             assert_eq!(kept.unwrap(), None);
             assert_eq!(shown().await.0, format!("/v1/titles/film/poster/{second}"));
@@ -482,11 +489,74 @@ mod tests {
                 title,
                 Picture::Poster,
                 poster(JPEG),
-                Source::Film,
+                Source::File(title, title),
             );
             assert!(kept.await.is_err(), "{title}");
         }
         assert!(!cache.join("film").exists());
+    }
+
+    /// FFmpeg takes a while. Meanwhile the file gets the name of another film, and a copy keeps the first title.
+    #[tokio::test]
+    async fn a_picture_from_a_file_is_only_for_the_title_that_the_file_has_then() {
+        let mut server = TestServer::with_ffmpeg().await;
+        let admin = server.admin().await;
+        let films = server.add_library(&admin, "Films").await;
+        let folder = server.folder_of(&films).await;
+        for (color, name) in [("red", "Orbit (2001).mp4"), ("blue", "Orbit.2001.mp4")] {
+            #[rustfmt::skip]
+            run_ffmpeg(&[
+                "-f", "lavfi", "-i", &format!("color={color}:s=320x240:d=2"), folder.join(name).to_str().unwrap(),
+            ]);
+        }
+        let look = async |server: &TestServer| {
+            crate::scan::look_through_all(server.app.clone())
+                .await
+                .unwrap();
+        };
+        look(&server).await;
+        let programs = tempfile::tempdir().unwrap();
+        let script = ": >\"$home/began\"; while [ ! -e \"$home/go\" ]; do sleep 0.01; done; exec \"$real\" \"$@\"";
+        server.use_script(programs.path(), "ffmpeg", script).await;
+        let taking = tokio::spawn(take_from_films(server.app.clone()));
+        // A test that hangs here has failed.
+        while !programs.path().join("began").exists() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        fs::rename(
+            folder.join("Orbit (2001).mp4"),
+            folder.join("Comet (1999).mp4"),
+        )
+        .unwrap();
+        look(&server).await;
+        fs::write(programs.path().join("go"), "").unwrap();
+        taking.await.unwrap().unwrap();
+        let posters = "SELECT name || ' ' || ifnull(poster, 'none') FROM titles ORDER BY 1";
+        let posters: Vec<String> = sqlx::query_scalar(posters)
+            .fetch_all(&server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(posters, ["Comet none", "Orbit none"]);
+
+        // The same for each picture, and when there is another file in its place.
+        server.add_title(&films, "film", None, b"film").await;
+        let from = Source::File("film", "film");
+        for change in [
+            "UPDATE files SET fingerprint = 'other' WHERE id = 'film'",
+            "UPDATE files SET fingerprint = 'film', title_id = (SELECT id FROM titles WHERE name = 'Comet')
+             WHERE id = 'film'",
+            "DELETE FROM files WHERE id = 'film'",
+        ] {
+            sqlx::query(change).execute(&server.app.db).await.unwrap();
+            for (picture, sizes) in [
+                (Picture::Poster, &[342, 780][..]),
+                (Picture::Backdrop, &[1280]),
+            ] {
+                let sizes = sizes.iter().map(|width| (*width, JPEG.to_vec())).collect();
+                let kept = keep(&server.app, "film", picture, sizes, from).await;
+                assert_eq!(kept.unwrap(), None, "{change}");
+            }
+        }
     }
 
     /// The color in the middle of a picture, and its size.
@@ -683,13 +753,13 @@ mod tests {
         };
         let (answer, wait) = oneshot::channel::<()>();
         let folder = folder.to_str().unwrap();
-        let asked = ask_disk(folder, Duration::from_millis(1), wait).await;
+        let asked = ask_disk(folder, Duration::from_millis(1), || wait).await;
         assert!(asked.is_none());
         take_from_films(server.app.clone()).await.unwrap();
         assert!(!has_poster().await);
         answer.send(()).unwrap();
         // A test that hangs here has failed.
-        while ask_disk(folder, LONGEST_READ, async {}).await.is_none() {
+        while ask_disk(folder, LONGEST_READ, || async {}).await.is_none() {
             sleep(Duration::from_millis(5)).await;
         }
 
@@ -717,7 +787,8 @@ mod tests {
         for title in ["stays", "goes"] {
             server.add_title(&films, title, None, b"film").await;
             let picture = vec![(1280, JPEG.to_vec())];
-            keep(&server.app, title, Picture::Backdrop, picture, Source::Film)
+            let from = Source::File(title, title);
+            keep(&server.app, title, Picture::Backdrop, picture, from)
                 .await
                 .unwrap();
         }

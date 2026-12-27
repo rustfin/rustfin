@@ -231,30 +231,35 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 ## Libraries and titles
 
 - **Who may see a title** is said once, in `select_titles!` in `titles.rs`, and every query for a person starts with it. A hidden title gets the same answer as one that isn't there. A new route goes in `ROUTES` or `LISTS` in the test `a_hidden_title_is_hidden_on_every_route_like_one_that_isnt_there`, which fails until it is.
+- A file is always of a title in its own library. The database refuses anything else, and so does a restore: who may see the title may play the file.
 - **A file is only opened with `open_path`**, which looks at what it opened and not at the path. `files.path` can be made up, and anyone who may write in a media folder can put a link there. FFmpeg gets what is open, never the path: see "FFmpeg".
 - A folder comes only from an admin, and is saved with its links followed. After a restore only those that this machine had already, for the same library, are `confirmed`. Nothing in any other is read until an admin confirms it with `confirmFolder`: `changeLibrary` leaves the folders that a library has as they are.
 - Look at a folder before a change begins, never in it: a disk can take any time to answer, and every other write waits.
 - After changing `files.missing_since`, call `titles::follow_files`. After changing `titles.name` or `part`, write `sort_name` and `search_name` again.
 - A film in parts (CD1, CD2) is a title for each part, with the same name and its number in `part` and in `key`. Never merge titles with different parts, also when they are the same film at TMDb.
 - Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second.
-- **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column, and only then removes the one before. `Source` says where it comes from: one from the film never takes the place of TMDb's, and one from TMDb is only for a title that is still that film. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
+- **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column, and only then removes the one before. `Source` says where it comes from: one from a file never takes the place of TMDb's, and is only for the title that this file is of by then. One from TMDb is only for a title that is still that film. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
 
 ## Finding films
 
 - `look` in `scan.rs` goes in four steps: read all folders, compare that with the database (`Plan`), look into what is new or changed, and save what is gone. Only the third takes long, and it saves about once a second, so films appear meanwhile.
 - **Never call a file gone on doubt.** Only what a folder that was read to its end doesn't have is gone. A folder without any video, one that can't be read, and one that is another folder at the end of the look than at its start (`which`) are offline, and then nothing in them changes.
 - **Never call a file broken on doubt either.** One that changed while it was looked into, or that ffprobe can't read and was written to in the last minute, isn't saved, and another look follows a minute later. One without a fingerprint couldn't be read at all, and every look tries it again. So does it with one without `files.broken_by`: only "unreadable" names the FFmpeg that says so, and counts until there is another one or an admin asks for a look.
-- Everything that waits for a disk goes through `ask_disk`, with a time limit. A read that hangs can't be ended, so nothing more is asked about that folder until it answers.
+- Everything that waits for a disk in a look, or to take a picture, goes through `ask_disk`, with a time limit. A read that hangs can't be ended, so nothing more is started for that folder until it answers. Begin the work inside what you hand over, never before: each one that hangs keeps a thread.
+- A folder is opened first and then read through what is open (`read_folder`), if it really is at its path. Since the folder around it was read, someone can have put a link there.
 - An admin can remove a library or a folder during a look: `save_seen` looks again whether the folder is still there, in the same write.
 - `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first. Its patterns know no upper case but A to Z.
 - **`titles.key` says which files are one film**, and comes from the name of the file, never from TMDb. `titles.tmdb_id` with `match` `none` is one that someone wrote in the name, so it is right whatever the name says.
+- **Files whose names have different IDs are never one title by their key**: look for a title with `title_with_name` only. Once two titles have one key, `set_apart` gives files without an ID a title of their own, so it doesn't matter which file is found first. Only `merge` in `tmdb.rs` can put such files together, when TMDb has no film with one of the IDs and is sure by the name.
 - A film without information gets a new name by itself when `names.rs` gives another one. One that is `matched` only does when the name of its own file says something else (`own_name`), because TMDb can call it something else, and can make one title of two names. Then everything TMDb said goes, unless the name is the one it has already: an age rating of another film must not stay.
 
 ## Film information
 
 - **A wrong poster is worse than none.** `Wanted::choose` in `tmdb.rs` is the one place that says whether a film is sure, and works only with what it gets. A change there needs a line in the table in `a_poster_only_for_what_is_surely_that_film`, with made-up films: no answer of TMDb's goes in the repo.
 - `titles.tmdb_id` comes from the name of a file as long as `match` isn't `matched`, and from TMDb after that. It is asked for first either way.
-- `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there.
+- `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there. So `tmdb_got_at` says how old what is there is, and nothing but new answers changes it.
+- `titles.rated_for` is the country of the age rating. Ratings of another one go at every start, before anyone is answered (`follow_country`), so none may be written without it.
+- When a match is dropped, `name_by_files` in `scan.rs` gives the title its file's name back, and takes apart what only TMDb had put together.
 - Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
 - A look can give a title the name of another film while TMDb is asked. So whatever comes from TMDb is written only if `Due::is_unchanged` says so, or for as long as the title has that film's ID.
 - What goes wrong is a `Refused`. `Useless` is an answer about this one film, which then counts as asked, so that it doesn't come first again at every run. `Silent` and `Blocked` can be about all of them: five in a row end the run, and the next one begins with the other films.

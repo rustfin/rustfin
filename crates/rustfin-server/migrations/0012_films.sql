@@ -35,11 +35,14 @@ CREATE TABLE titles (
     match TEXT NOT NULL DEFAULT 'none' CHECK (match IN ('none', 'unsure', 'matched')),
     tmdb_id INTEGER,
     tmdb_at INTEGER,             -- when TMDb was last asked. None: ask now, whatever `match` says
+    tmdb_got_at INTEGER,         -- since when the oldest of what is here from TMDb is here: it has to go in time
+    rated_for TEXT,              -- the country whose age ratings counted then
     -- The version of each picture, which is part of its address. Letters, digits, - and _. None: no picture
     poster TEXT,
     backdrop TEXT,
     added_at INTEGER NOT NULL,
-    missing_since INTEGER        -- none: at least one of its files is there. Otherwise nobody sees it
+    missing_since INTEGER,       -- none: at least one of its files is there. Otherwise nobody sees it
+    UNIQUE (id, library_id)      -- for `files`
 ) STRICT;
 
 -- For lists.
@@ -48,7 +51,7 @@ CREATE INDEX titles_by_key ON titles (library_id, key);
 
 CREATE TABLE files (
     id TEXT PRIMARY KEY,
-    title_id TEXT NOT NULL REFERENCES titles ON DELETE CASCADE,
+    title_id TEXT NOT NULL,
     library_id TEXT NOT NULL REFERENCES libraries ON DELETE CASCADE,
     folder TEXT NOT NULL,        -- the path of the library folder it was found in
     path TEXT NOT NULL,          -- the full path. Never open it: `open_path` in `titles.rs` does
@@ -65,7 +68,9 @@ CREATE TABLE files (
     sound_ms INTEGER,            -- how long the first sound goes on, filled when it is first needed
     missing_since INTEGER,       -- none: it was there at the last look
     -- Not the path alone: a missing file can still be here when its folder went to another library.
-    UNIQUE (library_id, path)
+    UNIQUE (library_id, path),
+    -- Of a title in the same library, also in a backup that someone made: who may see the title may play the file.
+    FOREIGN KEY (title_id, library_id) REFERENCES titles (id, library_id) ON DELETE CASCADE
 ) STRICT;
 
 -- They are of what was in the file when they were found.

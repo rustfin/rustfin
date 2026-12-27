@@ -423,7 +423,10 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
     ensure!(problem == "ok", "its database is damaged: {problem}");
     // Only the first: there can be millions.
     let orphan = sqlx::query("PRAGMA foreign_key_check").fetch_optional(copy);
-    ensure!(orphan.await?.is_none(), "its database is missing something");
+    ensure!(
+        orphan.await?.is_none(),
+        "something in its database belongs to nothing there, or to another library"
+    );
 
     // Also refuses a database whose list of changes isn't ours.
     db::update_copy(copy).await?;
@@ -1014,6 +1017,14 @@ mod tests {
              WHERE name = 'api_keys_by_account'",
             "PRAGMA ignore_check_constraints = ON; UPDATE accounts SET rating_cap = 99",
             "PRAGMA foreign_keys = OFF; INSERT INTO api_keys VALUES ('x', 'nobody', 'x', x'00', 0, NULL)",
+            // Whoever may see the title in one library would play a file of the other.
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO libraries (id, name) VALUES ('0123456789abcdef0123456789abcdef', 'Films'),
+                 ('0123456789abcdef0123456789abcde0', 'Others');
+             INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
+             VALUES ('film', '0123456789abcdef0123456789abcdef', 'film', 'film', 'film', '', 0);
+             INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at)
+             VALUES ('file', 'film', '0123456789abcdef0123456789abcde0', '/others', '/others/film.mp4', 0, 0)",
             "UPDATE server SET access_change = access_change + 1",
             "DELETE FROM server",
         ] {

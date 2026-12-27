@@ -366,6 +366,33 @@ fn stops_cleanly_with_a_request_in_flight() {
     assert_eq!(server.process.wait().unwrap().code(), Some(0));
 }
 
+/// A child must not see a film for even a moment that is for 16 in the new country.
+#[tokio::test]
+async fn age_ratings_of_another_country_are_gone_before_the_server_answers() {
+    let dir = TempDir::new().unwrap();
+    Server::start(dir.path()).stop("-TERM");
+    let db = database(dir.path()).await;
+    let add = "INSERT INTO libraries (id, name) VALUES ('films', 'Films');
+        INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at, match, age_rating, rated_for)
+        VALUES ('here', 'films', '', '', '', '', 0, 'matched', 6, 'DE'),
+            ('there', 'films', '', '', '', '', 0, 'matched', 6, 'US')";
+    sqlx::raw_sql(add).execute(&db).await.unwrap();
+    db.close().await;
+    let port = free_port();
+    let mut command = rustfin(dir.path(), port);
+    command.env("RUSTFIN_FILMS__COUNTRY", "DE");
+    let server = Server::run(&mut command, dir.path(), port);
+    let db = database(dir.path()).await;
+    let ratings: Vec<(String, Option<i64>)> =
+        sqlx::query_as("SELECT id, age_rating FROM titles ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(ratings, [("here".into(), Some(6)), ("there".into(), None)]);
+    db.close().await;
+    server.stop("-TERM");
+}
+
 #[tokio::test]
 async fn a_job_that_came_due_while_off_runs_at_the_next_start() {
     let finished = async |db: &SqlitePool| -> Option<i64> {
