@@ -662,6 +662,9 @@ fn check_folder(path: &str, own: &[PathBuf]) -> Result<String, &'static str> {
     if !real.is_dir() {
         return Err("This is a file. Choose the folder it is in.");
     }
+    if real.parent().is_none() {
+        return Err("This is the whole server. Choose the folder that your films are in.");
+    }
     if own.iter().any(|own| real.starts_with(own)) {
         return Err("The server keeps its own data in this folder. Choose another one.");
     }
@@ -795,6 +798,7 @@ mod tests {
             (&many, 422, "1 to 20 folders"),
             (&["films"], 422, "full path"),
             (&[""], 422, "full path"),
+            (&["/"], 422, "the whole server"),
             (&[&path("none")], 422, "no such folder"),
             (&[&path("file/x")], 422, "no such folder"),
             (&["/a\0b"], 422, "no such folder"),

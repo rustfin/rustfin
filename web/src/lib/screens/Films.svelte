@@ -210,6 +210,8 @@
 
   /** The films come in here. But without a key they have no posters, and the page that asks for one is another. */
   async function added() {
+    // A phone moves the page up for its keyboard, and leaves it there.
+    scrollTo(0, 0);
     const { has_key } = await ask((client) => client.getTmdb());
     if (!has_key) await goto("/libraries");
   }
