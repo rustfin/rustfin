@@ -333,9 +333,10 @@ Films on screen:
 - The wall has only the rows around what is in sight, so every tile has to be as high as the others: one line for each text, and `aspect-ratio` for the picture.
 - Words over a film's picture stand where it has faded into the page. A white picture is the test: 4.5 to 1, or 3 to 1 for a name in the large size.
 - A film is played by the browser's own player. Safari and every browser on an iPhone play HLS themselves, the others with hls.js, which only `player.ts` loads. Its worker is a file of ours, so the page policy needs `blob:` for `media-src` only.
-- When a player fails, ask `getPlayback` before saying anything: after a long pause the film goes on by itself with a new pass. Leaving the page stops the playback session, also when the tab closes.
+- When a player fails, ask `getPlayback` before saying anything: after a long pause the film goes on by itself with a new pass. hls.js gets a 503 for a part that isn't ready and asks again by itself, but a 404 means that the pass has ended. Leaving the page stops the playback session, also when the tab closes.
 - TMDb's notice is word for word what its terms ask for, and its logo is their file, unchanged. Both stay on the page with the key and on the About page.
-- Tests get films with `Server.addFilms` in `e2e/server.ts`: small real files.
+- **What stays in memory beyond its screen and is about someone** goes with `forgetWithThem` in `session.svelte.ts` when they do, answers on their way included, as the wall does. A film may be hidden from whoever comes next.
+- Tests get films with `Server.addFilms` in `e2e/server.ts`: small real files, which the server looks through. Only what would come from TMDb is written into the database by hand.
 
 ## Secrets and logs
 

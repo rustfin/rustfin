@@ -2,6 +2,7 @@
 <script lang="ts">
   import type { PlaybackEnding, PlaybackPass } from "@rustfin/toolkit";
   import { onMount, tick } from "svelte";
+  import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
   import { Player } from "../films/player.ts";
@@ -13,7 +14,9 @@
   const id = page.params.id!;
   const why = $props.id();
   const film = new Loaded((options) => ask((client) => client.getTitle(id, options)));
-  let name = $derived((film.data ?? wall.find(id))?.name ?? m.films_title());
+  let name = $derived(
+    (film.data ?? (film.problem ? undefined : wall.find(id)))?.name ?? m.films_title(),
+  );
 
   let video: HTMLVideoElement;
   let player: Player;
@@ -46,6 +49,22 @@
       end();
     };
   });
+
+  /**
+   * The film's page is one step back. Another one after this page would start the film again for whoever goes
+   * back from there.
+   */
+  let isFromFilm = false;
+  afterNavigate((come) => {
+    const isBackwards = come.type === "popstate" && come.delta < 0;
+    isFromFilm = come.from?.url.pathname === `/film/${id}` && !isBackwards;
+  });
+
+  function leave(event: MouseEvent) {
+    if (!isFromFilm || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    history.back();
+  }
 
   function wake() {
     isAwake = true;
@@ -94,7 +113,7 @@
     if (!playback || isAsking) return;
     isAsking = true;
     const { id } = playback;
-    const wasPaused = !stopped && video.paused;
+    const wasPaused = !stopped && player.isPaused;
     const problem = await refusalOf(async () => {
       const { ended } = await ask((client) => client.getPlayback(id));
       if (isLeft) return;
@@ -122,6 +141,9 @@
   function over(ended?: PlaybackEnding) {
     if (ended === "access_lost") return stop(m.play_access_lost());
     if (ended === "film_gone") return stop(m.play_film_gone(), m.try_again(), goOn);
+    if (ended === "disk_full") return stop(m.play_disk_full(), m.try_again(), start);
+    if (ended === "conversion_failed")
+      return stop(m.play_conversion_failed(), m.try_again(), start);
     const message = ended === "stopped_by_admin" ? m.play_stopped_by_admin() : m.play_over();
     return stop(message, m.play_start_again(), start);
   }
@@ -174,13 +196,15 @@
 <main class={{ isAsleep: !isAwake && !isPaused && !stopped }}>
   <h1 class="unseen">{name}</h1>
   <div class="bar" onfocusin={wake}>
-    <a class="quiet" href="/film/{id}">{m.play_back()}</a>
+    <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>
+      {m.play_back()}
+    </a>
     {#if playback?.reasons.length}
       <button class="quiet" type="button" popovertarget={why}>{m.play_why()}</button>
       <div class="why" id={why} popover="auto">
         <p>{m.play_why_text()}</p>
         <ul>
-          {#each playback.reasons as { code, message } (code)}<li>{message}</li>{/each}
+          {#each playback.reasons as { message }, i (i)}<li>{message}</li>{/each}
         </ul>
       </div>
     {/if}
@@ -209,7 +233,9 @@
         {#if stopped.again}
           <button type="button" onclick={stopped.again}>{stopped.button}</button>
         {/if}
-        <a class="quiet" href="/film/{id}">{m.play_leave()}</a>
+        <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>
+          {m.play_leave()}
+        </a>
       </div>
     {:else if !isReady}
       <div class="panel isWaiting">

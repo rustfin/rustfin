@@ -1,14 +1,25 @@
 // Films: the wall, a film, playing it, and the libraries, against a real server with small test films.
 import { expect, type Page } from "@playwright/test";
-import type { Client, LibraryDetails, PlaybackPass } from "@rustfin/toolkit";
-import { chmodSync, mkdirSync, readFileSync } from "node:fs";
+import type { Client, Device, LibraryDetails, PlaybackPass } from "@rustfin/toolkit";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   button,
   COMPUTER,
   expectAccessible,
+  ffmpeg,
   field,
+  otherPage,
   PHONE,
   PICTURE,
   problem,
@@ -35,10 +46,21 @@ async function begin(own: Server, page: Page) {
   return own.app();
 }
 
-/** Films that are only in the database: `Film 00000` and on. */
+/** Waits until no look goes on, and none is about to. */
+async function lookedThrough(app: Client) {
+  const looks = async () => {
+    const jobs = await app.listJobs();
+    if (jobs.status !== 200) throw new Error(jobs.data.error);
+    return jobs.data.find(({ name }) => name === "look through the libraries")!.is_running;
+  };
+  await expect.poll(looks, { timeout: 30_000 }).toBe(false);
+}
+
+/** Films that are only in the database: `film 00000` and on. The next look takes them for gone. */
 async function addMany(own: Server, app: Client, count: number) {
   const added = await own.addLibrary(app, "Many");
   if (added.status !== 201) throw new Error(added.data.error);
+  await lookedThrough(app);
   own.change((db) => {
     const add = db.prepare(
       `INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
@@ -49,12 +71,42 @@ async function addMany(own: Server, app: Client, count: number) {
   return added.data.id;
 }
 
-/** Changes what the server says about its libraries. */
-const changeDetails = (page: Page, change: (library: LibraryDetails) => object) =>
-  page.route("**/v1/libraries/details", async (route) => {
-    const libraries = (await (await route.fetch()).json()) as LibraryDetails[];
-    await route.fulfill({ json: libraries.map((library) => ({ ...library, ...change(library) })) });
+async function detailsOf(app: Client): Promise<LibraryDetails[]> {
+  const libraries = await app.listLibraryDetails();
+  if (libraries.status !== 200) throw new Error(libraries.data.error);
+  return libraries.data;
+}
+
+/** A regular user who sees every library there is now. */
+async function addRobin(app: Client) {
+  const libraries = (await detailsOf(app)).map(({ id }) => id);
+  const added = await app.addAccount({ ...ROBIN, role: "regular" });
+  if (added.status !== 201) throw new Error(added.data.error);
+  const changed = await app.changeAccount(added.data.id, { libraries });
+  expect(changed.status).toBeLessThan(300);
+  return added.data.id;
+}
+
+/** Signs in on the page that is open. */
+async function typeSignIn(page: Page, { name, password }: typeof ROBIN) {
+  await field(page, "Name").fill(name);
+  await field(page, "Password").fill(password);
+  await button(page, "Sign in").click();
+}
+
+/** Holds back every answer from this address until the returned function is called. */
+async function hold(page: Page, address: string) {
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route(address, async (route) => {
+    await held;
+    await route.continue();
   });
+  return free;
+}
+
+const jump = (page: Page, to: number) =>
+  video(page).evaluate((node: HTMLVideoElement, to) => void (node.currentTime = to), to);
 
 test("a new server says what to do first, and an admin adds a folder with films", async ({
   page,
@@ -150,7 +202,7 @@ test("the wall shows every film by name, and leads to it and back to the same pl
   const app = await begin(own, page);
   const ids = await own.addFilms(app, "Films", [
     { name: "The Quiet Harbour", year: 1998, poster: PICTURE },
-    { name: "a walk 2019 final" },
+    { name: "a walk by the sea" },
     { name: "Night Train", part: 2 },
     { name: "Night Train", part: 1 },
     { name: "Broken Disc", isBroken: true },
@@ -161,11 +213,13 @@ test("the wall shows every film by name, and leads to it and back to the same pl
     /Night Train\s*Part 1/,
     /Night Train\s*Part 2/,
     /The Quiet Harbour\s*1998/,
-    /a walk 2019 final/,
+    /a walk by the sea/,
   ]);
+  // All but the broken one have a picture, at least one from the film.
   const poster = page.locator("li img");
-  await expect(poster).toHaveCount(1);
-  await expect.poll(() => poster.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBe(342);
+  await expect(poster).toHaveCount(4);
+  const width = () => poster.first().evaluate((node: HTMLImageElement) => node.naturalWidth);
+  await expect.poll(width).toBe(342);
   await expectAccessible(page);
 
   await link(page, /Quiet Harbour/).click();
@@ -190,6 +244,7 @@ test("with 10,000 films only a few rows are on the page, and the way back is the
 }) => {
   test.slow();
   const app = await begin(own, page);
+  const other = await own.addLibrary(app, "Another");
   const library = await addMany(own, app, 10_000);
   await page.setViewportSize(PHONE);
   await page.goto("/");
@@ -199,7 +254,7 @@ test("with 10,000 films only a few rows are on the page, and the way back is the
   await expect(async () => {
     await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
     await expect(end).toBeInViewport({ timeout: 100 });
-  }).toPass({ timeout: 60_000 });
+  }).toPass({ timeout: 60_000, intervals: [100] });
   expect(await page.locator("li").count()).toBeLessThan(120);
   await expect(end.locator("..")).toHaveAttribute("aria-posinset", "10000");
   await expect(end.locator("..")).toHaveAttribute("aria-setsize", "10000");
@@ -228,7 +283,7 @@ test("with 10,000 films only a few rows are on the page, and the way back is the
   await expect(page.locator(`[href="${first}"]`)).toBeInViewport();
   await page.setViewportSize(PHONE);
 
-  // Films that come before it don't push it away. A new library says that something changed.
+  // Films that come before it don't push it away. That a library goes says that something changed.
   await expect(middle).toBeInViewport();
   await page.waitForTimeout(200);
   const before = await topOf();
@@ -241,7 +296,7 @@ test("with 10,000 films only a few rows are on the page, and the way back is the
       );
     }
   });
-  await own.addLibrary(app, "Another");
+  expect((await app.removeLibrary((other.data as { id: string }).id)).status).toBe(204);
   await expect(middle.locator("..")).toHaveAttribute("aria-posinset", "5011", { timeout: 60_000 });
   await expect.poll(async () => Math.abs((await topOf()) - before)).toBeLessThanOrEqual(1);
 });
@@ -290,35 +345,69 @@ test("the search finds a film, stays on the way back, and the last thing typed c
   await expect(title(page)).toHaveText("Nothing found");
   await expect(page.getByText("“nothing like it”")).toBeVisible();
   await expectAccessible(page);
+  // Nobody reads that there are no films while they are on their way.
+  const answer = await hold(page, "**/v1/titles?*");
   await link(page, "Show all films").click();
   await expect(search).toHaveValue("");
+  await expect(page.locator("ul[aria-busy=true]")).toBeVisible();
+  await expect(title(page)).toHaveText("Films");
+  answer();
   await expect(link(page, /film 00000/)).toBeVisible();
+
+  // A film that is opened at once after typing stays open.
+  await search.pressSequentially("film");
+  await link(page, /film 00001/).click();
+  await expect(title(page)).toHaveText("film 00001");
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL("/film/film%2000001");
 });
 
-test("the wall says what goes on when there is nothing on it", async ({ page, own }) => {
+test("films appear on the wall while the server looks for more", async ({ page, own }, { outputDir }) => {
+  // An ffprobe that waits with a file as long as another one named after its size is there.
+  mkdirSync(outputDir, { recursive: true });
+  symlinkSync(ffmpeg, join(outputDir, "ffmpeg"));
+  const slow = `#!/bin/sh
+    while [ -e "${outputDir}/wait-$(/usr/bin/stat -Lc %s /dev/stdin)" ]; do /usr/bin/sleep 0.1; done
+    exec "${ffmpeg.replace(/ffmpeg$/, "ffprobe")}" "$@"`;
+  writeFileSync(join(outputDir, "ffprobe"), slow, { mode: 0o755 });
+  own.settings["RUSTFIN_FFMPEG_PATH"] = join(outputDir, "ffmpeg");
+  await own.startAgain();
+  const app = await begin(own, page);
+  const folder = own.makeFilms([{ name: "First", seconds: 8 }, { name: "Second", seconds: 9 }]);
+  const waits = ["First", "Second"].map((name) =>
+    join(outputDir, `wait-${statSync(join(folder, `${name}.mp4`)).size}`),
+  );
+  for (const wait of waits) writeFileSync(wait, "");
+  await page.goto("/");
+  await expect(title(page)).toHaveText("Add your films");
+  await app.addLibrary({ name: "Films", kind: "films", folders: [folder] });
+  await expect(title(page)).toHaveText("Looking for your films");
+  await expect(page.getByText("Files done so far: 0.")).toBeVisible();
+  await expectAccessible(page);
+
+  rmSync(waits[0]!);
+  await expect(films(page)).toHaveText([/First/]);
+  await expect(page.getByText("Files done so far: 1.")).toBeVisible();
+  await expectAccessible(page);
+  rmSync(waits[1]!);
+  await expect(films(page)).toHaveText([/First/, /Second/]);
+  await expect(page.getByText("Files done so far")).toHaveCount(0);
+});
+
+test("the wall says why there is nothing on it, or that a film can't be reached", async ({
+  page,
+  own,
+}) => {
   const app = await begin(own, page);
   await app.addAccount({ ...ROBIN, role: "regular" });
-  const { data } = await own.addLibrary(app, "Films");
-  await changeDetails(page, () => ({ looking: { found: 40, done: 31 } }));
+  await own.addFilms(app, "Films", [{ name: "Harbour" }]);
+  const [{ id, folders }] = (await detailsOf(app)) as [LibraryDetails];
   await page.goto("/");
-  await expect(title(page)).toHaveText("Looking for your films");
-  await expect(page.getByText("31 files done so far.")).toBeVisible();
-  // They come by themselves.
-  own.change((db) =>
-    db.run(
-      `INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
-       VALUES ('first', ?, 'First', 'first', 'first', 'first', 0)`,
-      [(data as { id: string }).id],
-    ),
-  );
-  await own.addLibrary(app, "Other");
-  await expect(films(page)).toHaveText([/First/]);
-  await expect(page.getByText("62 files done so far.")).toBeVisible();
-
-  await changeDetails(page, ({ folders }) => ({
-    folders: folders.map((folder) => ({ ...folder, state: "offline" })),
-  }));
-  await page.reload();
+  await expect(films(page)).toHaveText([/Harbour/]);
+  // As if its disk is off.
+  rmSync(folders[0]!.path, { recursive: true });
+  await app.lookThroughLibrary(id);
+  await expect(films(page)).toHaveText([/Harbour\s*Not reachable/]);
   await page.getByRole("button", { name: /^Menu/ }).click();
   await expect(link(page, /Libraries/)).toContainText("A folder needs a look");
   await expectAccessible(page);
@@ -339,6 +428,17 @@ test("the wall says what goes on when there is nothing on it", async ({ page, ow
   await expect(title(page)).toHaveText("No films yet");
 });
 
+test("an admin without films can ask again when the libraries didn't load", async ({ page, own }) => {
+  await begin(own, page);
+  await page.route("**/v1/libraries/details", (route) => route.abort());
+  await page.goto("/");
+  await expect(title(page)).toHaveText("Your films didn't load");
+  await expect(problem(page)).toContainText("The server doesn't answer.");
+  await page.unroute("**/v1/libraries/details");
+  await button(page, "Try again").click();
+  await expect(title(page)).toHaveText("Add your films");
+});
+
 test("nobody sees the films of whoever was here before", async ({ page, own }) => {
   const app = await begin(own, page);
   await app.addAccount({ ...ROBIN, role: "regular" });
@@ -356,12 +456,159 @@ test("nobody sees the films of whoever was here before", async ({ page, own }) =
   await expect(page.getByText("Not for Robin")).toHaveCount(0);
 });
 
+for (const where of ["film", "play"]) {
+  test(`whoever signs in on the /${where} page of someone else's film never reads its name`, async ({
+    page,
+    own,
+  }) => {
+    const app = await begin(own, page);
+    await app.addAccount({ ...ROBIN, role: "regular" });
+    const ids = await own.addFilms(app, "Films", [{ name: "Not for Robin", year: 1998, seconds: 20 }]);
+    const id = ids["Not for Robin"]!;
+    // A page of the wall that is still on its way when alex is gone.
+    let isLate = false;
+    const free: (() => void)[] = [];
+    await page.route("**/v1/titles?*", async (route) => {
+      const answer = await route.fetch();
+      if (!isLate) return route.fulfill({ response: answer });
+      await new Promise<void>((resolve) => free.push(resolve));
+      // Either its films, or that alex isn't signed in: that is no news about robin.
+      const refusal = { status: 401, json: { error: "unauthorized", message: "Sign in first." } };
+      await route.fulfill(where === "film" ? { response: answer } : refusal);
+    });
+    await page.goto("/");
+    await expect(films(page)).toHaveCount(1);
+    isLate = true;
+    const { data } = await own.addLibrary(app, "Other");
+    await app.removeLibrary((data as { id: string }).id);
+    await expect.poll(() => free.length, { timeout: 15_000 }).toBeGreaterThan(0);
+    await link(page, /Not for Robin/).click();
+    if (where === "play") {
+      await link(page, "Play").click();
+      await expect(video(page)).toHaveJSProperty("readyState", 4);
+    }
+    await expect(page).toHaveTitle("Not for Robin - Rustfin");
+
+    // Alex's sign-in ends, and the page hears of it.
+    const devices = (await app.listMyDevices()).data as Device[];
+    for (const { id, this_one } of devices) if (!this_one) await app.signOutMyDevice(id);
+    await expect(page).toHaveURL(`/sign-in?next=${encodeURIComponent(`/${where}/${id}`)}`, {
+      timeout: 15_000,
+    });
+    // Everything that is said from here on, also for a moment.
+    await page.evaluate(() => {
+      const said: string[] = [];
+      Object.assign(window, { said });
+      new MutationObserver(() => said.push(document.documentElement.outerHTML)).observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      });
+    });
+    const answer = await hold(page, `**/v1/titles/${id}`);
+    const asked = page.waitForRequest(`**/v1/titles/${id}`);
+    await typeSignIn(page, ROBIN);
+    await asked;
+    const signsIn: string[] = [];
+    page.on("request", (request) => request.url().endsWith("/v1/setup") && signsIn.push("again"));
+    for (const go of free) go();
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    answer();
+    if (where === "film") await expect(title(page)).toHaveText("No such film");
+    else await expect(problem(page)).toBeVisible();
+    await expect(page).not.toHaveTitle(/Robin/);
+    expect(signsIn).toEqual([]);
+    const said = await page.evaluate(() => (window as unknown as { said: string[] }).said);
+    expect(said.length).toBeGreaterThan(0);
+    expect(said.filter((html) => html.includes("Not for Robin"))).toEqual([]);
+    // Nor on the wall, whatever came late.
+    isLate = false;
+    if (where === "play") await link(page, "Back to the film").click();
+    await link(page, "All films").click();
+    await expect(title(page)).toHaveText("No films yet");
+  });
+}
+
+test("the page starts over when it hears that someone else is here", async ({ page, own }) => {
+  const app = await begin(own, page);
+  await own.addFilms(app, "Films", [{ name: "Not for Robin" }]);
+  await page.goto("/");
+  await expect(films(page)).toHaveCount(1);
+  await page.evaluate(() => Object.assign(window, { isOld: true }));
+  // What the page asks once the server is back. In between someone else signed in, in another tab.
+  await page.route(
+    "**/v1/me",
+    async (route) => {
+      const me = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...me, account: { ...me.account, id: "other" } } });
+    },
+    { times: 1 },
+  );
+  await own.startAgain();
+  await expect.poll(() => page.evaluate(() => "isOld" in window), { timeout: 15_000 }).toBe(false);
+  await expect(films(page)).toHaveCount(1);
+});
+
+test("a film that someone may not see any more goes, whatever answer comes last", async ({
+  page,
+  own,
+}) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", age: 12 }, { name: "Meadow", age: 6 }]);
+  const robin = await addRobin(app);
+  await signIn(page, ROBIN);
+  await page.goto("/");
+  await expect(films(page)).toHaveCount(2);
+  const libraries = (await detailsOf(app)).map(({ id }) => id);
+  const allowed = (rating_cap: number) =>
+    app.changeAccount(robin, { libraries, rating_cap });
+  expect((await allowed(6)).status).toBeLessThan(300);
+  await expect(films(page)).toHaveText([/Meadow/], { timeout: 15_000 });
+
+  // On the film's page: the answer from before the change comes after the one from after it.
+  expect((await allowed(12)).status).toBeLessThan(300);
+  let count = 0;
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route(`**/v1/titles/${ids["Harbour"]}`, async (route) => {
+    const isFirst = count++ === 0;
+    const answer = await route.fetch();
+    if (isFirst) await held;
+    await route.fulfill({ response: answer });
+  });
+  const asked = page.waitForRequest(`**/v1/titles/${ids["Harbour"]}`);
+  await page.goto(`/film/${ids["Harbour"]}`);
+  await asked;
+  await expect.poll(() => count).toBe(1);
+  expect((await allowed(6)).status).toBeLessThan(300);
+  await expect(title(page)).toHaveText("No such film", { timeout: 15_000 });
+  const late = page.waitForResponse(`**/v1/titles/${ids["Harbour"]}`);
+  free();
+  await late;
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  await expect(title(page)).toHaveText("No such film");
+
+  // The wall still has its name from before the change. The playing page doesn't use that.
+  expect((await allowed(12)).status).toBeLessThan(300);
+  await link(page, "All films").click();
+  await expect(films(page)).toHaveCount(2, { timeout: 15_000 });
+  await link(page, /Harbour/).click();
+  await link(page, "Play").click();
+  await expect(page).toHaveURL(/\/play\//);
+  await page.goBack();
+  await expect(link(page, "Play")).toBeVisible();
+  expect((await allowed(6)).status).toBeLessThan(300);
+  await page.goForward();
+  await expect(problem(page)).toContainText("There is no such title");
+  await expect(page).toHaveTitle("Films - Rustfin");
+});
+
 test("a film says what it is, or why it doesn't play, to an admin and to others", async ({
   page,
   own,
 }) => {
   const app = await begin(own, page);
-  const added = await app.addAccount({ ...ROBIN, role: "regular" });
   const ids = await own.addFilms(app, "Films", [
     {
       name: "The Quiet Harbour",
@@ -373,10 +620,7 @@ test("a film says what it is, or why it doesn't play, to an admin and to others"
       backdrop: "color=white",
     },
   ]);
-  const libraries = (await app.listLibraries()).data as { id: string }[];
-  await app.changeAccount((added.data as { id: string }).id, {
-    libraries: libraries.map(({ id }) => id),
-  } as never);
+  await addRobin(app);
   const address = `/film/${ids["The Quiet Harbour"]}`;
   for (const size of [PHONE, COMPUTER]) {
     await page.setViewportSize(size);
@@ -457,7 +701,22 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await expect(title(page)).toHaveText("Harbour");
   await expect.poll(playing).toEqual([]);
 
+  // Going back from there leads to the wall, and starts nothing again.
+  await page.goBack();
+  await expect(films(page)).toHaveCount(1);
+  await expect(page).toHaveURL("/");
+
   // Also when the tab goes to another page.
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await expect.poll(playing).toHaveLength(1);
+  // Without the film's page before it, the way there takes the place of this one.
+  await back.click();
+  await expect(title(page)).toHaveText("Harbour");
+  await expect.poll(playing).toEqual([]);
+  await page.goBack();
+  await expect(films(page)).toHaveCount(1);
+
   await page.goto(`/play/${ids["Harbour"]}`);
   await expect(video(page)).toHaveJSProperty("readyState", 4);
   await expect.poll(playing).toHaveLength(1);
@@ -474,17 +733,12 @@ test("a pass that ended is renewed without a word, or the page says why it can't
   const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
   await page.goto(`/play/${ids["Harbour"]}`);
   await expect(video(page)).toHaveJSProperty("readyState", 4);
-  const jump = (to: number) =>
-    video(page).evaluate((node: HTMLVideoElement, to) => {
-      node.currentTime = to;
-      void node.play().catch(() => {});
-    }, to);
   /** Makes the browser ask the server again: it may have all of so small a film already. */
   const forget = () =>
     video(page).evaluate((node: HTMLVideoElement) => {
       node.src = `${node.src.split("?")[0]}?${Date.now()}`;
     });
-  await jump(20);
+  await jump(page, 20);
   await expect.poll(() => now(page)).toBeGreaterThan(20.2);
   await video(page).evaluate((node: HTMLVideoElement) => node.pause());
 
@@ -553,50 +807,149 @@ test("a film that can't start says why, and leads back", async ({ page, own }) =
   await expect(video(page)).toHaveJSProperty("readyState", 4);
 });
 
-test("a converted film plays from the server's playlist, jumps, and says why it is converted", async ({
+/**
+ * A film that no browser gets as it is: HEVC with AC-3 in an MKV. The picture is eight stripes, white for the
+ * ones of the second it belongs to as a binary number, the lowest on the left.
+ */
+function filmToConvert(folder: string, seconds: number) {
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, "clock.mkv");
+  const clock = "geq=lum='if(mod(floor(T/pow(2,floor(X/20))),2),235,16)':cb=128:cr=128";
+  runFfmpeg(
+    ...["-f", "lavfi", "-i", `color=s=160x90:r=10:d=${seconds},format=yuv420p,${clock}`],
+    ...["-f", "lavfi", "-i", `sine=d=${seconds}`],
+    ...["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error"],
+    ...["-c:a", "ac3", "-ac", "2", path],
+  );
+  return path;
+}
+
+/** The second that is in the picture right now, and the one that the player says. */
+const seconds = (page: Page) =>
+  video(page).evaluate((node: HTMLVideoElement) => {
+    const canvas = document.createElement("canvas");
+    [canvas.width, canvas.height] = [160, 90];
+    const context = canvas.getContext("2d")!;
+    context.drawImage(node, 0, 0, 160, 90);
+    const isWhite = (stripe: number) => context.getImageData(20 * stripe + 10, 45, 1, 1).data[1]! > 128;
+    const stripes = [0, 1, 2, 3, 4, 5, 6, 7];
+    const shown = stripes.reduce((sum, stripe) => sum + (isWhite(stripe) ? 2 ** stripe : 0), 0);
+    return node.seeking || node.readyState < 2 ? undefined : [shown, Math.floor(node.currentTime)];
+  });
+
+test("a film that has to be converted plays, and lands on the right second after far jumps", async ({
   page,
   own,
 }, { outputDir }) => {
   test.slow();
   const app = await begin(own, page);
-  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
-  // As the server sends it: all of the playlist at once, and parts of 4 seconds.
-  mkdirSync(outputDir, { recursive: true });
-  const inputs = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=60", "-f", "lavfi", "-i", "sine=d=60"];
-  const video264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "40"];
-  const hls = ["-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod", "-start_number", "0"];
-  const parts = ["-hls_segment_filename", join(outputDir, "%d.ts"), join(outputDir, "index.m3u8")];
-  runFfmpeg(...inputs, ...video264, "-c:a", "aac", "-ac", "2", ...hls, ...parts);
-  const reason = "The picture is HEVC, which not every browser plays.";
-  await page.route("**/v1/me/playback", async (route) => {
-    const pass = (await (await route.fetch()).json()) as PlaybackPass;
-    const address = "/s/test/index.m3u8";
-    const reasons = [{ code: "picture_format", message: reason }];
-    await route.fulfill({
-      status: 201,
-      json: { ...pass, address, kind: "hls", way: "both", reasons },
-    });
-  });
-  const asked: string[] = [];
-  await page.route("**/s/test/*", (route) => {
-    const name = new URL(route.request().url()).pathname.split("/").at(-1)!;
-    asked.push(name);
-    const contentType = name.endsWith(".ts") ? "video/mp2t" : "application/vnd.apple.mpegurl";
-    return route.fulfill({ body: readFileSync(join(outputDir, name)), contentType });
-  });
+  const film = { name: "Harbour", file: filmToConvert(outputDir, 240) };
+  const ids = await own.addFilms(app, "Films", [film]);
   await page.goto(`/play/${ids["Harbour"]}`);
-  await expect(video(page)).toHaveJSProperty("readyState", 4, { timeout: 20_000 });
-  expect(Math.round(await video(page).evaluate((node: HTMLVideoElement) => node.duration))).toBe(60);
-  await video(page).evaluate((node: HTMLVideoElement) => {
-    node.currentTime = 50;
-    void node.play().catch(() => {});
-  });
-  await expect.poll(() => now(page), { timeout: 20_000 }).toBeGreaterThan(50.3);
-  expect(asked).toContain("12.ts");
+  // By itself, from the start.
+  await expect.poll(() => now(page), { timeout: 30_000 }).toBeGreaterThan(1);
+  expect(await now(page)).toBeLessThan(30);
+  expect(Math.round(await video(page).evaluate((node: HTMLVideoElement) => node.duration))).toBe(240);
+
+  await video(page).evaluate((node: HTMLVideoElement) => node.pause());
+  // Forward and back, further than the server has converted or still keeps.
+  for (const to of [200, 10, 130, 131, 60]) {
+    await jump(page, to + 0.5);
+    await expect.poll(() => seconds(page), { timeout: 30_000 }).toEqual([to, to]);
+  }
+  await video(page).evaluate((node: HTMLVideoElement) => void node.play());
+  await expect.poll(() => now(page), { timeout: 30_000 }).toBeGreaterThan(62);
+  await video(page).evaluate((node: HTMLVideoElement) => node.pause());
+  const [shown, at] = (await seconds(page))!;
+  expect(Math.abs(shown! - at!)).toBeLessThanOrEqual(1);
 
   await button(page, "Why is it converted?").click();
-  await expect(page.getByText(reason)).toBeVisible();
+  await expect(page.locator(".why li")).toHaveText([/HEVC/, /Dolby Digital/, /MKV/]);
   await expectAccessible(page);
+});
+
+test("above the limit of conversions the page says so, and an admin's stop is said too", async ({
+  page,
+  own,
+  browser,
+}, { outputDir }) => {
+  test.slow();
+  own.settings["RUSTFIN_PLAYBACK__CONVERSIONS"] = "1";
+  await own.startAgain();
+  const app = await begin(own, page);
+  const film = { name: "Harbour", file: filmToConvert(outputDir, 240) };
+  const ids = await own.addFilms(app, "Films", [film]);
+  await addRobin(app);
+  const other = await otherPage(browser, own);
+  await signIn(other, ROBIN);
+  await other.goto(`/play/${ids["Harbour"]}`);
+  await expect.poll(() => now(other), { timeout: 30_000 }).toBeGreaterThan(0.5);
+
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(problem(page)).toHaveText(
+    "This film has to be converted to play here, and the server is converting as many as it can at once. Try again when someone else has stopped.",
+  );
+  await expectAccessible(page);
+  await button(page, "Try again").click();
+  await expect(problem(page)).toContainText("as many as it can");
+
+  // Robin's player hears of it at the next part that it needs.
+  const refused: string[] = [];
+  other.on("response", (answer) => answer.status() === 404 && refused.push(answer.url()));
+  const [playback] = (await app.listPlayback()).data as { id: string }[];
+  await app.stopAnyPlayback(playback!.id);
+  await jump(other, 200);
+  await expect(problem(other)).toHaveText("An admin stopped this film.", { timeout: 30_000 });
+  // And doesn't go on asking for it first.
+  expect(refused).toHaveLength(1);
+
+  await button(page, "Try again").click();
+  await expect.poll(() => now(page), { timeout: 30_000 }).toBeGreaterThan(0.5);
+  await expect(problem(page)).toHaveCount(0);
+  await other.close();
+});
+
+test("a conversion that can't go on says why", async ({ page, own }) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
+  // The server can't be brought to these: a disk that fills up, and FFmpeg failing in the middle of a film.
+  let ended = "conversion_failed";
+  const reasons = ["The picture is HEVC.", "The sound is DTS."];
+  await page.route("**/v1/me/playback", async (route) => {
+    const pass = (await (await route.fetch()).json()) as PlaybackPass;
+    await route.fulfill({
+      status: 201,
+      json: {
+        ...pass,
+        address: "/s/test/index.m3u8",
+        kind: "hls",
+        way: "both",
+        // The API doesn't promise that a code comes only once.
+        reasons: reasons.map((message) => ({ code: "picture_format", message })),
+      },
+    });
+  });
+  await page.route("**/v1/me/playback/*", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({ json: { ...(await (await route.fetch()).json()), ended } });
+  });
+  const free = await hold(page, "**/s/test/*");
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await expect(page.getByText("Converting the first part.")).toBeVisible();
+  await button(page, "Why is it converted?").click();
+  await expect(page.locator(".why li")).toHaveText(reasons);
+  await page.keyboard.press("Escape");
+  free();
+  await expect(problem(page)).toHaveText(
+    "The server can't convert this film any further. Its file may be damaged at this place.",
+  );
+  await expectAccessible(page);
+  ended = "disk_full";
+  await button(page, "Try again").click();
+  await expect(problem(page)).toHaveText(
+    "The server can't convert the rest of this film, because its disk is full. An admin has to make room.",
+  );
+  await expect(button(page, "Try again")).toBeFocused();
 });
 
 test("the start page is small, and only playing a converted film loads the player for it", async ({
@@ -636,10 +989,13 @@ test("a library's folders are confirmed, emptied and left out, each by its own b
   await button(page, "Continue").click();
   await expect(page.getByText("Files: 1")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Films", exact: true })).toBeFocused();
+  await lookedThrough(app);
 
-  own.change((db) => db.run("UPDATE library_folders SET offline_since = 1"));
-  await page.reload();
+  const [{ folders }] = (await detailsOf(app)) as [LibraryDetails];
+  for (const file of readdirSync(folders[0]!.path)) rmSync(join(folders[0]!.path, file));
+  await button(page, "Look again through Films").click();
   await expect(page.getByText("Not reachable, or suddenly empty.")).toBeVisible();
+  await expect(page.getByText("Films: 1")).toBeVisible();
   await page.getByRole("button", { name: /^It really is empty: / }).click();
   await expect(page.getByRole("dialog")).toContainText("within 90 days");
   await expectAccessible(page);
@@ -657,6 +1013,39 @@ test("a library's folders are confirmed, emptied and left out, each by its own b
   await button(page, "Remove").click();
   await expect(page.getByRole("heading", { name: "Old films", exact: true })).toHaveCount(0);
   await expect(button(page, "Add a library")).toBeFocused();
+});
+
+test("the page of the libraries only says what an owner doesn't know yet", async ({ page, own }) => {
+  const app = await begin(own, page);
+  await own.addFilms(app, "Films", [{ name: "Harbour" }, { name: "Broken", isBroken: true }]);
+  let has_key = false;
+  await page.route("**/v1/tmdb", (route) => route.fulfill({ json: { has_key, problem: null } }));
+  await page.goto("/libraries");
+  await expect(page.getByText("Films: 2")).toBeVisible();
+  await expect(page.getByText("Files that can't be read: 1")).toBeVisible();
+  // Without a key no film has information, and this says what to do.
+  await expect(page.getByText("With a free key from TMDb")).toBeVisible();
+  await expect(page.getByText("Without information from TMDb")).toHaveCount(0);
+  has_key = true;
+  await page.reload();
+  await expect(page.getByText("Without information from TMDb: 2")).toBeVisible();
+  await expect(page.getByText("in the file's name, such as")).toBeVisible();
+  await expectAccessible(page);
+
+  // Nothing about a library that nobody looked through yet, but that its turn comes.
+  await page.route("**/v1/libraries/details", async (route) => {
+    const libraries = (await (await route.fetch()).json()) as LibraryDetails[];
+    const none = { films: 0, unmatched: 0, broken: 0, looked_at: null, looking: null };
+    const json = libraries.map((library) => ({
+      ...library,
+      ...none,
+      folders: library.folders.map((folder) => ({ ...folder, files: 0 })),
+    }));
+    await route.fulfill({ json });
+  });
+  await page.reload();
+  await expect(page.getByText("The server looks through it soon.")).toBeVisible();
+  await expect(page.getByText(/Films: |Files: /)).toHaveCount(0);
 });
 
 test("the key for TMDb is saved or refused, and never shown again", async ({ page, own }) => {
@@ -722,6 +1111,7 @@ for (const [size, layout] of [
     const ids = await own.addFilms(app, "Films", [
       { name: long, year: 2001, poster: PICTURE, backdrop: PICTURE },
       { name: "w".repeat(60) },
+      { name: "Broken", isBroken: true },
     ]);
     await page.setViewportSize(size);
     const check = async () => {
@@ -734,7 +1124,7 @@ for (const [size, layout] of [
       }
     };
     await page.goto(`/?layout=${layout}`);
-    await expect(films(page)).toHaveCount(2);
+    await expect(films(page)).toHaveCount(3);
     await check();
     await page.getByRole("button", { name: "Menu" }).click();
     await check();

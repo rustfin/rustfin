@@ -1,7 +1,7 @@
 // The films on the wall and where someone was in them. It outlives the screen, so the way back from a film is short.
 import { background, type TitleInList } from "@rustfin/toolkit";
 import { type Problem, refusalOf } from "../problem.ts";
-import { ask } from "../session.svelte.ts";
+import { ask, forgetWithThem } from "../session.svelte.ts";
 
 const FIRST_PAGE = 100;
 const LONGEST_PAGE = 200;
@@ -20,6 +20,7 @@ class Wall {
   /** Where the next page starts. None: that was all. Undefined: nothing came yet. */
   next = $state.raw<string | null>();
   problem = $state.raw<Problem>();
+  /** What these were found with. The next search has its own films only once they are here. */
   search = $state.raw("");
 
   /** The first film in sight, and how far the page was scrolled past its top. None: the page was at its start. */
@@ -30,7 +31,8 @@ class Wall {
   columns = $state(0);
   rowHeight = $state(0);
 
-  #viewer: string | undefined;
+  #search = "";
+  /** None: nobody looked at them yet. */
   #version: number | undefined;
   #turn = 0;
   #isBusy = false;
@@ -39,15 +41,27 @@ class Wall {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #notBefore = 0;
 
-  /** Shows these films to this person, and keeps nothing of anyone else. */
-  open(viewer: string, search: string, version: number) {
-    if (viewer === this.#viewer && search === this.search) return this.follow(version);
-    if (viewer !== this.#viewer) {
-      this.titles = [];
-      this.next = undefined;
-    }
-    this.#viewer = viewer;
-    this.search = search;
+  /** Lets go of everything. Also of answers that are on their way. */
+  forget() {
+    this.#turn += 1;
+    clearTimeout(this.#timer);
+    this.#isBusy = this.#isOld = false;
+    this.#notBefore = 0;
+    this.#version = this.place = this.opened = undefined;
+    this.#clear();
+  }
+
+  #clear() {
+    this.titles = [];
+    this.next = this.problem = undefined;
+  }
+
+  /** Shows these films. */
+  open(search: string, version: number) {
+    if (this.#version !== undefined && search === this.#search) return this.follow(version);
+    // Until the answer comes nobody knows whether there are any.
+    if (!this.titles.length) this.#clear();
+    this.#search = search;
     this.#version = version;
     this.place = this.opened = undefined;
     void this.#load({ count: FIRST_PAGE, isFresh: true });
@@ -87,7 +101,7 @@ class Wall {
     clearTimeout(this.#timer);
     this.#isBusy = true;
     if (isFresh) this.#isOld = false;
-    const { search } = this;
+    const search = this.#search;
     let titles = isFresh ? [] : this.titles;
     let next = isFresh ? undefined : this.next;
     let pages = 0;
@@ -112,10 +126,13 @@ class Wall {
     // What is on the screen stays there while the server is away.
     if (problem && options && problem.code === "no_answer") return;
     this.problem = problem;
-    if (problem && (!isFresh || problem.code === "no_answer")) return;
+    const isSame = search === this.search;
+    this.search = search;
+    if (problem && isSame && (!isFresh || problem.code === "no_answer")) return;
     this.titles = titles;
     this.next = problem ? null : next;
   }
 }
 
 export const wall = new Wall();
+forgetWithThem(() => wall.forget());

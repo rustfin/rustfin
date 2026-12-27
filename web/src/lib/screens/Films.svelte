@@ -3,7 +3,7 @@
   import type { LibraryDetails } from "@rustfin/toolkit";
   import { tick, untrack } from "svelte";
   import { innerHeight } from "svelte/reactivity/window";
-  import { afterNavigate, goto } from "$app/navigation";
+  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
   import Tile from "../films/Tile.svelte";
@@ -38,9 +38,8 @@
   );
 
   $effect(() => {
-    const viewer = me && `${me.id} ${session.me?.switch_number}`;
     const [search, version] = [asked(), session.titlesVersion];
-    if (viewer) untrack(() => wall.open(viewer, search, version));
+    if (me) untrack(() => wall.open(search, version));
   });
 
   function type() {
@@ -59,6 +58,10 @@
       reset: false,
     });
   }
+
+  // What was typed a moment ago must not lead back here from the page that someone goes to.
+  beforeNavigate(() => clearTimeout(typing));
+  $effect(() => () => clearTimeout(typing));
 
   // Only the rows around what is in sight are on the page, or 10,000 films would make a phone stutter.
   let list = $state<HTMLElement>();
@@ -179,7 +182,7 @@
       return { title: m.films_none(), text: m.films_none_text({ search: wall.search }) };
     }
     if (me?.role !== "admin") return { title: m.films_nothing(), text: m.films_nothing_text() };
-    if (!libraries.data) return;
+    if (!libraries.data) return libraries.problem && { problem: libraries.problem };
     if (looking) return { title: m.films_looking_title(), text: looking, isMoving: true };
     if (libraries.data.length) {
       const text = isLeftOut ? m.films_left_out() : m.films_not_found();
@@ -224,6 +227,8 @@
         <p>{m.account_who_household({ name: session.me.household.name })}</p>
       {/if}
     </div>
+  {:else if empty?.problem}
+    {@render failed(empty.problem.message, () => libraries.load())}
   {:else if empty}
     <div class="empty">
       <h1>{empty.title}</h1>
@@ -233,10 +238,7 @@
       {#if wall.search}<a class="quiet" href="/">{m.films_all()}</a>{/if}
     </div>
   {:else if wall.problem && wall.titles.length === 0}
-    <div class="empty">
-      <h1>{m.films_problem()}</h1>
-      <TryAgain message={wall.problem.message} again={() => wall.again()} />
-    </div>
+    {@render failed(wall.problem.message, () => wall.again())}
   {:else}
     <h1 class="unseen">{m.films_title()}</h1>
     <p class="unseen" role="status">
@@ -271,6 +273,13 @@
     {#if !session.isLost}<Notice text={looking} />{/if}
   {/if}
 </Frame>
+
+{#snippet failed(message: string, again: () => Promise<void>)}
+  <div class="empty">
+    <h1>{m.films_problem()}</h1>
+    <TryAgain {message} {again} />
+  </div>
+{/snippet}
 
 <style>
   ul {
