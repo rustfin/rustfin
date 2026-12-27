@@ -2,10 +2,9 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { m } from "#messages";
-  import Dialog from "../Dialog.svelte";
   import Frame from "../Frame.svelte";
+  import AddLibrary from "../libraries/AddLibrary.svelte";
   import Library from "../libraries/Library.svelte";
-  import LibraryForm from "../libraries/LibraryForm.svelte";
   import TmdbKey from "../libraries/TmdbKey.svelte";
   import { ask, Loaded } from "../session.svelte.ts";
   import TopBar from "../TopBar.svelte";
@@ -54,15 +53,12 @@
   {/if}
 </Frame>
 
-<Dialog isOpen={isAdding} title={m.library_add()} isCalm onclose={() => (isAdding = false)}>
-  <LibraryForm
-    onsaved={() => libraries.load()}
-    close={(name) => {
-      isAdding = false;
-      if (name) said = m.library_added({ name });
-    }}
-  />
-</Dialog>
+<AddLibrary
+  bind:isOpen={isAdding}
+  isFirst={libraries.data?.length === 0}
+  onsaved={() => libraries.load()}
+  onadded={(name) => (said = m.library_added({ name }))}
+/>
 
 <style>
   button {

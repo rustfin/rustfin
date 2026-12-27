@@ -39,12 +39,17 @@
     border-radius: var(--rf-radius);
   }
 
+  /* Safari gives it the focus when a dialog over it closes, and says so with a frame around everything. */
+  dialog,
+  h2 {
+    outline: none;
+  }
+
   dialog::backdrop {
     background: var(--rf-backdrop);
   }
 
   h2 {
     margin-bottom: var(--rf-space-s);
-    outline: none;
   }
 </style>

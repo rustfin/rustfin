@@ -128,6 +128,12 @@ async function addFolder(page: Page, folder: string) {
   await expect(picker).toBeHidden();
 }
 
+/** On a slow machine WebKit plays long before it says 4, which is only its guess that it never has to wait. */
+const canPlay = (page: Page) =>
+  expect
+    .poll(() => video(page).evaluate((node: HTMLVideoElement) => node.readyState))
+    .toBeGreaterThanOrEqual(3);
+
 const jump = (page: Page, to: number) =>
   video(page).evaluate((node: HTMLVideoElement, to) => void (node.currentTime = to), to);
 
@@ -140,10 +146,8 @@ test("a new server says what to do first, and an admin adds a folder with films"
   await page.goto("/");
   await expect(title(page)).toHaveText("Add your films");
   await expectAccessible(page);
-  await link(page, "Add a library").click();
-  await expect(title(page)).toHaveText("Libraries");
   await button(page, "Add a library").click();
-  await field(page, "Name").fill("Films");
+  await expect(field(page, "Name")).toHaveValue("Films");
   await button(page, "Add").click();
   await expect(problem(page)).toHaveText("Choose at least one folder.");
 
@@ -191,7 +195,9 @@ test("a new server says what to do first, and an admin adds a folder with films"
   await expect(path).toHaveValue(join(own.media, "one & two"));
   await picker.getByRole("button", { name: "Use this folder" }).click();
   await button(page, "Add").click();
-  await expect(page.getByText("Films is added.")).toBeVisible();
+  // Without a key the next thing to do is there.
+  await expect(title(page)).toHaveText("Libraries");
+  await expect(button(page, "Add your key")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Films", exact: true })).toBeVisible();
   await expect(page.getByText(join(own.media, "one & two"))).toBeVisible();
 
@@ -368,6 +374,13 @@ test("the search finds a film, stays on the way back, and the last thing typed c
   await expect(films(page)).toHaveText([/film 00012/]);
   await expect(page.locator("nav")).toBeVisible();
   await page.keyboard.press("Escape");
+  await button(page, "Clear the search").click();
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await expect(page).toHaveURL("/");
+  await expect(button(page, "Clear the search")).toHaveCount(0);
+  await search.fill("00012");
+  await expect(films(page)).toHaveText([/film 00012/]);
   const answered = page.waitForResponse("**/v1/titles?*search=slow*");
   free();
   await answered;
@@ -518,7 +531,7 @@ for (const where of ["film", "play"]) {
     await link(page, /Not for Robin/).click();
     if (where === "play") {
       await link(page, "Play").click();
-      await expect(video(page)).toHaveJSProperty("readyState", 4);
+      await canPlay(page);
     }
     await expect(page).toHaveTitle("Not for Robin - Rustfin");
 
@@ -572,7 +585,7 @@ test("whoever signs in next starts on the wall, and the same person where they w
     for (const who of [ROBIN, ALEX]) {
       await comeBack(page);
       await page.goto(address);
-      if (address === play) await expect(video(page)).toHaveJSProperty("readyState", 4);
+      if (address === play) await canPlay(page);
       else await expect(films(page)).toHaveCount(1);
       await signOutOthers(app);
       await expect(title(page)).toHaveText("Sign in", { timeout: 15_000 });
@@ -585,7 +598,7 @@ test("whoever signs in next starts on the wall, and the same person where they w
         await expect(films(page)).toHaveCount(2);
         expect(started).toEqual([]);
         await expect(page.getByRole("searchbox")).toHaveValue("");
-      } else if (address === play) await expect(video(page)).toHaveJSProperty("readyState", 4);
+      } else if (address === play) await canPlay(page);
     }
   }
 
@@ -602,7 +615,7 @@ test("whoever signs in next starts on the wall, and the same person where they w
 
   // In another tab, which has the same cookie.
   await page.goto(play);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   started.length = 0;
   await signIn(page);
   await own.startAgain();
@@ -809,7 +822,7 @@ test("what someone may not see any more goes at once, also when the server is sl
 
   // While it plays, and the browser has all of it already. The first question about the film gets no answer.
   await page.goto(`/play/${ids["Harbour"]}`);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   await page.route("**/v1/titles/*", (route) => route.abort());
   await allow({ rating_cap: 6 });
   await expect(page).toHaveTitle("Films - Rustfin");
@@ -861,12 +874,12 @@ test("another film at the same kind of address is another page", async ({ page, 
   await expect(title(page)).toHaveText("Harbour");
 
   await page.goto(`/play/${ids["Harbour"]}`);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   await expect.poll(playing).toEqual([ids["Harbour"]]);
   await go(`/play/${ids["Meadow"]}`);
   await expect(page).toHaveTitle("Meadow - Rustfin");
   await expect.poll(playing).toEqual([ids["Meadow"]]);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
 });
 
 test("a film says what it is, or why it doesn't play, to an admin and to others", async ({
@@ -989,7 +1002,7 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
 
   // Also when the tab goes to another page.
   await page.goto(`/play/${ids["Harbour"]}`);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   await expect.poll(playing).toHaveLength(1);
   // Without the film's page before it, the way there takes the place of this one.
   await back.click();
@@ -999,7 +1012,7 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await expect(films(page)).toHaveCount(1);
 
   await page.goto(`/play/${ids["Harbour"]}`);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   await expect.poll(playing).toHaveLength(1);
   await page.goto("about:blank");
   await expect.poll(playing).toEqual([]);
@@ -1033,7 +1046,7 @@ test("every way back leads to where someone was, with what they searched for", a
   await expect(films(page)).toHaveCount(1);
   await films(page).click();
   await link(page, "Play").click();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   // Here, because Firefox only allows it as long as no other tab was opened, which the check for accessibility does.
   await video(page).focus();
   const isFull = () => page.evaluate(() => document.fullscreenElement?.tagName);
@@ -1066,7 +1079,7 @@ test("a pass that ended is renewed without a word, or the page says why it can't
   const app = await begin(own, page);
   const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
   await page.goto(`/play/${ids["Harbour"]}`);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   /** Makes the browser ask the server again: it may have all of so small a film already. */
   const forget = () =>
     video(page).evaluate((node: HTMLVideoElement) => {
@@ -1080,7 +1093,7 @@ test("a pass that ended is renewed without a word, or the page says why it can't
   own.change((db) => db.run("UPDATE playbacks SET pass_made_at = 0"));
   await forget();
   expect((await renewed).status()).toBe(200);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   expect(await now(page)).toBeGreaterThan(20);
   expect(await now(page)).toBeLessThan(21);
 
@@ -1095,7 +1108,7 @@ test("a pass that ended is renewed without a word, or the page says why it can't
   await expectAccessible(page);
   own.change((db) => db.run("UPDATE titles SET missing_since = NULL WHERE id = ?", [title_id]));
   await button(page, "Try again").click();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   expect(await now(page)).toBeGreaterThan(20);
 
   const [playback] = (await app.listPlayback()).data as { id: string }[];
@@ -1103,7 +1116,7 @@ test("a pass that ended is renewed without a word, or the page says why it can't
   await forget();
   await expect(problem(page)).toHaveText("An admin stopped this film.");
   await button(page, "Go on from here").click();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   expect(await now(page)).toBeGreaterThan(20);
 
   // The server says that all is well, and the player still fails: once more, and then it says so.
@@ -1115,7 +1128,7 @@ test("a pass that ended is renewed without a word, or the page says why it can't
   );
   await page.unroute("**/s/*/video*");
   await button(page, "Try again").click();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
 
   // The same when the connection was gone for the server's answer too.
   await page.route("**/s/*/video*", (route) => route.abort());
@@ -1125,7 +1138,7 @@ test("a pass that ended is renewed without a word, or the page says why it can't
   await page.unroute("**/s/*/video*");
   await page.unroute("**/v1/me/playback/*");
   await button(page, "Try again").click();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
 });
 
 test("a film that can't start says why, and leads back", async ({ page, own }) => {
@@ -1149,7 +1162,7 @@ test("a film that can't start says why, and leads back", async ({ page, own }) =
   await expect(problem(page)).toHaveText(message);
   await page.unroute("**/v1/me/playback");
   await button(page, "Try again").click();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
 });
 
 /**
@@ -1277,7 +1290,7 @@ test("nothing plays after someone has left, whatever comes back late", async ({ 
 
   // While the new pass is on its way.
   await page.goto(`/play/${ids["Harbour"]}`);
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   let free = () => {};
   const held = new Promise<void>((resolve) => (free = resolve));
   await page.route("**/v1/me/playback/*/pass", async (route) => {
@@ -1352,7 +1365,7 @@ test("without the script that plays converted films the page says so, and can tr
   await page.unroute("**/*.js");
   await page.unroute("**/v1/me/playback");
   await button(page, "Try again").click();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
 });
 
 test("when a part can't be converted right now the page says why, and can try again", async ({
@@ -1670,6 +1683,14 @@ test("the form of a library brings up no keyboard, and its folders fit in a low 
   }
   await picker.evaluate((node) => node.scrollTo(0, 0));
   await expect.poll(() => isSeen(list)).toBe(true);
+
+  // Nor does it stay over what a search has found.
+  await page.goto("/");
+  const search = page.getByRole("searchbox");
+  await search.fill("harb");
+  await search.press("Enter");
+  await expect(title(page)).toHaveText("Nothing found");
+  await expect(search).not.toBeFocused();
 });
 
 test("the page of the libraries only says what an owner doesn't know yet", async ({ page, own }) => {
@@ -1684,6 +1705,7 @@ test("the page of the libraries only says what an owner doesn't know yet", async
   await expect(page.getByText("With a free key from TMDB")).toBeVisible();
   await expect(page.getByText("Without information from TMDB")).toHaveCount(0);
   has_key = true;
+  own.change((db) => db.run("UPDATE titles SET tmdb_at = 1"));
   await page.reload();
   await expect(page.getByText("Without information from TMDB: 2")).toBeVisible();
   await expect(page.getByText("in the file's name, such as")).toBeVisible();
@@ -1947,7 +1969,7 @@ test("with a remote a film is a few presses away", async ({ page, own }) => {
   await link(page, "Play").focus();
   await page.keyboard.press("Enter");
   await expect(video(page)).toBeFocused();
-  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  await canPlay(page);
   await video(page).evaluate((node: HTMLVideoElement) => node.pause());
   const before = await now(page);
   await page.keyboard.press("ArrowRight");

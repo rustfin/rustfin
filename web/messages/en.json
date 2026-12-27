@@ -149,6 +149,7 @@
   "menu_note": "Something needs a look.",
   "films_title": "Films",
   "films_search": "Search films",
+  "films_search_clear": "Clear the search",
   "films_looking": "Looking through your folders. Files done so far: {count}.",
   "films_looking_title": "Looking for your films",
   "films_none": "Nothing found",
@@ -162,7 +163,6 @@
   "films_go_libraries": "Go to your libraries",
   "films_start": "Add your films",
   "films_start_text": "Choose the folder they are in. The server only reads it, and changes nothing there.",
-  "films_add": "Add a library",
   "films_problem": "Your films didn't load",
 
   "film_back": "All films",

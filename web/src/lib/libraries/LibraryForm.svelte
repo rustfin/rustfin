@@ -12,17 +12,20 @@
   type Props = {
     /** The one to change. None: a new one. */
     library?: LibraryDetails;
+    /** The name that is there already, to change or keep. */
+    suggested?: string;
     onsaved: () => Promise<unknown>;
     /** With the name of the library, once that is saved. */
     close: (saved?: string) => unknown;
   };
-  let { library, onsaved, close }: Props = $props();
+  let { library, suggested = "", onsaved, close }: Props = $props();
 
   const id = $props.id();
   const closeSaved = ifStillOpen((name: string) => close(name));
   // svelte-ignore state_referenced_locally (typing must not be lost when the library is loaded again)
   const nameBefore = library?.name ?? "";
-  let name = $state(nameBefore);
+  // svelte-ignore state_referenced_locally (as above)
+  let name = $state(nameBefore || suggested);
   // Only what was changed here, or saving would take back what another admin does in the meantime.
   let added = $state<string[]>([]);
   let leftOut = $state<string[]>([]);

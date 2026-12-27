@@ -10,6 +10,7 @@
   import { wall } from "../films/wall.svelte.ts";
   import Frame from "../Frame.svelte";
   import { isTv } from "../layout.ts";
+  import AddLibrary from "../libraries/AddLibrary.svelte";
   import Moving from "../Moving.svelte";
   import Notice from "../Notice.svelte";
   import { ask, Loaded, session } from "../session.svelte.ts";
@@ -19,6 +20,7 @@
   /** The search is in the address, so it is still there on the way back. */
   const asked = () => page.url.searchParams.get("search") ?? "";
   let text = $state(asked());
+  let field = $state<HTMLInputElement>();
   let typing: ReturnType<typeof setTimeout> | undefined;
 
   let me = $derived(session.me?.account);
@@ -57,6 +59,19 @@
       replace: true,
       reset: false,
     });
+  }
+
+  function submit(event: SubmitEvent) {
+    event.preventDefault();
+    find();
+    // So the keyboard goes, which covers half of what was found.
+    if (matchMedia("(pointer: coarse)").matches) field?.blur();
+  }
+
+  function clear() {
+    text = "";
+    find();
+    field?.focus();
   }
 
   // What was typed a moment ago must not lead back here from the page that someone goes to.
@@ -188,8 +203,16 @@
       const text = isLeftOut ? m.films_left_out() : m.films_not_found();
       return { title: m.films_nothing(), text, link: m.films_go_libraries() };
     }
-    return { title: m.films_start(), text: m.films_start_text(), link: m.films_add() };
+    return { title: m.films_start(), text: m.films_start_text(), isNew: true };
   });
+
+  let isAdding = $state(false);
+
+  /** The films come in here. But without a key they have no posters, and the page that asks for one is another. */
+  async function added() {
+    const { has_key } = await ask((client) => client.getTmdb());
+    if (!has_key) await goto("/libraries");
+  }
 </script>
 
 <svelte:window onscroll={scroll} />
@@ -197,13 +220,7 @@
 <Frame title={m.films_title()} isFull>
   {#snippet bar()}
     <TopBar isSticky note={isLeftOut ? m.libraries_note() : ""}>
-      <form
-        role="search"
-        onsubmit={(event) => {
-          event.preventDefault();
-          find();
-        }}
-      >
+      <form role="search" onsubmit={submit}>
         <input
           type="search"
           name="search"
@@ -213,9 +230,15 @@
           autocapitalize="none"
           spellcheck="false"
           enterkeyhint="search"
+          bind:this={field}
           bind:value={text}
           oninput={type}
         />
+        {#if text}
+          <button type="button" aria-label={m.films_search_clear()} onclick={clear}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" /></svg>
+          </button>
+        {/if}
       </form>
     </TopBar>
   {/snippet}
@@ -235,6 +258,9 @@
       <p role="status">{empty.text}</p>
       {#if empty.isMoving}<Moving />{/if}
       {#if empty.link}<a class="button" href="/libraries">{empty.link}</a>{/if}
+      {#if empty.isNew}
+        <button type="button" onclick={() => (isAdding = true)}>{m.library_add()}</button>
+      {/if}
       {#if wall.search}<a class="quiet" href="/">{m.films_all()}</a>{/if}
     </div>
   {:else if wall.problem && wall.titles.length === 0}
@@ -274,6 +300,10 @@
   {/if}
 </Frame>
 
+{#if me?.role === "admin"}
+  <AddLibrary bind:isOpen={isAdding} isFirst onsaved={() => libraries.load()} onadded={added} />
+{/if}
+
 {#snippet failed(message: string, again: () => Promise<void>)}
   <div class="empty">
     <h1>{m.films_problem()}</h1>
@@ -308,8 +338,40 @@
     content: "";
   }
 
+  form {
+    position: relative;
+  }
+
   input {
+    padding-right: var(--rf-target);
     border-radius: var(--rf-radius-button);
+  }
+
+  /* Not every browser has one, so all get the same. */
+  input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  form button {
+    position: absolute;
+    inset: 0 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: var(--rf-target);
+    min-height: 0;
+    padding: 0;
+    color: var(--rf-quiet);
+    background: none;
+    border: 0;
+  }
+
+  svg {
+    width: 1.25rem;
+    height: 1.25rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
   }
 
   input::placeholder {
