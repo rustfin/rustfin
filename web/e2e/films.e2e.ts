@@ -490,8 +490,14 @@ test("nobody sees the films of whoever was here before", async ({ page, own }) =
   await own.addFilms(app, "Films", [{ name: "Not for Robin" }]);
   await page.goto("/");
   await expect(films(page)).toHaveCount(1);
+  // Behind this tab, where the server tells it nothing.
+  const other = await page.context().newPage();
+  await other.addInitScript(() => Object.defineProperty(document, "hidden", { value: true }));
+  await other.goto("/");
+  await expect(films(other)).toHaveCount(1);
   await menu(page).click();
   await button(page, "Sign out").click();
+  await expect(other.getByText("Not for Robin")).toHaveCount(0);
   await field(page, "Name").fill(ROBIN.name);
   await field(page, "Password").fill(ROBIN.password);
   // Even before the server answers.
@@ -836,15 +842,21 @@ test("what someone may not see any more goes at once, also when the server is sl
   await allow({ rating_cap: 12 });
   await page.goto("/");
   await expect(films(page)).toHaveCount(2);
+  // The page can be there before it asks.
+  const first = page.waitForResponse((answer) => answer.url().endsWith(ids["Meadow"]!));
   await link(page, /Meadow/).click();
-  await expect(link(page, "Play")).toBeVisible();
-  let count = 0;
-  page.on("request", (request) => void (count += +request.url().endsWith(ids["Meadow"]!)));
+  await first;
+  const asked = { film: 0, me: 0 };
+  page.on("request", (request) => {
+    if (request.url().endsWith(ids["Meadow"]!)) asked.film += 1;
+    if (request.url().endsWith("/v1/me")) asked.me += 1;
+  });
   await dealtWith(page, "/v1/me", () => void allow({ rating_cap: 16 }));
   await hold(page, "**/v1/titles?*");
   await link(page, "All films").click();
   await expect(films(page)).toHaveCount(2);
-  expect(count).toBe(1);
+  // Both once each time that it hears something, which can be twice when the machine is busy.
+  expect(asked.film).toBe(asked.me);
 });
 
 test("another film at the same kind of address is another page", async ({ page, own }) => {

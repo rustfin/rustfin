@@ -64,6 +64,19 @@ function forgetAll() {
   for (const forget of forgets) forget();
 }
 
+/**
+ * The other tabs of this browser, which have the same sign-in. One that isn't in front hears nothing from the
+ * server, and would show the films of whoever was here for a moment when someone else gets to it.
+ */
+const otherTabs = new BroadcastChannel("someone came or went");
+const tellOtherTabs = () => otherTabs.postMessage(null);
+otherTabs.onmessage = () => {
+  if (!me) return;
+  forgetAll();
+  reload();
+  void lookWhoIsHere();
+};
+
 type Reply = { status: number; data: unknown; headers: Headers };
 type Call<R> = (client: Client) => Promise<R>;
 type Good<R> = Extract<R, { status: 200 | 201 | 204 }> extends { data: infer Data } ? Data : never;
@@ -253,6 +266,7 @@ function end() {
 /** The server doesn't know this sign-in any more. */
 async function signedOut() {
   end();
+  tellOtherTabs();
   wasSignedOut = true;
   await goto(signInAddress(location.pathname + location.search + location.hash));
 }
@@ -264,6 +278,7 @@ type Asked = Pick<URLSearchParams, "get">;
 export async function enter(who: Promise<Me>, asked: Asked = new URLSearchParams()) {
   const here = await who;
   begin(here);
+  tellOtherTabs();
   // It refuses an address no page has, such as one from before an update.
   await goto(nextFor(here, asked)).catch(() => goto(START));
 }
@@ -271,6 +286,7 @@ export async function enter(who: Promise<Me>, asked: Asked = new URLSearchParams
 export async function signOut() {
   await ask((client) => client.signOut());
   end();
+  tellOtherTabs();
   await goto("/sign-in");
 }
 

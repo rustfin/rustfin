@@ -211,10 +211,20 @@ test("the client goes on with every answer that says who is there", async () => 
   let refuse = () => {};
   const presses = counter();
   const sent: (string | null)[] = [];
+  let isSlow = false;
+  let answer = () => {};
+  const questions = counter();
   const standIn = Bun.serve({
     port: 0,
     fetch(request) {
       sent.push(request.headers.get("rustfin-switch-number"));
+      if (isSlow && request.url.endsWith("/v1/me")) {
+        const who = Response.json({ switch_number: number });
+        return new Promise<Response>((resolve) => {
+          answer = () => resolve(who);
+          questions.count();
+        });
+      }
       if (request.url.endsWith("/v1/libraries")) {
         const refusal = Response.json({ error: "profile_changed" }, { status: 403 });
         return new Promise<Response>((resolve) => {
@@ -242,6 +252,18 @@ test("the client goes on with every answer that says who is there", async () => 
       expect([name, sent.at(-1)!]).toEqual([name, expected]);
     }
   }
+
+  // Asked before someone else came, and answered after it.
+  isSlow = true;
+  const question = client.getMe();
+  await questions.reaches(1);
+  number += 1;
+  await client.signIn({ name: "robin", password: "" });
+  answer();
+  await question;
+  await client.getServer();
+  expect(sent.at(-1)).toBe(String(number));
+  isSlow = false;
 
   // Sent before the app knew who is there now, and refused after it.
   for (const isLate of [true, false]) {
