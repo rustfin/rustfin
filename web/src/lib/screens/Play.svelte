@@ -130,7 +130,9 @@
   /** From here on the keys are for the film, unless someone is at a button already. */
   function ready() {
     isReady = true;
-    if (isTv() || document.activeElement === document.body) video.focus({ preventScroll: true });
+    if (!isTv() && document.activeElement !== document.body) return;
+    // Nobody asked for a frame around the film. The TV layout shows it all the same.
+    video.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
   }
 
   function remember() {
@@ -269,7 +271,7 @@
   }
 
   .panel .quiet {
-    justify-self: center;
+    justify-self: start;
   }
 
   /* Over the player, whose own button has to work when a browser wants a press first. */

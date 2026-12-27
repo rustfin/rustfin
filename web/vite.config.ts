@@ -5,6 +5,12 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  // What screens share comes in one piece. On a slow phone, thirty files of a kilobyte take half a second more.
+  build: {
+    rolldownOptions: {
+      output: { codeSplitting: { groups: [{ name: "shared", test: /\/web\/src\//, minShareCount: 2 }] } },
+    },
+  },
   // For `bun run dev`: the pages ask the server for everything.
   server: { proxy: { "/v1": "http://localhost:8420", "/s/": "http://localhost:8420" } },
   plugins: [

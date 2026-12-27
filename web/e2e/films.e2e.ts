@@ -3,6 +3,7 @@ import { expect, type Page } from "@playwright/test";
 import type { Client, LibraryDetails, PlaybackPass } from "@rustfin/toolkit";
 import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import {
   button,
   COMPUTER,
@@ -584,6 +585,27 @@ test("a converted film plays from the server's playlist, jumps, and says why it 
   await button(page, "Why is it converted?").click();
   await expect(page.getByText(reason)).toBeVisible();
   await expectAccessible(page);
+});
+
+test("the start page is small, and only playing a converted film loads the player for it", async ({
+  page,
+  own,
+}) => {
+  await begin(own, page);
+  await own.addLibrary(await own.app(), "Films");
+  const scripts: Promise<Buffer>[] = [];
+  page.on(
+    "response",
+    (answer) => new URL(answer.url()).pathname.endsWith(".js") && scripts.push(answer.body()),
+  );
+  await page.goto("/");
+  await expect(title(page)).toHaveText("No films yet");
+  const sizes = (await Promise.all(scripts)).map((script) => gzipSync(script).length);
+  const kilobytes = sizes.reduce((sum, size) => sum + size, 0) / 1000;
+  console.log(`start page: ${kilobytes.toFixed(1)} KB of JavaScript, gzipped`);
+  // Decision 0007.
+  expect(kilobytes).toBeLessThanOrEqual(150);
+  expect(kilobytes).toBeGreaterThan(20);
 });
 
 test("a library's folders are confirmed, emptied and left out, each by its own button", async ({

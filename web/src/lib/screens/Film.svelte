@@ -163,6 +163,11 @@
     color: var(--rf-quiet);
   }
 
+  /* Quiet words would be too faint over a bright picture. */
+  .hasBackdrop .facts {
+    color: inherit;
+  }
+
   .play {
     gap: var(--rf-space-s);
     width: 100%;
