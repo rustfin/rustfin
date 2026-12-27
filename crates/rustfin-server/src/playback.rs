@@ -291,6 +291,7 @@ async fn part(
 ) -> Result<Response, Failure> {
     let number = name.strip_suffix(".ts").and_then(|n| n.parse().ok());
     let number: usize = number.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
+    let request_number = app.conversions.new_request();
     let pass: TokenHash = Sha256::digest(pass).into();
     let not_now = || Failure::from(ErrorCode::ServiceUnavailable);
     let ready = async {
@@ -299,7 +300,11 @@ async fn part(
         for _ in 0..3 {
             let checked_at = app.clock.now();
             let playback = use_pass_for(&app, &pass, Kind::Hls).await?;
-            match app.conversions.part(&playback.id, number).await {
+            match app
+                .conversions
+                .part(&playback.id, number, request_number)
+                .await
+            {
                 Part::Ready(path) => return Ok((path, checked_at)),
                 Part::Never => break,
                 Part::NotNow => return Err(not_now()),

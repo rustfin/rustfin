@@ -11,7 +11,10 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
     thread,
     time::Duration,
 };
@@ -531,6 +534,8 @@ pub struct Conversions {
     most: usize,
     threads: u32,
     open: Mutex<Open>,
+    /// Counts the requests for parts.
+    requests: AtomicU64,
     /// As if the disk had no room.
     #[cfg(test)]
     pub is_disk_full: std::sync::atomic::AtomicBool,
@@ -560,6 +565,8 @@ enum Message {
 
 struct Wanted {
     part: usize,
+    /// From `Conversions::new_request`.
+    request: u64,
     answer: oneshot::Sender<Option<PathBuf>>,
 }
 
@@ -599,6 +606,7 @@ impl Conversions {
             most: most.unwrap_or(processors / 4).max(1),
             threads: settings.playback.threads,
             open: Mutex::default(),
+            requests: AtomicU64::default(),
             #[cfg(test)]
             is_disk_full: false.into(),
         }
@@ -620,7 +628,7 @@ impl Conversions {
     /// The free bytes on the disk that converted films go to. Not on an async thread: it can take any time.
     fn room(&self) -> u64 {
         #[cfg(test)]
-        if self.is_disk_full.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.is_disk_full.load(SeqCst) {
             return 0;
         }
         // Ours is only there once there is something in it.
@@ -692,6 +700,7 @@ impl Conversions {
             has_failed: false,
             waiting: Vec::new(),
             viewer: 0,
+            last_request: 0,
             asked_at: app.clock.now(),
         };
         let conversion = Conversion {
@@ -714,8 +723,14 @@ impl Conversions {
             .map(|conversion| conversion.plan.playlist())
     }
 
+    /// The number of a request that has just come in. Checking its pass takes a moment, and so an older one, from
+    /// before a jump, can get to the conversion after a newer one.
+    pub fn new_request(&self) -> u64 {
+        self.requests.fetch_add(1, SeqCst)
+    }
+
     /// Waits until a part is ready, for as long as that takes.
-    pub async fn part(&self, playback: &str, part: usize) -> Part {
+    pub async fn part(&self, playback: &str, part: usize, request: u64) -> Part {
         let Some(conversion) = self.find(playback) else {
             return Part::NoConversion;
         };
@@ -723,7 +738,11 @@ impl Conversions {
             return Part::Never;
         }
         let (answer, comes) = oneshot::channel();
-        let wanted = Message::Part(Wanted { part, answer });
+        let wanted = Message::Part(Wanted {
+            part,
+            request,
+            answer,
+        });
         if conversion.send.send(wanted).is_err() {
             return Part::NoConversion;
         }
@@ -772,8 +791,9 @@ struct Work {
     /// It failed, and hasn't made a part since.
     has_failed: bool,
     waiting: Vec<Wanted>,
-    /// The last part that was asked for.
+    /// The last part that was asked for, and by which request.
     viewer: usize,
+    last_request: u64,
     asked_at: i64,
 }
 
@@ -884,19 +904,28 @@ impl Work {
 
     /// Answers with a part, or once it is ready.
     async fn give(&mut self, wanted: Wanted) -> Result<(), End> {
-        self.viewer = wanted.part;
         self.asked_at = self.app.clock.now();
-        self.forget_far().await;
+        // From before the player went where it is now.
+        let is_old = wanted.request < self.last_request;
+        if !is_old {
+            (self.viewer, self.last_request) = (wanted.part, wanted.request);
+            self.forget_far().await;
+        }
         if let Some(path) = self.parts.get(&wanted.part) {
             let _ = wanted.answer.send(Some(path.clone()));
             return Ok(());
         }
         let part = wanted.part;
-        self.waiting.push(wanted);
         let comes_soon = |run: &Run| (run.next..=run.next + NEAR).contains(&part);
         if self.run.as_ref().is_some_and(comes_soon) {
+            self.waiting.push(wanted);
             return Ok(());
         }
+        if is_old {
+            let _ = wanted.answer.send(None);
+            return Ok(());
+        }
+        self.waiting.push(wanted);
         // The player went elsewhere, so what it asked for before isn't needed now.
         for wanted in mem::take(&mut self.waiting) {
             if (part..=part + NEAR).contains(&wanted.part) {
@@ -1869,13 +1898,22 @@ mod tests {
         );
         // One that was made and then removed.
         player.part(24).await;
-        // Someone who drags along the bar: only the place that was asked for last counts.
-        let (one, other) = tokio::join!(player.status(60), player.status(140));
-        let statuses = BTreeSet::from([one, other]);
-        assert!(
-            statuses.contains(&200) && statuses.is_subset(&[200, 503].into()),
-            "{statuses:?}"
-        );
+        // Someone who drags along the bar: only the place that was asked for last counts, also when the request for
+        // it gets through first.
+        let (first, last) = tokio::join!(player.status(60), player.status(140));
+        assert!([200, 503].contains(&first), "{first}");
+        assert_eq!(last, 200);
+        let conversions = &player.server.app.conversions;
+        let (old, new) = (conversions.new_request(), conversions.new_request());
+        assert!(matches!(
+            conversions.part(&player.id, 90, new).await,
+            Part::Ready(_)
+        ));
+        assert!(matches!(
+            conversions.part(&player.id, 20, old).await,
+            Part::NotNow
+        ));
+        player.part(91).await;
         assert_eq!(player.programs().len(), 1);
     }
 
@@ -1968,7 +2006,7 @@ mod tests {
                 .app
                 .conversions
                 .is_disk_full
-                .store(is_full, std::sync::atomic::Ordering::SeqCst);
+                .store(is_full, SeqCst);
             kill(&player);
             assert_eq!(player.status(40).await, 404);
             assert_eq!(player.ended().await, expected);
@@ -2029,7 +2067,7 @@ mod tests {
             .app
             .conversions
             .is_disk_full
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+            .store(true, SeqCst);
         let refused = player.press_play().await;
         assert_eq!(
             (refused.status, &refused.body["error"]),
