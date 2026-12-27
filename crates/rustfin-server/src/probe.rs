@@ -135,19 +135,22 @@ struct SideData {
 fn read(said: &[u8]) -> Option<Inside> {
     let said: Said = serde_json::from_slice(said).ok()?;
     let mut tracks = Tracks::default();
-    let mut has_default = false;
+    let mut best = (false, false);
     for stream in said.streams {
         let is_default = stream.disposition.default == 1;
         let codec = short(stream.codec_name).unwrap_or_else(|| "unknown".to_owned());
         let language = short(stream.tags.language).filter(|language| language != "und");
         let title = short(stream.tags.title);
+        // A cover doesn't always say that it is one. Only when there is nothing else, it can be an old camera's film.
+        let is_moving = !["mjpeg", "png", "bmp", "gif", "webp"].contains(&&*codec);
+        let rank = (is_moving, is_default);
         match &*stream.codec_type {
             // The first, or the first that the file itself prefers.
             "video"
                 if stream.disposition.attached_pic == 0
-                    && (tracks.video.is_none() || (is_default && !has_default)) =>
+                    && (tracks.video.is_none() || rank > best) =>
             {
-                has_default = is_default;
+                best = rank;
                 let find = |what: fn(&SideData) -> Option<i32>| {
                     stream.side_data_list.iter().find_map(what)
                 };
@@ -233,6 +236,14 @@ pub struct Tracks {
     /// In the order of the file.
     pub audio: Vec<Audio>,
     pub subtitles: Vec<Subtitles>,
+}
+
+impl Tracks {
+    /// The one that people hear: the first that the file itself prefers, or else the first.
+    pub fn sound(&self) -> Option<&Audio> {
+        let preferred = self.audio.iter().find(|sound| sound.is_default);
+        preferred.or(self.audio.first())
+    }
 }
 
 /// Names and numbers as ffprobe gives them, except where it says otherwise.
