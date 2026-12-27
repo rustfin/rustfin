@@ -75,7 +75,9 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await field(page, "Password").fill(ALEX.password);
   await button(page, "Set up").click();
 
-  await expect(page).toHaveURL("/account");
+  await expect(page).toHaveURL("/");
+  await expect(title(page)).toHaveText("Add your films");
+  await page.goto("/account");
   await expect(signedInAs(page, "alex, an admin")).toBeVisible();
   const cookies = await context.cookies();
   expect(cookies).toMatchObject([{ name: "rustfin_http", httpOnly: true, sameSite: "Strict" }]);
@@ -87,7 +89,7 @@ test("the whole way in: the code from the console, set up, sign out, sign in", a
   await expect(page.getByText("You were signed out")).toHaveCount(0);
   expect(await context.cookies()).toEqual([]);
   await page.goto("/account");
-  await expect(page).toHaveURL("/sign-in");
+  await expect(page).toHaveURL("/sign-in?next=%2Faccount");
   await typeSignIn(page);
   await expect(signedInAs(page, "alex")).toBeVisible();
 });
@@ -307,6 +309,10 @@ test("a household that signs in reads that its profiles aren't shown yet, and ca
   await button(page, "Sign out").click();
 
   await typeSignIn(page, HOME);
+  await expect(page).toHaveURL("/");
+  await expect(page.getByText("signed in with the household home.")).toBeVisible();
+  await expectAccessible(page);
+  await page.goto("/account");
   await expect(page.getByText("signed in with the household home.")).toBeVisible();
   await expect(page.getByRole("heading", { level: 2 })).toHaveCount(0);
   await expectAccessible(page);
@@ -322,7 +328,7 @@ test("a household that signs in reads that its profiles aren't shown yet, and ca
   await button(page, "Sign out").click();
   await expect(page).toHaveURL("/sign-in");
   await page.goto("/account");
-  await expect(page).toHaveURL("/sign-in");
+  await expect(page).toHaveURL("/sign-in?next=%2Faccount");
 });
 
 test("a page never acts for whoever signed in after it was opened", async ({ page, own }) => {
@@ -368,14 +374,14 @@ test("signing in goes to the page that was asked for, and never to another websi
   // Signed in already, and then after typing the password.
   for (const next of bad) {
     await page.goto(`/sign-in?next=${encodeURIComponent(next)}`);
-    await expect(title(page)).toHaveText(/Your account|Page not found/);
+    await expect(title(page)).toHaveText(/Add your films|Page not found/);
     expect(new URL(page.url()).origin, next).toBe(baseURL);
   }
   for (const next of bad) {
     await page.context().clearCookies();
     await page.goto(`/sign-in?next=${encodeURIComponent(next)}`);
     await typeSignIn(page);
-    await expect(title(page)).toHaveText("Your account");
+    await expect(title(page)).toHaveText("Add your films");
     expect(new URL(page.url()).origin, next).toBe(baseURL);
   }
   expect(elsewhere).toEqual([]);
@@ -658,7 +664,7 @@ test("in the TV layout the arrow keys reach everything, dialogs included", async
   await addRobin(own);
   await signIn(page);
   await page.goto("/account");
-  await expect(button(page, "Sign out")).toBeFocused();
+  await expect(page.getByRole("link", { name: "Rustfin" })).toBeFocused();
   await expect(person(page, "robin")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out Bun" })).toHaveCount(2);
   await button(page, "Change password").focus();

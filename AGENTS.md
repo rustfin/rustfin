@@ -136,7 +136,10 @@ docker build -t rustfin docker
   | `src/lib/Form.svelte`, `Field.svelte`, `Choice.svelte`, `Dialog.svelte`, `Reveal.svelte`, `Row.svelte`, `Moving.svelte` | What screens are made of |
   | `src/lib/link-secret.ts`, `OpenedLink.svelte` | The secret of a link, and what the page of an invite or a reset link says when it doesn't work |
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
-  | `src/lib/account/` | The parts of the signed-in page |
+  | `src/lib/account/` | The parts of the account page |
+  | `src/lib/TopBar.svelte`, `Notice.svelte` | The bar and menu of every signed-in page, and a line about what goes on that moves nothing |
+  | `src/lib/films/` | The films of the wall, kept while the app is open (`wall.svelte.ts`), one tile, their words, and giving a film to the browser's player (`player.ts`) |
+  | `src/lib/libraries/` | The parts of the libraries page, and TMDb's logo and notice |
   | `src/lib/setup/` | What the set-up page and the page that restores a backup share, and the parts of that one. `Page.svelte` goes around both, and says when setup is closed, refused or held by a restore |
   | `src/routes/` | One folder per address. It names a screen, and says who may see it |
   | `src/rules.test.ts` | Fails on a color or font outside the theme, untranslated text, and calls around the toolkit |
@@ -314,16 +317,25 @@ The server makes one by itself: the look for updates. With a key for TMDb it als
 
 ## Adding a screen
 
-1. Write `web/src/lib/screens/<Name>.svelte`. `Frame.svelte` gives it the title, the page's name and the column.
+1. Write `web/src/lib/screens/<Name>.svelte`. `Frame.svelte` gives it the title, the page's name and the column. A page for someone who is signed in puts `TopBar` in its `bar`.
 2. Name it in `screens.ts`.
 3. Add its address: a folder in `src/routes/(signed-in)/` like `account/`, with only the name of the screen in it. That folder sends everyone else to the sign-in page and back. Only a page that works without signing in goes beside it.
 4. Add each text to `messages/en.json` and show it with `m.the_key()` from `#messages`. Never put words in a `.svelte` file, also not in `alt`, `title`, `placeholder` or `aria-label`.
 5. Take every color, font and size from `theme.css`. No `style="..."`: the page policy blocks it. Use a class or `style:`.
 6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.
-7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. A list that needs the password waits for a press, and loads again with `ask(..., true)`, which never opens the dialog: `Invites.svelte` does. Never show a status or a code.
+7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. A list that needs the password waits for a press, and loads again with `ask(..., true)`, which never opens the dialog: `Invites.svelte` does. What changes while someone looks at it `follows` a live event: `new Loaded(call, "libraries_changed")`. Pass on the options that `call` gets, or a page that is left open keeps a profile open for good. Never show a status or a code.
 8. Put fields in `Form` and `Field`: they show what went wrong, how long to wait, and which field to correct. A command in a text goes between backticks.
 9. When a button goes away with what it changed, put the focus on the heading of its section. When a page goes on to its next step, give its `Frame` another title: the focus then goes there by itself.
 10. Add the screen and its dialogs to the accessibility and narrow phone tests in `e2e/`.
+
+Films on screen:
+
+- The wall has only the rows around what is in sight, so every tile has to be as high as the others: one line for each text, and `aspect-ratio` for the picture.
+- Words over a film's picture stand where it has faded into the page. A white picture is the test: 4.5 to 1, or 3 to 1 for a name in the large size.
+- A film is played by the browser's own player. Safari and every browser on an iPhone play HLS themselves, the others with hls.js, which only `player.ts` loads. Its worker is a file of ours, so the page policy needs `blob:` for `media-src` only.
+- When a player fails, ask `getPlayback` before saying anything: after a long pause the film goes on by itself with a new pass. Leaving the page stops the playback session, also when the tab closes.
+- TMDb's notice is word for word what its terms ask for, and its logo is their file, unchanged. Both stay on the page with the key and on the About page.
+- Tests get films with `Server.addFilms` in `e2e/server.ts`: small real files.
 
 ## Secrets and logs
 

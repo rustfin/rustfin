@@ -1,7 +1,8 @@
-<!-- The frame of a page outside the library: the name at the top, one column below it. -->
+<!-- The frame of a page: the bar or the name at the top, and one column below it, or the whole width. -->
 <script lang="ts">
   import { type Snippet, untrack } from "svelte";
   import { m } from "#messages";
+  import Notice from "./Notice.svelte";
   import { session } from "./session.svelte.ts";
 
   type Props = {
@@ -11,16 +12,28 @@
     isWide?: boolean;
     /** For a page that grows with what is chosen on it: in the middle, the choices would move away. */
     isTop?: boolean;
+    /** No column and no heading: the page brings its own. */
+    isFull?: boolean;
+    /** The bar of a signed-in page, in place of the name. */
+    bar?: Snippet;
     children: Snippet;
   };
-  let { title, step = title, isWide = false, isTop = false, children }: Props = $props();
+  let {
+    title,
+    step = title,
+    isWide = false,
+    isTop = false,
+    isFull = false,
+    bar,
+    children,
+  }: Props = $props();
 
-  let heading: HTMLElement;
+  let heading = $state<HTMLElement>();
   let before = untrack(() => step);
 
   // The next step of a page: what had the focus is gone, and nobody who can't see it would know.
   $effect(() => {
-    if (step !== before) heading.focus();
+    if (step !== before) heading?.focus();
     before = step;
   });
 </script>
@@ -28,10 +41,10 @@
 <svelte:head><title>{title} - {m.app_name()}</title></svelte:head>
 
 <div class={{ frame: true, isLost: session.isLost }}>
-  <header>{m.app_name()}</header>
-  <p class="lost" role="status">{session.isLost ? m.server_lost() : ""}</p>
-  <main class={{ isWide, isTop }}>
-    <h1 bind:this={heading} tabindex="-1">{title}</h1>
+  {#if bar}{@render bar()}{:else}<header>{m.app_name()}</header>{/if}
+  <Notice text={session.isLost ? m.server_lost() : ""} />
+  <main class={{ isWide, isTop, isFull }}>
+    {#if !isFull}<h1 bind:this={heading} tabindex="-1">{title}</h1>{/if}
     {@render children()}
   </main>
 </div>
@@ -64,17 +77,9 @@
     max-width: var(--rf-page-width);
   }
 
-  /* In sight wherever the page is scrolled to, and nothing moves when it comes and goes. */
-  .lost:not(:empty) {
-    position: fixed;
-    inset: auto var(--rf-edge-x) var(--rf-edge-y);
-    z-index: 1;
-    width: fit-content;
-    padding: var(--rf-space-s) var(--rf-space-m);
-    margin-inline: auto;
-    background: var(--rf-raised);
-    border: 1px solid var(--rf-field-edge);
-    border-radius: var(--rf-radius);
+  .isFull {
+    max-width: none;
+    margin-block: 0;
   }
 
   /* So that the line covers nothing at the end of the page. */
@@ -90,7 +95,7 @@
 
   /* With room to spare the column sits in the middle. On a phone it stays up, clear of the keyboard. */
   @media (min-width: 40rem) {
-    main:not(.isWide, .isTop) {
+    main:not(.isWide, .isTop, .isFull) {
       margin-block: auto;
     }
   }

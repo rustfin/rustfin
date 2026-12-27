@@ -19,6 +19,8 @@
   --rf-error: #ff9c8a;
   /* Over the page while a dialog is open. */
   --rf-backdrop: rgb(0 0 0 / 70%);
+  /* Around a film while it plays. */
+  --rf-player: #000;
 
   --rf-font-title: "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
   --rf-font-text: "Spline Sans", "Segoe UI", system-ui, sans-serif;
@@ -43,12 +45,26 @@
 
   --rf-form-width: 24rem;
   --rf-page-width: 42rem;
+  /* A poster on the wall is at least this wide. Two fit on the narrowest phone, three on most. */
+  --rf-poster-width: 6.5rem;
   --rf-target: 3rem;
   --rf-radius: 0.5rem;
   --rf-radius-button: 999px;
 
   --rf-focus-width: 3px;
   --rf-focus-gap: 3px;
+}
+
+@media (min-width: 40rem) {
+  :root {
+    --rf-poster-width: 8.5rem;
+  }
+}
+
+@media (min-width: 75rem) {
+  :root {
+    --rf-poster-width: 10.5rem;
+  }
 }
 
 :root[data-layout="tv"] {

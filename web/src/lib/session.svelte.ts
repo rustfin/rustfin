@@ -1,11 +1,11 @@
 // The one connection to the server: every call, who is signed in, and live updates.
 import { goto } from "$app/navigation";
-import { type Client, createClient, type Me, subscribe } from "@rustfin/toolkit";
+import { background, type Client, createClient, type Me, subscribe } from "@rustfin/toolkit";
 import { redirect } from "@sveltejs/kit";
 import { Problem, problemIn, refusalOf } from "./problem.ts";
 
 /** Where people land when they didn't ask for a page. */
-const START = "/account";
+const START = "/";
 
 const client = createClient({
   baseUrl: "",
@@ -18,6 +18,8 @@ let isLost = $state(false);
 let wasSignedOut = $state(false);
 let isAsking = $state(false);
 let reloads = $state(0);
+/** How often the server said so since this page was opened. */
+const changes = $state({ titles_changed: 0, libraries_changed: 0 });
 let stopUpdates = () => {};
 let typing: Promise<void> | undefined;
 let endTyping: ((problem?: Problem) => void) | undefined;
@@ -37,6 +39,10 @@ export const session = {
   /** The dialog for the password has to be open. */
   get isAsking() {
     return isAsking;
+  },
+  /** Another number whenever the titles on the screen may be old. */
+  get titlesVersion() {
+    return reloads + changes.titles_changed;
   },
 };
 
@@ -86,22 +92,29 @@ export function reload() {
   reloads += 1;
 }
 
-/** Something loaded from the server, and loaded again whenever updates were missed. Make it while a component starts. */
+/**
+ * Something loaded from the server, and loaded again whenever updates were missed, or the server says that
+ * what it `follows` changed. Make it while a component starts.
+ */
 export class Loaded<T> {
   data = $state.raw<T>();
   problem = $state.raw<Problem>();
-  readonly #call: () => Promise<T>;
+  readonly #call: (options?: typeof background) => Promise<T>;
 
-  constructor(call: () => Promise<T>) {
+  /** `call` gets options when the page asks by itself: pass them on, or a profile that nobody uses never closes. */
+  constructor(call: (options?: typeof background) => Promise<T>, follows?: keyof typeof changes) {
     this.#call = call;
+    let options: typeof background | undefined;
     $effect(() => {
       void reloads;
-      void this.load();
+      if (follows) void changes[follows];
+      void this.load(options);
+      options = background;
     });
   }
 
-  async load() {
-    const problem = await refusalOf(async () => (this.data = await this.#call()));
+  async load(options?: typeof background) {
+    const problem = await refusalOf(async () => (this.data = await this.#call(options)));
     // What is on the screen stays there while the server is away, or wants the password first.
     if (["no_answer", "password_needed"].includes(problem?.code ?? "") && this.data) return;
     if (problem) this.data = undefined;
@@ -141,7 +154,10 @@ function begin(who: Me) {
   // A household where nobody is picked gets no updates.
   if (!who.account) return;
   stopUpdates = subscribe(client, {
-    onEvent: () => (isLost = false),
+    onEvent(event) {
+      isLost = false;
+      if (event.type !== "hello") changes[event.type] += 1;
+    },
     onReload() {
       reload();
       // Their role may have changed, or another tab signed in as someone else. A failure is dealt

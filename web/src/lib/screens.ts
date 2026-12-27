@@ -4,9 +4,14 @@ import type { Component } from "svelte";
 type Load = () => Promise<{ default: Component }>;
 
 const screens = {
+  about: () => import("./screens/About.svelte"),
   account: () => import("./screens/Account.svelte"),
+  film: () => import("./screens/Film.svelte"),
+  films: () => import("./screens/Films.svelte"),
   join: () => import("./screens/Join.svelte"),
+  libraries: () => import("./screens/Libraries.svelte"),
   "outside-check": () => import("./screens/OutsideCheck.svelte"),
+  play: () => import("./screens/Play.svelte"),
   restore: () => import("./screens/Restore.svelte"),
   "set-password": () => import("./screens/SetPassword.svelte"),
   "set-up": () => import("./screens/SetUp.svelte"),
