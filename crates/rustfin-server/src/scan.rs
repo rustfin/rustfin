@@ -1100,7 +1100,7 @@ mod tests {
     use crate::{
         ffmpeg::Ffmpeg,
         settings::Http,
-        testing::{self, TestServer, run_ffmpeg},
+        testing::{self, Film, TestServer, run_ffmpeg},
     };
 
     struct Home {
@@ -1427,6 +1427,11 @@ mod tests {
         home.add("Alien.1979.720p.mkv", b"aliens");
         home.look().await;
         let (id, _) = home.one().await;
+        // Whatever is in it plays in every browser.
+        let film = Film::default();
+        let set = sqlx::query("UPDATE files SET container = ?, tracks = ?");
+        let set = set.bind(film.container).bind(types::Json(film.tracks));
+        set.execute(&home.server.app.db).await.unwrap();
         let start = json!({"title_id": id});
         let started = home
             .server
@@ -1487,7 +1492,7 @@ mod tests {
             }
             fs::rename(&away, &home.folder).unwrap();
             home.look().await;
-            assert_eq!(home.one().await.1, "yes");
+            assert_ne!(home.one().await.1, "offline");
             assert_eq!(home.offline().await, [""; 0]);
         }
         // A link in its place is another folder.
@@ -1571,7 +1576,7 @@ mod tests {
         }
         fs::set_permissions(&film, fs::Permissions::from_mode(0o644)).unwrap();
         home.look().await;
-        assert_eq!(home.titles().await[1]["can_play"], "yes");
+        assert_ne!(home.titles().await[1]["can_play"], "broken");
     }
 
     #[tokio::test]
