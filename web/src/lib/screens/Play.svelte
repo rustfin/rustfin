@@ -1,7 +1,7 @@
 <!-- A film while it plays, over the whole window, with the browser's own controls. -->
 <script lang="ts">
   import type { PlaybackEnding, PlaybackPass } from "@rustfin/toolkit";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
@@ -29,7 +29,8 @@
   /** Someone did something a moment ago, so the way back is in sight, as the controls are. */
   let isAwake = $state(true);
   let sleep: ReturnType<typeof setTimeout> | undefined;
-  let isLeft = false;
+  /** Goes up when the playback is let go of. What was asked for before that must not start it again. */
+  let turn = 0;
   let isAsking = false;
   /** The second it was at. A player that failed forgets it. */
   let at = 0;
@@ -39,11 +40,10 @@
   const HOPELESS = ["not_found", "file_broken", "ffmpeg_missing"];
 
   onMount(() => {
-    player = new Player(video, () => void goOn());
+    player = new Player(video, (code) => void (code ? notNow(code) : goOn()));
     void start();
     wake();
     return () => {
-      isLeft = true;
       clearTimeout(sleep);
       player.close();
       end();
@@ -72,11 +72,22 @@
     sleep = setTimeout(() => (isAwake = false), 3_000);
   }
 
-  /** Lets go of the playback session, so the server stops converting. Also while the tab closes. */
-  function end(pass = playback) {
-    if (!pass) return;
+  // They may not see it any more. The browser can have the rest of a small film already, and would go on.
+  $effect(() => {
+    if (film.problem?.code === "not_found") untrack(() => !stopped && void goOn());
+  });
+
+  /** Lets go of the playback session. Also while the tab closes. */
+  function end() {
+    turn += 1;
+    isAsking = false;
+    if (playback) giveBack(playback);
     playback = undefined;
-    void refusalOf(() => ask((client) => client.stopPlayback(pass.id, { keepalive: true })));
+  }
+
+  /** So the server stops converting. */
+  function giveBack({ id }: PlaybackPass) {
+    void refusalOf(() => ask((client) => client.stopPlayback(id, { keepalive: true })));
   }
 
   /** Shows this in place of the film. */
@@ -93,17 +104,26 @@
     playback = pass;
     isReady = false;
     stopped = undefined;
-    if (!(await player.open(pass, at, wasPaused))) await stop(m.play_old_browser());
+    try {
+      if (await player.open(pass, at, wasPaused)) return;
+      end();
+      await stop(m.play_old_browser());
+    } catch {
+      end();
+      // A browser can remember that a script didn't come, and after an update it has another address.
+      await stop(m.play_failed(), m.try_again(), () => location.reload());
+    }
   }
 
   async function start() {
     stopped = undefined;
+    const mine = turn;
     const problem = await refusalOf(async () => {
       const pass = await ask((client) => client.startPlayback({ title_id: id }));
-      if (isLeft) return end(pass);
+      if (mine !== turn) return giveBack(pass);
       await open(pass);
     });
-    if (!problem || isLeft) return;
+    if (!problem || mine !== turn) return;
     if (HOPELESS.includes(problem.code)) await stop(problem.message);
     else await stop(problem.message, m.try_again(), start);
   }
@@ -112,26 +132,36 @@
   async function goOn() {
     if (!playback || isAsking) return;
     isAsking = true;
-    const { id } = playback;
+    const mine = turn;
+    const { id, kind } = playback;
     const wasPaused = !stopped && player.isPaused;
     const problem = await refusalOf(async () => {
       const { ended } = await ask((client) => client.getPlayback(id));
-      if (isLeft) return;
+      if (mine !== turn) return;
       if (ended === "silence" || ended === "time_limit") {
-        return open(await ask((client) => client.renewPass(id)), wasPaused);
+        const pass = await ask((client) => client.renewPass(id));
+        return mine === turn ? open(pass, wasPaused) : giveBack(pass);
       }
       if (ended) return over(ended);
       // It works as far as the server knows, so once without a word: the connection was away for a moment.
-      if (Date.now() - triedAt < 30_000) return stop(m.play_failed(), m.try_again(), tryAgain);
+      if (Date.now() - triedAt < 30_000) {
+        const isUnclear = kind === "hls" && !player.hearsWhy;
+        return stop(isUnclear ? m.play_failed_unclear() : m.play_failed(), m.try_again(), tryAgain);
+      }
       triedAt = Date.now();
       await open(playback!, wasPaused);
     });
+    if (mine !== turn) return;
     isAsking = false;
-    if (!problem || isLeft) return;
+    if (!problem) return;
     // The server forgets a playback session after a week.
     if (problem.code === "not_found") await over();
     else await stop(problem.message, m.try_again(), goOn);
   }
+
+  /** The server can't convert the next part right now. The pass still works. */
+  const notNow = (code: string) =>
+    stop(code === "disk_full" ? m.play_disk_full() : m.play_too_many(), m.try_again(), tryAgain);
 
   function tryAgain() {
     triedAt = 0;

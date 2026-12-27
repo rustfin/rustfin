@@ -194,6 +194,8 @@
   "play_why": "Why is it converted?",
   "play_why_text": "The server changes this film while you watch, because:",
   "play_failed": "The player can't go on. Check your connection, then try again.",
+  "play_failed_unclear": "The player can't go on. Too many films may be converted right now, or your connection is gone. Try again in a while.",
+  "play_too_many": "Too many films are being converted right now. Try again when someone else has stopped.",
   "play_old_browser": "This browser is too old for this film. Update it, or use another one.",
   "play_access_lost": "You can't watch this film any more. An admin changed what you may see, or removed it.",
   "play_film_gone": "The server can't reach this film right now. Its disk may be off.",
