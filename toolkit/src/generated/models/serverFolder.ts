@@ -10,7 +10,10 @@
  * A folder on the server and the folders in it.
  */
 export interface ServerFolder {
-  /** The names of the folders in it, sorted, at most 1,000. Without hidden ones. */
+  /**
+     * The names of the folders in it, sorted, at most 1,000. Without hidden ones, and in `/` without those of the
+     * system, such as `etc`. Whoever knows the path of one can still use it.
+     */
   folders: string[];
   /** False: the server may not look inside. */
   is_readable: boolean;

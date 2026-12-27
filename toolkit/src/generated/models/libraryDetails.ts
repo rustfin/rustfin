@@ -27,6 +27,6 @@ export interface LibraryDetails {
   looked_at?: number | null;
   looking?: LibraryLook | null;
   name: string;
-  /** How many of those have no information from TMDb. */
+  /** How many of those TMDB was asked about and gave no information. */
   unmatched: number;
 }

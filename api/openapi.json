@@ -10142,7 +10142,7 @@
           "unmatched": {
             "type": "integer",
             "format": "int64",
-            "description": "How many of those have no information from TMDb."
+            "description": "How many of those TMDB was asked about and gave no information."
           }
         }
       },
@@ -11616,7 +11616,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The names of the folders in it, sorted, at most 1,000. Without hidden ones."
+            "description": "The names of the folders in it, sorted, at most 1,000. Without hidden ones, and in `/` without those of the\nsystem, such as `etc`. Whoever knows the path of one can still use it."
           },
           "is_readable": {
             "type": "boolean",

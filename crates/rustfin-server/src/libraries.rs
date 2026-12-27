@@ -92,7 +92,7 @@ struct LibraryDetails {
     folders: Vec<LibraryFolder>,
     /// How many films people can see in it.
     films: i64,
-    /// How many of those have no information from TMDb.
+    /// How many of those TMDB was asked about and gave no information.
     unmatched: i64,
     /// How many files the server can't read.
     broken: i64,
@@ -146,7 +146,7 @@ async fn details(_by: Admin, State(app): State<App>) -> Result<Json<Vec<LibraryD
         "SELECT id, name, kind, looked_at,
              (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL) AS films,
              (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL
-                 AND match <> 'matched') AS unmatched,
+                 AND match <> 'matched' AND tmdb_at IS NOT NULL) AS unmatched,
              (SELECT count(*) FROM files WHERE library_id = l.id AND missing_since IS NULL
                  AND broken IS NOT NULL) AS broken
          FROM libraries l ORDER BY name, id",
@@ -545,7 +545,8 @@ struct ServerFolder {
     path: String,
     /// The folder around it. None: this is `/`.
     parent: Option<String>,
-    /// The names of the folders in it, sorted, at most 1,000. Without hidden ones.
+    /// The names of the folders in it, sorted, at most 1,000. Without hidden ones, and in `/` without those of the
+    /// system, such as `etc`. Whoever knows the path of one can still use it.
     folders: Vec<String>,
     /// False: the server may not look inside.
     is_readable: bool,
@@ -597,7 +598,8 @@ fn read_folder(path: &Path) -> Option<ServerFolder> {
     let names = entries.filter(is_folder).map(|entry| entry.file_name());
     // One that isn't UTF-8 can't be sent, or kept.
     let mut folders: Vec<String> = names.filter_map(|name| name.into_string().ok()).collect();
-    folders.retain(|name| !name.starts_with('.'));
+    let is_top = path.parent().is_none();
+    folders.retain(|name| !(name.starts_with('.') || is_top && is_of_system(name)));
     folders.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
     folders.truncate(MOST_SHOWN);
     Some(ServerFolder {
@@ -606,6 +608,16 @@ fn read_folder(path: &Path) -> Option<ServerFolder> {
         folders,
         is_readable,
     })
+}
+
+/// Nobody keeps films in these, and they would hide the few that count. Not `run`: some desktops put disks there.
+fn is_of_system(name: &str) -> bool {
+    #[rustfmt::skip]
+    const THEIRS: [&str; 17] = [
+        "bin", "boot", "cdrom", "dev", "etc", "lib", "lib32", "lib64", "libx32", "lost+found", "nix", "proc", "sbin",
+        "snap", "sys", "tmp", "usr",
+    ];
+    THEIRS.contains(&name.trim_end_matches(".usr-is-merged"))
 }
 
 const NOT_FULL: &str = "Use the full path of a folder, which starts with /.";
@@ -880,8 +892,12 @@ mod tests {
             let changed = server.ask(&admin, &format!("PATCH {what}"), empty).await;
             assert_eq!(changed.status, 422);
         }
-        set("UPDATE titles SET match = 'matched' WHERE id = 'one';
-             UPDATE files SET broken = 'unreadable' WHERE id = 'two'")
+        // Not one that TMDB wasn't asked about yet.
+        assert_eq!(details(&server, &admin).await[0]["unmatched"], 0);
+        set(
+            "UPDATE titles SET tmdb_at = 1; UPDATE titles SET match = 'matched' WHERE id = 'one';
+             UPDATE files SET broken = 'unreadable' WHERE id = 'two'",
+        )
         .await;
         let look = scan::Look { found: 3, done: 2 };
         server
@@ -1061,7 +1077,7 @@ mod tests {
         let server = TestServer::new().await;
         let admin = server.admin().await;
         let media = server.media();
-        for name in ["b", "A", "c/deeper", ".hidden"] {
+        for name in ["b", "A", "c/deeper", ".hidden", "usr"] {
             fs::create_dir_all(media.join(name)).unwrap();
         }
         fs::write(media.join("film.mp4"), "").unwrap();
@@ -1075,7 +1091,7 @@ mod tests {
         let (status, body) = ask(media.to_str().unwrap()).await;
         assert_eq!(status, 200);
         let expected = json!({
-            "path": media, "parent": media.parent(), "folders": ["A", "b", "c", "link"], "is_readable": true
+            "path": media, "parent": media.parent(), "folders": ["A", "b", "c", "link", "usr"], "is_readable": true
         });
         assert_eq!(body, expected);
         let (_, body) = ask(media.join("link").to_str().unwrap()).await;
@@ -1091,6 +1107,10 @@ mod tests {
             (&root["path"], &root["parent"]),
             (&json!("/"), &Value::Null)
         );
+        let at_top = root["folders"].as_array().unwrap();
+        assert!(!at_top.contains(&json!("usr")), "{at_top:?}");
+        assert_eq!(ask("/usr").await.0, 200);
+        assert!(is_of_system("lib.usr-is-merged") && !is_of_system("library"));
         assert_eq!(ask("films").await.0, 422);
         for wrong in ["none", "film.mp4"] {
             assert_eq!(
