@@ -47,21 +47,23 @@ async function begin(own: Server, page: Page) {
   return own.app();
 }
 
-/** Waits until no look goes on, and none is about to. */
-async function lookedThrough(app: Client) {
-  const looks = async () => {
-    const jobs = await app.listJobs();
-    if (jobs.status !== 200) throw new Error(jobs.data.error);
-    return jobs.data.find(({ name }) => name === "look through the libraries")!.is_running;
-  };
-  await expect.poll(looks, { timeout: 30_000 }).toBe(false);
+/**
+ * Waits until no look goes on, and none is about to. From the database, because `listJobs` says that nothing runs
+ * for a moment between two looks, and the second one would take films that a test made up for gone.
+ */
+async function lookedThrough(own: Server) {
+  const isDone = `SELECT count(*) AS count FROM jobs
+    WHERE name = 'look through the libraries' AND NOT is_wanted AND finished_at IS NOT NULL`;
+  await expect
+    .poll(() => own.change((db) => db.query(isDone).get()), { timeout: 30_000 })
+    .toEqual({ count: 1 });
 }
 
 /** Films that are only in the database: `film 00000` and on. The next look takes them for gone. */
 async function addMany(own: Server, app: Client, count: number) {
   const added = await own.addLibrary(app, "Many");
   if (added.status !== 201) throw new Error(added.data.error);
-  await lookedThrough(app);
+  await lookedThrough(own);
   own.change((db) => {
     const add = db.prepare(
       `INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
@@ -139,6 +141,12 @@ async function dealtWith(page: Page, address: string, free: () => void, count = 
 async function signOutOthers(app: Client) {
   const devices = (await app.listMyDevices()).data as Device[];
   for (const { id, this_one } of devices) if (!this_one) await app.signOutMyDevice(id);
+}
+
+/** Does this with a library, from its menu. */
+async function choose(page: Page, library: string, what: string) {
+  await button(page, `More for ${library}`).click();
+  await button(page, what).click();
 }
 
 const jump = (page: Page, to: number) =>
@@ -224,7 +232,7 @@ test("a folder that can't be read says so", async ({ page, own }) => {
   await page.goto("/libraries");
   await button(page, "Add a library").click();
   await button(page, "Choose a folder").click();
-  const picker = page.getByRole("dialog");
+  const picker = page.getByRole("dialog", { name: "Choose a folder" });
   await picker.getByRole("textbox").fill(folder);
   await picker.getByRole("textbox").press("Enter");
   await expect(problem(picker)).toContainText("The server may not read this folder.");
@@ -955,16 +963,26 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await expect(video(page)).toHaveJSProperty("paused", true);
   await expectAccessible(page);
   const before = await now(page);
+  // Not a moment more: a browser's own keys would jump by a part of the film.
   await page.keyboard.press("ArrowRight");
-  await expect.poll(() => now(page)).toBeGreaterThan(before + 9);
+  await expect.poll(() => now(page)).toBeCloseTo(before + 10, 2);
+  await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowLeft");
-  await expect.poll(() => now(page)).toBeLessThan(before + 2);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => now(page)).toBeCloseTo(before, 2);
+  await page.keyboard.press("m");
+  await expect(video(page)).toHaveJSProperty("muted", true);
+  await page.keyboard.press("m");
+  await expect(video(page)).toHaveJSProperty("muted", false);
 
   await video(page).evaluate((node: HTMLVideoElement) => void (node.currentTime = 45));
   await page.keyboard.press(" ");
   await expect.poll(() => now(page)).toBeGreaterThan(45.3);
+  // The film has the whole window, and the way back is over it.
+  const { width, height } = page.viewportSize()!;
+  expect(await video(page).boundingBox()).toEqual({ x: 0, y: 0, width, height });
   await back.click();
-  await expect(title(page)).toHaveText("Harbour");
+  await expect(link(page, "Play")).toBeFocused();
   await expect.poll(playing).toEqual([]);
 
   // Going back from there leads to the wall, and starts nothing again.
@@ -988,6 +1006,41 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   await expect.poll(playing).toHaveLength(1);
   await page.goto("about:blank");
   await expect.poll(playing).toEqual([]);
+});
+
+test("every way back leads to where someone was, with what they searched for", async ({ page, own }) => {
+  const app = await begin(own, page);
+  await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }, { name: "Meadow" }]);
+  await page.goto("/?search=harb");
+  await films(page).click();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/?search=harb");
+  await expect(films(page)).toBeFocused();
+  await films(page).click();
+  await link(page, "Play").click();
+  await expect(video(page)).toHaveJSProperty("readyState", 4);
+  // Here, because Firefox only allows it as long as no other tab was opened, which the check for accessibility does.
+  await video(page).focus();
+  const isFull = () => page.evaluate(() => document.fullscreenElement?.tagName);
+  await page.keyboard.press("f");
+  await expect.poll(isFull).toBe("VIDEO");
+  await page.keyboard.press("f");
+  await expect.poll(isFull).toBeUndefined();
+  await link(page, "Back").click();
+  await expect(link(page, "Play")).toBeFocused();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/?search=harb");
+  await expect(page.getByRole("searchbox")).toHaveValue("harb");
+  await page.goForward();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/?search=harb");
+  // Without the wall before it, there is only the link.
+  await films(page).click();
+  await expect(link(page, "Play")).toBeVisible();
+  await page.reload();
+  await link(page, "All films").click();
+  await expect(page).toHaveURL("/");
+  await expect(films(page)).toHaveCount(2);
 });
 
 test("a pass that ended is renewed without a word, or the page says why it can't go on", async ({
@@ -1059,7 +1112,8 @@ test("a film that can't start says why, and leads back", async ({ page, own }) =
   await page.goto(`/play/${ids["Broken"]}`);
   await expect(problem(page)).toContainText("The file of this film is damaged");
   await expect(button(page, "Try again")).toHaveCount(0);
-  await expect(link(page, "Back to the film")).toBeFocused();
+  await expect(link(page, "Back")).toHaveCount(1);
+  await expect(link(page, "Back")).toBeFocused();
   await expectAccessible(page);
 
   const message = "The server converts as many films as it can right now. Try again in a while.";
@@ -1394,11 +1448,11 @@ test("a library's folders are confirmed, emptied and left out, each by its own b
   await button(page, "Continue").click();
   await expect(page.getByText("Files: 1")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Films", exact: true })).toBeFocused();
-  await lookedThrough(app);
+  await lookedThrough(own);
 
   const [{ folders }] = (await detailsOf(app)) as [LibraryDetails];
   for (const file of readdirSync(folders[0]!.path)) rmSync(join(folders[0]!.path, file));
-  await button(page, "Look again through Films").click();
+  await choose(page, "Films", "Look again through Films");
   await expect(page.getByText("Not reachable, or suddenly empty.")).toBeVisible();
   await expect(page.getByText("Films: 1")).toBeVisible();
   await page.getByRole("button", { name: /^It really is empty: / }).click();
@@ -1407,13 +1461,13 @@ test("a library's folders are confirmed, emptied and left out, each by its own b
   await button(page, "It really is empty").click();
   await expect(page.getByText("Films: 0")).toBeVisible();
 
-  await button(page, "Change Films").click();
+  await choose(page, "Films", "Change Films");
   await field(page, "Name").fill("Old films");
   await button(page, "Save").click();
   await expect(page.getByRole("heading", { name: "Old films", exact: true })).toBeVisible();
-  await button(page, "Look again through Old films").click();
+  await choose(page, "Old films", "Look again through Old films");
   await expect(page.getByText("The server looks through all libraries.")).toBeVisible();
-  await button(page, "Remove Old films").click();
+  await choose(page, "Old films", "Remove Old films");
   await expect(page.getByRole("dialog")).toContainText("The files stay where they are.");
   await button(page, "Remove").click();
   await expect(page.getByRole("heading", { name: "Old films", exact: true })).toHaveCount(0);
@@ -1444,14 +1498,14 @@ test("two admins who change one library at once both get what they changed", asy
   // Nobody tells this page: the two are at it in the same second.
   await page.route("**/v1/live", (route) => route.abort());
   await page.goto("/libraries");
-  await button(page, "Change Films").click();
+  await choose(page, "Films", "Change Films");
   await other({ folders: [first, second] });
   await field(page, "Name").fill("Old films");
   await button(page, "Save").click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(await now()).toEqual(["Old films", ...[first, second].sort()]);
 
-  await button(page, "Change Old films").click();
+  await choose(page, "Old films", "Change Old films");
   await other({ name: "Older films" });
   await button(page, `Leave out ${second}`).click();
   await button(page, "Save").click();
@@ -1461,7 +1515,7 @@ test("two admins who change one library at once both get what they changed", asy
   // And when it is told, it takes in the other's folders while the form is open.
   await page.unroute("**/v1/live");
   await page.reload();
-  await button(page, "Change Older films").click();
+  await choose(page, "Older films", "Change Older films");
   await button(page, "Choose a folder").click();
   const picker = page.getByRole("dialog", { name: "Choose a folder" });
   await picker.getByRole("textbox").fill(third);
@@ -1506,6 +1560,43 @@ test("nothing that was asked before the folder list was closed counts after that
   }
 });
 
+test("the form of a library brings up no keyboard, and its folders fit in a low window", async ({
+  page,
+  own,
+}) => {
+  await page.addInitScript(() => {
+    const ask = window.matchMedia;
+    window.matchMedia = (query) =>
+      query === "(pointer: coarse)" ? ({ matches: true } as MediaQueryList) : ask(query);
+  });
+  await begin(own, page);
+  await page.goto("/libraries");
+  await button(page, "Add a library").click();
+  await expect(page.getByRole("heading", { name: "Add a library" })).toBeFocused();
+  await button(page, "Choose a folder").click();
+  const picker = page.getByRole("dialog", { name: "Choose a folder" });
+  await expect(picker).toBeVisible();
+  const list = picker.locator("ul");
+  // The second one is the first at 200%.
+  for (const [width, height] of [[1280, 800], [640, 400], [390, 844], [320, 568]] as const) {
+    await page.setViewportSize({ width, height });
+    await picker.evaluate((node) => node.scrollTo(0, 0));
+    for (const name of ["Use this folder", "Cancel"])
+      await expect(picker.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+    const last = await picker.evaluate((node) => {
+      const button = node.querySelector("[type=submit]")!.getBoundingClientRect();
+      return Math.round(node.getBoundingClientRect().bottom - button.bottom);
+    });
+    // The space at the end of the dialog and its edge, so nothing is covered for nothing.
+    expect(last).toBe(25);
+    const rows = await list.evaluate((node) => {
+      const [first] = node.children;
+      return node.clientHeight / first!.getBoundingClientRect().height;
+    });
+    expect(Math.abs((rows % 1) - 0.5)).toBeLessThan(0.1);
+  }
+});
+
 test("the page of the libraries only says what an owner doesn't know yet", async ({ page, own }) => {
   const app = await begin(own, page);
   await own.addFilms(app, "Films", [{ name: "Harbour" }, { name: "Broken", isBroken: true }]);
@@ -1515,11 +1606,11 @@ test("the page of the libraries only says what an owner doesn't know yet", async
   await expect(page.getByText("Films: 2")).toBeVisible();
   await expect(page.getByText("Files that can't be read: 1")).toBeVisible();
   // Without a key no film has information, and this says what to do.
-  await expect(page.getByText("With a free key from TMDb")).toBeVisible();
-  await expect(page.getByText("Without information from TMDb")).toHaveCount(0);
+  await expect(page.getByText("With a free key from TMDB")).toBeVisible();
+  await expect(page.getByText("Without information from TMDB")).toHaveCount(0);
   has_key = true;
   await page.reload();
-  await expect(page.getByText("Without information from TMDb: 2")).toBeVisible();
+  await expect(page.getByText("Without information from TMDB: 2")).toBeVisible();
   await expect(page.getByText("in the file's name, such as")).toBeVisible();
   await expectAccessible(page);
 
@@ -1539,27 +1630,27 @@ test("the page of the libraries only says what an owner doesn't know yet", async
   await expect(page.getByText(/Films: |Files: /)).toHaveCount(0);
 });
 
-test("the key for TMDb is saved or refused, and never shown again", async ({ page, own }) => {
+test("the key for TMDB is saved or refused, and never shown again", async ({ page, own }) => {
   await noteAnswers(page);
   await begin(own, page);
-  // No test asks TMDb itself.
+  // No test asks TMDB itself.
   let has_key = false;
   await page.route("**/v1/tmdb", (route) => route.fulfill({ json: { has_key, problem: null } }));
   let held = Promise.resolve();
   await page.route("**/v1/tmdb/key", async (route) => {
     await held;
-    const refusal = { error: "conflict", message: "TMDb doesn't take this key." };
+    const refusal = { error: "conflict", message: "TMDB doesn't take this key." };
     if (route.request().method() === "PUT" && !route.request().postData()!.includes("good"))
       return route.fulfill({ status: 409, json: refusal });
     has_key = route.request().method() === "PUT";
     return route.fulfill({ status: 204 });
   });
   await page.goto("/libraries");
-  await expect(link(page, "API settings at TMDb")).toBeVisible();
+  await expect(link(page, "API settings at TMDB")).toBeVisible();
   await button(page, "Add your key").click();
   await field(page, "Key").fill("wrong");
   await button(page, "Save").click();
-  await expect(problem(page)).toHaveText("TMDb doesn't take this key.");
+  await expect(problem(page)).toHaveText("TMDB doesn't take this key.");
   await expect(field(page, "Key")).toBeFocused();
   await field(page, "Key").fill("good");
   await button(page, "Save").click();
@@ -1652,13 +1743,87 @@ for (const [size, layout] of [
       await check();
     }
     await page.goto("/libraries");
-    await button(page, "Change Films").click();
+    await choose(page, "Films", "Change Films");
     await check();
     await button(page, "Choose a folder").click();
     await expect(page.getByRole("dialog", { name: "Choose a folder" })).toBeVisible();
     await check();
   });
 }
+
+test("with text twice as large everything still fits on the smallest phone", async ({ page, own }) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "The Quiet Harbour", year: 1998 }]);
+  const size = { width: 320, height: 568 };
+  await page.setViewportSize(size);
+  const fits = async () =>
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(size.width);
+  for (const address of ["/", `/film/${ids["The Quiet Harbour"]}`, "/libraries", "/account", "/about"]) {
+    await page.goto(address);
+    await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+    await expect(title(page)).toBeVisible();
+    await fits();
+  }
+  // Its button is there too.
+  await page.getByRole("button", { name: "Menu" }).click();
+  const menu = page.locator("nav");
+  await expect(menu).toBeVisible();
+  for (const row of await menu.locator("a, button").all()) {
+    await row.focus();
+    const { x, y, width, height } = (await row.boundingBox())!;
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(x + width).toBeLessThanOrEqual(size.width);
+    expect(y + height).toBeLessThanOrEqual(size.height);
+    expect(await row.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+  }
+});
+
+test("the wall and its bar keep their shape at every width, and when the page is scrolled", async ({
+  page,
+  own,
+}) => {
+  const app = await begin(own, page);
+  await addMany(own, app, 300);
+  own.change((db) => db.run("UPDATE titles SET name = 'A long name that takes more than two lines on a tile' WHERE id LIKE '%2'"));
+  const search = page.getByRole("searchbox");
+  const menu = page.getByRole("button", { name: "Menu" });
+  const boxOf = async (what: typeof search) => (await what.boundingBox())!;
+  await page.goto("/");
+  for (const [width, columns] of [[320, 2], [390, 3], [640, 0], [663, 0], [1280, 0], [1920, 8]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    const shape = () =>
+      page.locator("ul[role=list]").evaluate((node) => {
+        const heights = [...node.children].map((tile) => Math.round(tile.getBoundingClientRect().height));
+        return { columns: getComputedStyle(node).gridTemplateColumns.split(" ").length, heights };
+      });
+    const { columns: now, heights } = await shape();
+    if (columns) expect(now).toBe(columns);
+    expect(new Set(heights).size).toBe(1);
+    for (const words of [page.locator("header .name"), menu]) {
+      expect((await boxOf(words)).height).toBe(48);
+      expect(await words.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    await page.evaluate(() => scrollTo(0, 2_000));
+    for (const part of [search, menu]) {
+      await expect(part).toBeInViewport({ ratio: 1 });
+      await expect.poll(async () => (await boxOf(part)).y).toBe(8);
+    }
+    // Below its button, wherever that is.
+    await menu.click();
+    expect((await boxOf(page.locator("nav"))).y).toBe(56);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => scrollTo(0, 0));
+  }
+});
+
+test("in a low window the name of a film is in sight", async ({ page, own }) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "The Quiet Harbour", backdrop: PICTURE }]);
+  // A computer's window at 200%.
+  await page.setViewportSize({ width: 640, height: 360 });
+  await page.goto(`/film/${ids["The Quiet Harbour"]}`);
+  await expect(title(page)).toBeInViewport({ ratio: 1 });
+});
 
 test("with a remote a film is a few presses away", async ({ page, own }) => {
   const app = await begin(own, page);
@@ -1691,6 +1856,9 @@ test("with a remote a film is a few presses away", async ({ page, own }) => {
   await expect.poll(() => now(page)).toBeGreaterThan(before + 9);
   await page.keyboard.press("ArrowUp");
   await expect(link(page, "Back")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(video(page)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   await expect(title(page)).toHaveText("One");
 });
