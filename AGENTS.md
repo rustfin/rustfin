@@ -129,6 +129,7 @@ docker build -t rustfin docker
   | `src/lib/theme.css` | All colors, fonts and sizes, as `--rf-*` settings. `theme.ts` changes them in the running app |
   | `src/lib/base.css` | How plain buttons, fields and links look |
   | `src/lib/screens.ts`, `src/lib/screens/` | The screens by name. `replaceScreen()` puts another one in its place |
+  | `src/app.d.ts` | What the app keeps with a place in the browser's history |
   | `src/lib/spots.ts`, `Spot.svelte` | Spots for plugin panels, which are custom elements |
   | `src/lib/layout.ts`, `tv.ts` | Choosing the TV layout, and its arrow keys |
   | `src/lib/session.svelte.ts` | Every call to the server (`ask`), who is signed in, live updates, and which page someone may see |
@@ -335,7 +336,7 @@ The server makes one by itself: the look for updates. With a key for TMDb it als
 5. Take every color, font and size from `theme.css`. No `style="..."`: the page policy blocks it. Use a class or `style:`.
 6. Use real links, buttons and fields. In the TV layout the arrow keys find those by themselves, plugin panels included, but not inside a shadow root.
 7. Talk to the server only through `ask((client) => client.theCall())`. It throws a `Problem`, whose `message` is ready to be shown, and when the server wants the password again it asks for it and goes on by itself. `new Loaded(...)` shows a list and loads it again after missed updates. A list that needs the password waits for a press, and loads again with `ask(..., true)`, which never opens the dialog: `Invites.svelte` does. What changes while someone looks at it `follows` a live event: `new Loaded(call, "libraries_changed")`. Pass on the options that `call` gets, or a page that is left open keeps a profile open for good. Never show a status or a code.
-8. Put fields in `Form` and `Field`: they show what went wrong, how long to wait, and which field to correct. A command in a text goes between backticks.
+8. Put fields in `Form` and `Field`: they show what went wrong, how long to wait, and which field to correct. A command in a text goes between backticks. A form that closes once the server said yes does that with `ifStillOpen`: by then it can be open again for something else.
 9. What can be done with one thing in a list goes in a `Menu`, and what takes it away has the class `danger`. When a button goes away with what it changed, put the focus on the heading of its section. When a page goes on to its next step, give its `Frame` another title: the focus then goes there by itself.
 10. Add the screen and its dialogs to the accessibility and narrow phone tests in `e2e/`. To show that a late answer changes nothing, hold it back and wait with `dealtWith`, never for a time.
 

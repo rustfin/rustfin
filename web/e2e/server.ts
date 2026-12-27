@@ -452,6 +452,46 @@ export async function reachedByArrows(page: Page) {
   return seen;
 }
 
+/** Holds back every answer from this address until the returned function is called. */
+export async function hold(page: Page, address: string) {
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route(address, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  return free;
+}
+
+/** Notes every answer of the server that the page has read and dealt with: see `dealtWith`. */
+export const noteAnswers = (page: Page) =>
+  page.addInitScript(() => {
+    const answers: string[] = [];
+    Object.assign(window, { answers });
+    const read = Response.prototype.text;
+    Response.prototype.text = async function () {
+      const text = await read.call(this);
+      // Everything that the page does with it at once comes first.
+      setTimeout(() => answers.push(new URL(this.url).pathname));
+      return text;
+    };
+  });
+
+/**
+ * Lets answers go that a test holds back, and waits until the page has dealt with so many from this address: when
+ * nothing has happened by then, nothing will.
+ */
+export async function dealtWith(page: Page, address: string, free: () => void, count = 1) {
+  const answers = () =>
+    page.evaluate((address) => {
+      const { answers } = window as unknown as { answers: string[] };
+      return answers.filter((answer) => answer === address).length;
+    }, address);
+  const before = await answers();
+  free();
+  await expect.poll(answers).toBeGreaterThanOrEqual(before + count);
+}
+
 /** Signs this browser in without the sign-in page. */
 export async function signIn(page: Page, who = ALEX) {
   const reply = await page.request.post("/v1/sign-in", { data: who });
