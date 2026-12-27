@@ -234,12 +234,11 @@ impl TestServer {
 
     /// As `new`, with the FFmpeg of `scripts/ffmpeg.sh`. All others have none.
     pub async fn with_ffmpeg() -> Self {
-        Self::with_this_ffmpeg(found_ffmpeg().await).await
-    }
-
-    pub async fn with_this_ffmpeg(ffmpeg: Arc<Ffmpeg>) -> Self {
         let mut server = Self::new().await;
-        server.app.ffmpeg = ffmpeg;
+        server.settings.ffmpeg_path = Some(ffmpeg());
+        let found = Ffmpeg::find(&server.settings).await;
+        assert_eq!(found.problem(), None);
+        server.app.ffmpeg = Arc::new(found);
         // Whatever this machine has, or tests would hang on its number of processors.
         server.settings.playback.conversions = Some(2);
         server.settings.playback.threads = 2;
@@ -263,6 +262,15 @@ impl TestServer {
     /// The settings of HTTPS. They count from `start_again` on.
     pub fn https(&mut self) -> &mut Https {
         &mut self.settings.https
+    }
+
+    /// With an FFmpeg from `find_ffmpeg`.
+    pub async fn with_this_ffmpeg(ffmpeg: Arc<Ffmpeg>) -> Self {
+        let mut server = Self::with_ffmpeg().await;
+        server.app.ffmpeg = ffmpeg;
+        let (db, app) = (server.app.db.clone(), server.app.clone());
+        server.router = crate::http::router(db, app, Vec::new());
+        server
     }
 
     /// Makes a backup and returns its name.

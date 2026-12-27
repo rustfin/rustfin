@@ -1797,7 +1797,7 @@ mod tests {
             ..Check::default()
         };
         // Nothing changes for a while right before a keyframe, as before a cut in a film without a steady rate. The
-        // picture ends before the sound. And it begins only after 5 seconds.
+        // picture ends before the sound. And it begins two pictures late, as one with pictures out of order can.
         let every_5 = "expr:gte(t,n_forced*5)";
         #[rustfmt::skip]
         let how = [&X264[..], &[
@@ -1822,29 +1822,12 @@ mod tests {
         let mut long_held = odd("long.mkv", "select=lt(mod(n\\,125)\\,100)", 0.0, 1.0);
         (long_held.clip.sound, long_held.clip.how) = (None, &how);
         let ends = odd("ends.mkv", "trim=end=12", 0.0, 5.4);
-        let mut late = odd("late.mkv", "select=gte(n\\,125)", 5.0, 0.0);
+        let mut late = odd("late.mkv", "select=gte(n\\,2)", 0.08, 0.0);
         // Or FFmpeg moves it back to the start.
         let as_it_is = [&with_sound[..], &["-copyts"]].concat();
         late.clip.how = &as_it_is;
-        // Two pictures late, as in many films: that is how a file with pictures out of order can begin.
-        let a_little_late = Check {
-            clip: Clip {
-                name: "little.mkv",
-                video: "select=gte(n\\,2)",
-                ..late.clip.clone()
-            },
-            begins: 0.08,
-            way: "sound",
-            ..Check::default()
-        };
         tokio::join!(mp4.run(), copied.run(), short.run(), silent.run());
-        tokio::join!(
-            held.run(),
-            long_held.run(),
-            ends.run(),
-            late.run(),
-            a_little_late.run()
-        );
+        tokio::join!(held.run(), long_held.run(), ends.run(), late.run());
     }
 
     #[tokio::test]
@@ -2340,8 +2323,8 @@ mod tests {
                     server.change(&player.admin, &player.account, nothing).await;
                     let start = server.app.clock.now();
                     until(async || player.is_gone()).await;
-                    // Not because nobody has asked for long: that also ends it.
-                    assert!(server.app.clock.now() - start < UNUSED);
+                    // And long before the time after which it would end without anyone asking for it.
+                    assert!(server.app.clock.now() - start < UNUSED / 2);
                 }
                 "unused" => server.app.clock.move_on(Duration::from_secs(90)),
                 _ => {

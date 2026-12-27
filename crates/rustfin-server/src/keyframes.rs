@@ -38,6 +38,8 @@ const MOST_KEYFRAMES: usize = 1_000_000;
 const MOST_STEPS: usize = 10_000;
 /// A player waits for a whole part, so a longer one takes too long.
 const LONGEST_GAP: i64 = 12 * SECOND;
+/// Some players never start when there is no picture for longer. Converting shows the first one from the start.
+const LATEST_START: i64 = SECOND / 2;
 const LOOK_TIME: Duration = Duration::from_secs(10);
 const LOOK_MEMORY: u64 = 256 * 1024 * 1024;
 /// How many keyframes ffprobe looks at beside the first, and how much of each.
@@ -251,22 +253,23 @@ fn is_nonsense(error: &io::Error) -> bool {
 
 /// The first keyframe that is far enough from the cut before it, again and again. None: some are too far apart.
 fn choose(times: &[i64], length: i64) -> Option<Vec<i64>> {
-    let mut cuts = Vec::new();
+    let begins = (*times.first()?).max(0);
+    if begins > LATEST_START {
+        return None;
+    }
+    let mut cuts = vec![begins];
     let (mut last, mut cut) = (0, 0);
     for &time in times.iter().chain([&length]) {
         if time - last > LONGEST_GAP {
             return None;
         }
         last = last.max(time);
-        // The first is no cut, wherever it is: FFmpeg makes no part without a picture.
-        if cuts.is_empty() {
-            cuts.push(time.max(0));
-        } else if time < length && time >= cut + PART {
+        if time < length && time >= cut + PART {
             cut = time;
             cuts.push(time);
         }
     }
-    Some(cuts).filter(|cuts| cuts[0] < length)
+    Some(cuts).filter(|_| begins < length)
 }
 
 /// Asks ffprobe for a few of the keyframes, from the first to the last. They have to be in the list too, with the
@@ -772,6 +775,24 @@ mod tests {
         // Pictures before a keyframe that also need what comes after it.
         film(&path("open.mp4"), &["-x264-params", "open-gop=1"]);
         film(&path("open.mkv"), &["-x264-params", "open-gop=1"]);
+        // The sound goes on for a second before the picture begins.
+        let (good, late) = (path("good.mkv"), path("late.mkv"));
+        let (good, late) = (good.to_str().unwrap(), late.to_str().unwrap());
+        run_ffmpeg(&[
+            "-i",
+            good,
+            "-itsoffset",
+            "1",
+            "-i",
+            good,
+            "-map",
+            "0:a:0",
+            "-map",
+            "1:v",
+            "-c",
+            "copy",
+            late,
+        ]);
         // One that says other times than the film has: a second sooner in the middle.
         let mut lies = fs::read(path("good.mkv")).unwrap();
         let cues = lies
@@ -798,6 +819,7 @@ mod tests {
             "open.mp4",
             "open.mkv",
             "lies.mkv",
+            "late.mkv",
         ] {
             let (server, started) = play(&path(name)).await;
             assert_eq!(started["way"], "both", "{name}: {started}");
