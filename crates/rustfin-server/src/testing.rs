@@ -2,6 +2,7 @@
 
 use std::{
     net::SocketAddr,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -264,17 +265,43 @@ impl TestServer {
     /// As `new`, with the FFmpeg of `scripts/ffmpeg.sh`. All others have none.
     pub async fn with_ffmpeg() -> Self {
         let mut server = Self::new().await;
-        server.settings.ffmpeg_path = Some(ffmpeg());
-        let found = Ffmpeg::find(&server.settings).await;
-        assert_eq!(found.problem(), None);
-        server.app.ffmpeg = Arc::new(found);
         // Whatever this machine has, or tests would hang on its number of processors.
         server.settings.playback.conversions = Some(2);
         server.settings.playback.threads = 2;
         server.app.conversions = Arc::new(Conversions::new(&server.settings));
-        let (db, app) = (server.app.db.clone(), server.app.clone());
-        server.router = crate::http::router(db, app, Vec::new());
+        server.use_ffmpeg(ffmpeg()).await;
         server
+    }
+
+    async fn use_ffmpeg(&mut self, program: PathBuf) {
+        self.settings.ffmpeg_path = Some(program);
+        let found = Ffmpeg::find(&self.settings).await;
+        assert_eq!(found.problem(), None);
+        self.app.ffmpeg = Arc::new(found);
+        let (db, app) = (self.app.db.clone(), self.app.clone());
+        self.router = crate::http::router(db, app, Vec::new());
+    }
+
+    /// Puts a shell script in the place of `ffmpeg` or `ffprobe`, for what happens while they work. In it `$film` is
+    /// the path of the film, `$real` the real program, and `$home` the folder `programs`. What is in a file
+    /// `version` there makes it another version.
+    pub async fn use_script(&mut self, programs: &Path, name: &str, script: &str) {
+        for name in ["ffmpeg", "ffprobe"] {
+            let real = ffmpeg().with_file_name(name);
+            std::os::unix::fs::symlink(real, programs.join(name)).unwrap();
+        }
+        let script = format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\nhome={}\nreal={}\n\
+             case \"$1\" in -version|-filters|-encoders) \"$real\" \"$1\"; cat \"$home/version\"; exit 0;; esac\n\
+             film=$(readlink /proc/$$/fd/0)\n{script}\n",
+            programs.display(),
+            ffmpeg().with_file_name(name).display()
+        );
+        std::fs::remove_file(programs.join(name)).unwrap();
+        std::fs::write(programs.join(name), script).unwrap();
+        let all = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(programs.join(name), all).unwrap();
+        self.use_ffmpeg(programs.join("ffmpeg")).await;
     }
 
     /// Stops and starts again, as the program does, and so finishes a restore that was decided.

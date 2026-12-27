@@ -36,7 +36,7 @@ use crate::{
     clock::DAY,
     db, https, jobs,
     logging::Secret,
-    pictures,
+    pictures::{self, Source},
     ratings::{self, Release},
     sessions::{Admin, ConfirmedAdmin},
     settings::Settings,
@@ -636,8 +636,26 @@ struct Due {
     /// While nothing is matched it comes from the name of the file or its folder.
     tmdb_id: Option<i64>,
     search_name: String,
+    key: String,
     is_matched: bool,
     duration_ms: Option<i64>,
+}
+
+impl Due {
+    /// Whether the title is still what it was when the run began. A look can have given it the name of another
+    /// film since, and then it has to be asked for again.
+    async fn is_unchanged(&self, db: &mut SqliteConnection) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM titles
+                 WHERE id = ? AND key = ? AND tmdb_id IS ? AND (\"match\" = 'matched') = ?)",
+        )
+        .bind(&self.id)
+        .bind(&self.key)
+        .bind(self.tmdb_id)
+        .bind(self.is_matched)
+        .fetch_one(db)
+        .await
+    }
 }
 
 /// Gets what is missing or old. The job.
@@ -661,7 +679,8 @@ pub async fn get_information(app: App) -> Result<()> {
         return Ok(());
     }
     let mut due: Vec<Due> = sqlx::query_as(
-        "SELECT id, library_id, name, part, year, tmdb_id, search_name, \"match\" = 'matched' AS is_matched,
+        "SELECT id, library_id, name, part, year, tmdb_id, search_name, key,
+             \"match\" = 'matched' AS is_matched,
              (SELECT max(duration_ms) FROM files WHERE title_id = titles.id) AS duration_ms
          FROM titles
          -- One in the future is from a clock that was wrong.
@@ -689,6 +708,8 @@ pub async fn get_information(app: App) -> Result<()> {
 
 /// What wasn't asked for again in time has to go, by TMDb's terms. The name stays, because the file has it too.
 async fn forget_old(app: &App, now: i64) -> Result<()> {
+    // Or a picture that comes between the two would go too, and the title would name it.
+    let _keeping = pictures::KEEPING.lock().await;
     let old: Vec<String> = sqlx::query_scalar(
         "UPDATE titles SET description = NULL, runtime_ms = NULL, age_rating = NULL, poster = NULL,
              backdrop = NULL, tmdb_at = NULL
@@ -904,6 +925,9 @@ impl Run<'_> {
             Err(refused) => return Err(refused),
         };
         let mut change = db::change(&app.db).await?;
+        if !title.is_unchanged(&mut change).await? {
+            return Ok(());
+        }
         save(&mut change, title, &film, &app.tmdb.country).await?;
         let is_there = merge(&mut change, title, film.id, now).await?;
         change.commit().await?;
@@ -915,7 +939,8 @@ impl Run<'_> {
             (Picture::Poster, &film.poster_path),
             (Picture::Backdrop, &film.backdrop_path),
         ] {
-            match self.get_picture(title, picture, path.as_deref()).await {
+            let got = self.get_picture(&title.id, film.id, picture, path.as_deref());
+            match got.await {
                 Err(
                     error @ (Refused::NotThere
                     | Refused::Useless(_)
@@ -928,9 +953,13 @@ impl Run<'_> {
                 done => done?,
             }
         }
-        sqlx::query("UPDATE titles SET tmdb_at = ? WHERE id = ?")
+        // It can have got another name again, and then nothing was asked about that yet.
+        let done =
+            "UPDATE titles SET tmdb_at = ? WHERE id = ? AND \"match\" = 'matched' AND tmdb_id = ?";
+        sqlx::query(done)
             .bind(now)
             .bind(&title.id)
+            .bind(film.id)
             .execute(&app.db)
             .await?;
         Ok(())
@@ -940,6 +969,12 @@ impl Run<'_> {
     /// taken from the file.
     async fn save_none(&self, title: &Due, found: &str, now: i64) -> Result<(), Refused> {
         let app = self.app;
+        // See `forget_old`.
+        let _keeping = pictures::KEEPING.lock().await;
+        let mut change = db::change(&app.db).await?;
+        if !title.is_unchanged(&mut change).await? {
+            return Ok(());
+        }
         sqlx::query(
             "UPDATE titles SET \"match\" = ?1, tmdb_at = ?2, description = NULL, runtime_ms = NULL,
                  age_rating = NULL, poster = iif(\"match\" = 'matched', NULL, poster),
@@ -950,8 +985,9 @@ impl Run<'_> {
         .bind(found)
         .bind(now)
         .bind(&title.id)
-        .execute(&app.db)
+        .execute(&mut *change)
         .await?;
+        change.commit().await?;
         app.live.titles_changed();
         if title.is_matched {
             remove_pictures(app, vec![title.id.clone()]).await?;
@@ -961,7 +997,8 @@ impl Run<'_> {
 
     async fn get_picture(
         &self,
-        title: &Due,
+        title: &str,
+        film: i64,
         picture: Picture,
         path: Option<&str>,
     ) -> Result<(), Refused> {
@@ -987,9 +1024,10 @@ impl Run<'_> {
             }
             sizes.push((*width, bytes));
         }
-        if let Err(error) = pictures::keep(app, &title.id, picture, sizes).await {
+        let from = Source::Tmdb(film);
+        if let Err(error) = pictures::keep(app, title, picture, sizes, from).await {
             let is_there: Option<i64> = sqlx::query_scalar("SELECT 1 FROM titles WHERE id = ?")
-                .bind(&title.id)
+                .bind(title)
                 .fetch_optional(&app.db)
                 .await?;
             // It can go at any time, with its library or into another one that is the same film.
@@ -1187,7 +1225,7 @@ async fn remove_key(by: ConfirmedAdmin, State(app): State<App>) -> Result<Status
 }
 
 #[expect(clippy::disallowed_methods, reason = "it has to be saved for TMDb")]
-fn save_key(tmdb: &Tmdb, key: &Secret) -> Result<()> {
+pub fn save_key(tmdb: &Tmdb, key: &Secret) -> Result<()> {
     https::save(&tmdb.secrets, KEY, key.expose_secret())
 }
 
@@ -1209,6 +1247,7 @@ fn cant_change(error: anyhow::Error) -> Failure {
 mod tests {
     use std::{
         collections::HashMap,
+        slice,
         sync::{Arc, atomic::AtomicUsize},
     };
 
@@ -1222,7 +1261,10 @@ mod tests {
     use tokio::{net::TcpListener, sync::Notify};
 
     use super::*;
-    use crate::testing::{PASSWORD, TestServer};
+    use crate::{
+        scan,
+        testing::{Film as File, PASSWORD, TestServer, run_ffmpeg},
+    };
 
     const LONG_KEY: &str = "eyJMARKED.MARKED.MARKED";
     const SHORT_KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -1238,6 +1280,8 @@ mod tests {
         heard: Arc<Mutex<Vec<(String, String)>>>,
         says: Arc<Mutex<Option<Says>>>,
         news: Arc<Notify>,
+        /// Lets one answer go out that waits.
+        go: Arc<Notify>,
     }
 
     impl Stand {
@@ -1249,10 +1293,11 @@ mod tests {
                 heard: Arc::default(),
                 says: Arc::default(),
                 news: Arc::default(),
+                go: Arc::default(),
             };
             let (films, heard, says) =
                 (stand.films.clone(), stand.heard.clone(), stand.says.clone());
-            let news = stand.news.clone();
+            let (news, go) = (stand.news.clone(), stand.go.clone());
             let answer = move |request: Request| {
                 let what = request.uri().to_string();
                 let key = request.headers().get("authorization");
@@ -1260,8 +1305,13 @@ mod tests {
                 heard.lock().unwrap().push((what.clone(), key));
                 news.notify_one();
                 let said = says.lock().unwrap().as_mut().and_then(|says| says(&what));
-                let answer = said.unwrap_or_else(|| usual(&films, &what));
+                let mut answer = said.unwrap_or_else(|| usual(&films, &what));
+                let (go, films) = (go.clone(), films.clone());
                 async move {
+                    if answer.status() == StatusCode::ACCEPTED {
+                        go.notified().await;
+                        answer = usual(&films, &what);
+                    }
                     // Stands for no answer at all.
                     if answer.status() == StatusCode::NO_CONTENT {
                         std::future::pending::<()>().await;
@@ -1280,6 +1330,14 @@ mod tests {
 
         fn is_itself(&self) {
             *self.says.lock().unwrap() = None;
+        }
+
+        /// Until someone asked for this. A test that hangs here has failed.
+        async fn until_asked(&self, what: &str) {
+            let is_it = |(asked, _): &(String, String)| asked.contains(what);
+            while !self.heard.lock().unwrap().iter().any(is_it) {
+                self.news.notified().await;
+            }
         }
 
         /// What was asked since the last time.
@@ -1388,6 +1446,11 @@ mod tests {
 
     fn silence() -> Option<Response> {
         says(204, "")
+    }
+
+    /// As always, but only after `Stand::go`.
+    fn later() -> Option<Response> {
+        says(202, "")
     }
 
     /// Adds a title as a look leaves it: named by its file, which has 100 minutes. Its ID is its name with `-` for
@@ -1607,6 +1670,7 @@ mod tests {
                 year,
                 tmdb_id: None,
                 search_name: String::new(),
+                key: String::new(),
                 is_matched: false,
                 duration_ms: Some(minutes * 60_000),
             };
@@ -1857,7 +1921,14 @@ mod tests {
         add(&server, &films, "Harbour", Some(2001)).await;
         // Taken from the film.
         let taken = vec![(1280, b"\xff\xd8\xff".to_vec())];
-        let taken = pictures::keep(&server.app, "Harbour", Picture::Backdrop, taken).await;
+        let taken = pictures::keep(
+            &server.app,
+            "Harbour",
+            Picture::Backdrop,
+            taken,
+            Source::Film,
+        )
+        .await;
         run(&server).await.unwrap();
         let shown = server.ask(&admin, "GET /v1/titles/Harbour", Value::Null);
         let shown = shown.await.body;
@@ -1870,7 +1941,7 @@ mod tests {
             assert_eq!(shown[name], Value::Null, "{name}");
         }
         let backdrop = shown["backdrop"].as_str().unwrap();
-        assert!(backdrop.ends_with(&taken.unwrap()));
+        assert!(backdrop.ends_with(&taken.unwrap().unwrap()));
     }
 
     #[tokio::test]
@@ -2395,19 +2466,10 @@ mod tests {
                 app: &server.app,
                 client: client().unwrap(),
             };
-            let title = Due {
-                id: "Harbour-Lights".to_owned(),
-                library_id: String::new(),
-                name: String::new(),
-                part: None,
-                year: None,
-                tmdb_id: None,
-                search_name: String::new(),
-                is_matched: false,
-                duration_ms: None,
-            };
             stand.heard();
-            let got = run.get_picture(&title, Picture::Backdrop, Some(path)).await;
+            let got = run
+                .get_picture("Harbour-Lights", 1, Picture::Backdrop, Some(path))
+                .await;
             assert!(matches!(got, Err(Refused::Useless(_))), "{path}");
             assert_eq!(stand.heard(), [""; 0], "{path}");
         }
@@ -2503,5 +2565,420 @@ mod tests {
         assert_eq!(sees().await, [""; 0]);
         run(&server).await.unwrap();
         assert_eq!(sees().await, ["Comet"]);
+    }
+
+    /// Real files, a look, and then TMDb.
+    struct Films {
+        stand: Stand,
+        server: TestServer,
+        admin: String,
+        library: String,
+        folder: PathBuf,
+    }
+
+    impl Films {
+        async fn new() -> Self {
+            let german = json!({"alternative_titles": {"titles": [{"title": "Hafenlichter"}]}, "runtime": 0});
+            let stand = Stand::with(vec![
+                with(film(1, "Harbour Lights", "1994-05-01", 9000), german),
+                with(
+                    film(2, "Night Train", "1979-05-01", 9000),
+                    json!({"runtime": 0}),
+                ),
+            ])
+            .await;
+            let (server, admin, library) = stand.server().await;
+            let folder = server.folder_of(&library).await;
+            Self {
+                stand,
+                server,
+                admin,
+                library,
+                folder,
+            }
+        }
+
+        /// As if it was copied here an hour ago.
+        fn add(&self, name: &str, bytes: &[u8]) {
+            let path = self.folder.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            let before = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
+            file.set_modified(before).unwrap();
+        }
+
+        fn rename(&self, from: &str, to: &str) {
+            let to = self.folder.join(to);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::rename(self.folder.join(from), to).unwrap();
+        }
+
+        async fn look(&self) {
+            scan::look_through_all(self.server.app.clone())
+                .await
+                .unwrap();
+        }
+
+        async fn run(&self) {
+            run(&self.server).await.unwrap();
+        }
+
+        /// Everything about each film that this person sees.
+        async fn seen_by(&self, token: &str) -> Vec<Value> {
+            let get = async |what: &str| self.server.ask(token, what, Value::Null).await.body;
+            let mut all = Vec::new();
+            for title in get("GET /v1/titles").await["titles"].as_array().unwrap() {
+                let id = title["id"].as_str().unwrap();
+                all.push(get(&format!("GET /v1/titles/{id}")).await);
+            }
+            all
+        }
+
+        /// Name, year, age rating and `match` of each.
+        async fn films(&self) -> Vec<Value> {
+            let all = self.seen_by(&self.admin).await;
+            let show = |film: Value| {
+                json!([
+                    film["name"],
+                    film["year"],
+                    film["age_rating"],
+                    film["match"]
+                ])
+            };
+            all.into_iter().map(show).collect()
+        }
+
+        async fn has_picture(&self, address: &Value) -> bool {
+            let Some(address) = address.as_str() else {
+                return false;
+            };
+            let width = if address.contains("poster") {
+                780
+            } else {
+                1280
+            };
+            let what = format!("GET {address}?width={width}");
+            self.server
+                .ask(&self.admin, &what, Value::Null)
+                .await
+                .status
+                == 200
+        }
+
+        /// Someone who may only see films for 13 years and younger.
+        async fn sam(&self) -> String {
+            let sam = self.server.add(&self.admin, "sam", "regular").await;
+            let rights = json!({"libraries": [self.library], "rating_cap": 13});
+            self.server.change(&self.admin, &sam, rights).await;
+            self.server.sign_in("sam", PASSWORD).await
+        }
+
+        /// So that every browser plays all of them.
+        async fn all_play(&self) {
+            let film = File::default();
+            let set = sqlx::query("UPDATE files SET container = ?, tracks = ?")
+                .bind(film.container)
+                .bind(serde_json::to_string(&film.tracks).unwrap());
+            set.execute(&self.server.app.db).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_film_that_was_found_follows_the_name_of_its_file() {
+        let films = Films::new().await;
+        let sam = films.sam().await;
+        films.add("Hafenlichter.1994.1080p.WEB.x264-MADEUP.mkv", b"film");
+        films.look().await;
+        // Until its age rating is known.
+        assert_eq!(films.seen_by(&sam).await, [Value::Null; 0]);
+        assert_eq!(
+            films.films().await,
+            [json!(["Hafenlichter", 1994, null, "none"])]
+        );
+        films.run().await;
+        let harbour = json!(["Harbour Lights", 1994, 13, "matched"]);
+        assert_eq!(films.films().await, slice::from_ref(&harbour));
+        let seen = films.seen_by(&sam).await;
+        assert_eq!(seen.len(), 1);
+        assert!(films.has_picture(&seen[0]["poster"]).await);
+
+        // It says the same as before, or what TMDb says: nothing has to be asked again.
+        films.stand.heard();
+        let mut before = "Hafenlichter.1994.1080p.WEB.x264-MADEUP.mkv";
+        for name in [
+            "German/Hafenlichter.1994.1080p.WEB.x264-MADEUP.mkv",
+            "Hafenlichter (1994)/Hafenlichter (1994).mkv",
+            "Hafenlichter (1994).mkv",
+            "Harbour Lights (1994)/film.mkv",
+        ] {
+            films.rename(before, name);
+            films.look().await;
+            assert_eq!(films.seen_by(&sam).await, seen, "{name}");
+            films.run().await;
+            assert_eq!(films.stand.heard(), [""; 0], "{name}");
+            before = name;
+        }
+
+        // Without a year only files in one folder are the same film, but this one was known already.
+        films.add("Hafenlichter.mkv", b"without a year");
+        films.look().await;
+        films.run().await;
+        assert_eq!(films.films().await, slice::from_ref(&harbour));
+        fs::remove_file(films.folder.join(before)).unwrap();
+        films.look().await;
+        films.stand.heard();
+        films.rename("Hafenlichter.mkv", "Films/Hafenlichter.mkv");
+        films.look().await;
+        assert_eq!(films.seen_by(&sam).await.len(), 1);
+        assert_eq!(films.films().await, [harbour]);
+        films.run().await;
+        assert_eq!(films.stand.heard(), [""; 0]);
+        before = "Films/Hafenlichter.mkv";
+
+        // Another film: nothing of the first may stay, its age rating least of all.
+        films.rename(before, "Night Train (1979).mkv");
+        films.look().await;
+        assert_eq!(films.seen_by(&sam).await, [Value::Null; 0]);
+        assert_eq!(
+            films.films().await,
+            [json!(["Night Train", 1979, null, "none"])]
+        );
+        films.run().await;
+        assert_eq!(
+            films.films().await,
+            [json!(["Night Train", 1979, 13, "matched"])]
+        );
+        let now = films.seen_by(&sam).await;
+        assert_eq!(now[0]["id"], seen[0]["id"]);
+        assert!(films.has_picture(&now[0]["poster"]).await);
+        assert!(!films.has_picture(&seen[0]["poster"]).await);
+    }
+
+    #[tokio::test]
+    async fn two_files_that_tmdb_calls_one_film_stay_one_and_go_on_playing() {
+        let films = Films::new().await;
+        let sam = films.sam().await;
+        films.add("Harbour Lights (1994).mkv", b"english");
+        films.add("Hafenlichter (1994).mkv", b"german");
+        films.look().await;
+        assert_eq!(films.films().await.len(), 2);
+        films.run().await;
+        films.all_play().await;
+        let seen = films.seen_by(&sam).await;
+        assert_eq!(seen.len(), 1);
+        let start = json!({"title_id": seen[0]["id"]});
+        let mut passes = Vec::new();
+        for file in ["Harbour", "Hafen"] {
+            let started = films
+                .server
+                .ask(&sam, "POST /v1/me/playback", start.clone());
+            let started = started.await;
+            assert_eq!(started.status, 201, "{}", started.body);
+            let set = "UPDATE playbacks SET file_id = (SELECT id FROM files WHERE path LIKE '%' || ? || '%')
+                 WHERE id = ?";
+            let set = sqlx::query(set)
+                .bind(file)
+                .bind(started.body["id"].as_str());
+            set.execute(&films.server.app.db).await.unwrap();
+            passes.push(format!("GET {}", started.body["address"].as_str().unwrap()));
+        }
+        let is_one = async |when: &str| {
+            assert_eq!(films.seen_by(&sam).await, seen, "{when}");
+            for pass in &passes {
+                let answer = films.server.ask_with(pass, Value::Null, &[]).await;
+                assert_eq!(answer.status, 200, "{when}");
+            }
+        };
+        is_one("after TMDb").await;
+        films.look().await;
+        is_one("after another look").await;
+        films.add("Hafenlichter (1994).mkv", b"a better german one");
+        films.look().await;
+        films.all_play().await;
+        is_one("with a better copy").await;
+        for name in ["Harbour Lights (1994).mkv", "Hafenlichter (1994).mkv"] {
+            films.rename(name, &format!("1994/{name}"));
+            films.look().await;
+            is_one(name).await;
+        }
+        for name in ["Harbour Lights (1994).mkv", "Hafenlichter (1994).mkv"] {
+            films.rename(&format!("1994/{name}"), &format!("Films/{name}"));
+        }
+        films.look().await;
+        is_one("with both somewhere else").await;
+        // One of them turns out to be another film.
+        films.rename(
+            "Films/Hafenlichter (1994).mkv",
+            "Films/Night Train (1979).mkv",
+        );
+        films.look().await;
+        assert_eq!(films.seen_by(&sam).await[0]["name"], "Harbour Lights");
+        assert_eq!(films.films().await.len(), 2);
+    }
+
+    /// So its name went by. A better copy says the same again, and that is nothing new.
+    #[tokio::test]
+    async fn an_id_that_tmdb_doesnt_have_changes_nothing_later() {
+        let films = Films::new().await;
+        for bytes in [&b"film"[..], b"a better film"] {
+            films.add("Harbour Lights (1994) {tmdb-777}.mkv", bytes);
+            films.look().await;
+            films.run().await;
+            let harbour = json!(["Harbour Lights", 1994, 13, "matched"]);
+            assert_eq!(films.films().await, [harbour]);
+            let is_first = bytes.len() == 4;
+            assert_eq!(films.stand.heard().is_empty(), !is_first);
+        }
+    }
+
+    /// The look has begun when TMDb says that two of the films are one.
+    #[tokio::test]
+    async fn films_that_become_one_during_a_look_stay_one() {
+        let mut films = Films::new().await;
+        films.add("Harbour Lights (1994).mkv", b"english");
+        films.add("Hafenlichter (1994).mkv", b"german");
+        films.look().await;
+        let programs = tempfile::tempdir().unwrap();
+        let script = ": >\"$home/began\"; while [ ! -e \"$home/go\" ]; do sleep 0.01; done; exec \"$real\" \"$@\"";
+        films
+            .server
+            .use_script(programs.path(), "ffprobe", script)
+            .await;
+        films.add("Hafenlichter (1994).mkv", b"a better german one");
+        let looking = tokio::spawn(scan::look_through_all(films.server.app.clone()));
+        // A test that hangs here has failed.
+        while !programs.path().join("began").exists() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        films.run().await;
+        fs::write(programs.path().join("go"), "").unwrap();
+        looking.await.unwrap().unwrap();
+        let harbour = json!(["Harbour Lights", 1994, 13, "matched"]);
+        assert_eq!(films.films().await, [harbour]);
+    }
+
+    #[tokio::test]
+    async fn the_parts_of_a_film_get_the_same_and_stay_apart() {
+        let films = Films::new().await;
+        for part in [2, 1] {
+            let name = format!("Hafenlichter (1994)/Hafenlichter (1994) CD{part}.avi");
+            films.add(&name, name.as_bytes());
+        }
+        films.look().await;
+        films.run().await;
+        let all = films.seen_by(&films.admin).await;
+        for (film, part) in all.iter().zip([1, 2]) {
+            assert_eq!(film["name"], "Harbour Lights");
+            assert_eq!(
+                (&film["part"], &film["age_rating"]),
+                (&json!(part), &json!(13))
+            );
+            assert!(films.has_picture(&film["poster"]).await);
+        }
+        films.stand.heard();
+        films.look().await;
+        films.run().await;
+        films.rename("Hafenlichter (1994)", "Films/Hafenlichter (1994)");
+        films.look().await;
+        assert_eq!(films.seen_by(&films.admin).await, all);
+        assert_eq!((all.len(), films.stand.heard().len()), (2, 0));
+    }
+
+    /// Whatever TMDb is about to say is about the name before.
+    #[tokio::test]
+    async fn a_film_that_gets_another_name_while_tmdb_is_asked_is_asked_for_again() {
+        for (name, while_asking) in [
+            ("Harbour Lights (1994).mkv", "/movie/1?"),
+            ("Harbour Lights (1994).mkv", "/w342/poster1"),
+            ("Harbour Lights (1994).mkv", "/w1280/backdrop1"),
+            ("Nobody Knows (1994).mkv", "query=Nobody"),
+        ] {
+            let films = Films::new().await;
+            films.add(name, b"film");
+            films.look().await;
+            films
+                .stand
+                .says(move |what| what.contains(while_asking).then(later).flatten());
+            let running = tokio::spawn(get_information(films.server.app.clone()));
+            films.stand.until_asked(while_asking).await;
+            films.rename(name, "Night Train (1979).mkv");
+            films.look().await;
+            films.stand.go.notify_one();
+            running.await.unwrap().unwrap();
+            let expected = json!(["Night Train", 1979, null, "none"]);
+            assert_eq!(films.films().await, [expected], "{while_asking}");
+            let shown = films.seen_by(&films.admin).await;
+            assert_eq!(shown[0]["poster"], Value::Null, "{while_asking}");
+            assert_eq!(shown[0]["backdrop"], Value::Null, "{while_asking}");
+            films.run().await;
+            let expected = json!(["Night Train", 1979, 13, "matched"]);
+            assert_eq!(films.films().await, [expected], "{while_asking}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tmdbs_pictures_take_the_place_of_those_from_the_film_and_never_the_other_way_round() {
+        let mut films = Films::new().await;
+        let film = films.server.media().join("film.mp4");
+        #[rustfmt::skip]
+        run_ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc2=s=320x240:d=2", "-c:v", "libx264", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", film.to_str().unwrap(),
+        ]);
+        let programs = tempfile::tempdir().unwrap();
+        // Only as long as there is a file `hold`.
+        let script = "while [ -e \"$home/hold\" ]; do : >\"$home/began\"; sleep 0.01; done; exec \"$real\" \"$@\"";
+        films
+            .server
+            .use_script(programs.path(), "ffmpeg", script)
+            .await;
+        films.add("Harbour Lights (1994).mp4", &fs::read(film).unwrap());
+        films.look().await;
+        let key = films.server.config().join("secrets").join(KEY);
+        fs::remove_file(&key).unwrap();
+        let take = || pictures::take_from_films(films.server.app.clone());
+        let shown = async || films.seen_by(&films.admin).await.remove(0);
+
+        // Without a key there is nothing else.
+        take().await.unwrap();
+        let taken = shown().await;
+        assert!(
+            films.has_picture(&taken["poster"]).await
+                && films.has_picture(&taken["backdrop"]).await
+        );
+        save_key(&films.server.app.tmdb, &LONG_KEY.into()).unwrap();
+        films.run().await;
+        let from_tmdb = shown().await;
+        for name in ["poster", "backdrop"] {
+            assert_ne!(taken[name], from_tmdb[name]);
+            assert!(films.has_picture(&from_tmdb[name]).await);
+            assert!(!films.has_picture(&taken[name]).await);
+        }
+        take().await.unwrap();
+        assert_eq!(shown().await, from_tmdb);
+
+        // The key comes while FFmpeg works.
+        sql(
+            &films.server,
+            "UPDATE titles SET \"match\" = 'none', tmdb_id = NULL, tmdb_at = NULL, poster = NULL, backdrop = NULL",
+        )
+        .await;
+        fs::remove_file(&key).unwrap();
+        fs::write(programs.path().join("hold"), "").unwrap();
+        let taking = tokio::spawn(take());
+        // A test that hangs here has failed.
+        while !programs.path().join("began").exists() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        save_key(&films.server.app.tmdb, &LONG_KEY.into()).unwrap();
+        films.run().await;
+        fs::remove_file(programs.path().join("hold")).unwrap();
+        taking.await.unwrap().unwrap();
+        let now = shown().await;
+        for name in ["poster", "backdrop"] {
+            assert_eq!(now[name], from_tmdb[name]);
+            assert!(films.has_picture(&now[name]).await, "{name}");
+        }
     }
 }

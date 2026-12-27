@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 use utoipa::ToSchema;
 
-use crate::settings::Settings;
+use crate::{decide::is_hdr, probe::Video, settings::Settings};
 
 /// `libavutil` of FFmpeg 7.1. Every build says this number, also those between two versions.
 const OLDEST: (u32, u32) = (59, 39);
@@ -158,6 +158,43 @@ impl Ffmpeg {
             .stdin(film);
         Ok(command)
     }
+}
+
+/// Filters that turn HDR, and other colors that few screens show, into normal ones. Each has a comma behind it.
+/// Empty if the film has normal ones. Put them behind the one that makes the picture smaller: this is a lot of work.
+pub fn normal_colors(video: &Video) -> String {
+    let is_hdr = is_hdr(video);
+    if !is_hdr && video.color_primaries.as_deref() != Some("bt2020") {
+        return String::new();
+    }
+    // `zscale` refuses what isn't said, and many files leave some of it out.
+    const KNOWN: [&str; 8] = [
+        "bt2020",
+        "bt2020nc",
+        "bt2020c",
+        "bt709",
+        "smpte2084",
+        "arib-std-b67",
+        "bt2020-10",
+        "bt2020-12",
+    ];
+    let or = |said: &Option<String>, usual| {
+        let known = KNOWN
+            .into_iter()
+            .find(|known| said.as_deref() == Some(known));
+        known.unwrap_or(usual)
+    };
+    let change = if is_hdr {
+        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
+    } else {
+        "zscale=p=bt709:t=bt709:m=bt709:r=tv,"
+    };
+    format!(
+        "setparams=color_primaries={}:color_trc={}:colorspace={},{change}",
+        or(&video.color_primaries, "bt2020"),
+        or(&video.color_transfer, "bt2020-10"),
+        or(&video.color_space, "bt2020nc"),
+    )
 }
 
 /// With the limits that every start has.

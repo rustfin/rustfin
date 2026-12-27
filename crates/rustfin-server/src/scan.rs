@@ -45,7 +45,7 @@ const AT_ONCE: usize = 4;
 const MOST_UNSAVED: usize = 200;
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// A disk that takes longer isn't there. One that sleeps needs some seconds to wake up.
-const LONGEST_READ: Duration = Duration::from_secs(60);
+pub const LONGEST_READ: Duration = Duration::from_secs(60);
 /// The same for all names in one folder.
 const LONGEST_LIST: Duration = Duration::from_secs(5 * 60);
 /// A file that was written to in this time may be on its way here still.
@@ -494,7 +494,7 @@ static STUCK: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Waits for something that a disk does. None: it takes too long. That goes on, because nothing can end it, and
 /// until it does nothing more is asked about that folder: the threads for it would run out.
-async fn ask_disk<T: Send + 'static>(
+pub async fn ask_disk<T: Send + 'static>(
     folder: &str,
     longest: Duration,
     work: impl Future<Output = T> + Send + 'static,
@@ -544,7 +544,7 @@ async fn save_plan(app: &App, library: &str, plan: &Plan) -> Result<Leaving> {
             .await?;
     }
     for (file, found) in &plan.renamed {
-        follow_name(&mut db, library, file, found, &mut leaving, now).await?;
+        follow_name(&mut db, library, file, found, true, &mut leaving, now).await?;
     }
     titles::follow_files(&mut db, library, now).await?;
     if !plan.renamed.is_empty() {
@@ -806,8 +806,19 @@ async fn save_seen(
             is_same && matches!(seen.inside, What::Read(Err(why)) if known.broken == Some(why))
         });
         has_news |= !is_as_before;
+        let mut says_the_same = known.is_some();
         let file = match (&seen.inside, known) {
-            (What::Moved(id), _) => id.clone(),
+            (What::Moved(id), _) => {
+                let before = "SELECT folder, path FROM files WHERE id = ?";
+                let before: Option<(String, String)> = sqlx::query_as(before)
+                    .bind(id)
+                    .fetch_optional(&mut *db)
+                    .await?;
+                says_the_same = before.is_some_and(|(folder, path)| {
+                    own_name(&folder, &path) == own_name(&found.folder, &found.path)
+                });
+                id.clone()
+            }
             (_, Some(known)) => known.id.clone(),
             (_, None) => {
                 let title = title_for(&mut db, library, found, now).await?;
@@ -833,8 +844,7 @@ async fn save_seen(
         .bind(&file)
         .execute(&mut *db)
         .await?;
-        let is_moved = matches!(seen.inside, What::Moved(_));
-        if !is_moved {
+        if !matches!(seen.inside, What::Moved(_)) {
             let (inside, broken) = match seen.inside {
                 What::Read(Ok(inside)) => (Some(inside), None),
                 What::Read(Err(broken)) => (None, Some(broken)),
@@ -856,10 +866,8 @@ async fn save_seen(
             .execute(&mut *db)
             .await?;
         }
-        // Another file at the same place is most often a better copy, whatever TMDb called the film.
-        if is_moved || known.is_some_and(|known| !known.is_matched) {
-            follow_name(&mut db, library, &file, found, leaving, now).await?;
-        }
+        // Another file at the same place is most often a better copy.
+        follow_name(&mut db, library, &file, found, says_the_same, leaving, now).await?;
     }
     titles::follow_files(&mut db, library, now).await?;
     if has_news {
@@ -950,6 +958,13 @@ async fn name_title(db: &mut SqliteConnection, id: &str, found: &Found) -> sqlx:
     .map(drop)
 }
 
+/// What the name of a file and its folder say, whatever else is there.
+fn own_name(folder: &str, path: &str) -> Option<Name> {
+    let path = Path::new(path);
+    let below = path.strip_prefix(folder).unwrap_or(path);
+    names::read(&[below], OffsetDateTime::now_utc().year()).remove(0)
+}
+
 #[derive(FromRow)]
 struct TitleOfFile {
     id: String,
@@ -958,20 +973,24 @@ struct TitleOfFile {
     part: Option<u8>,
     tmdb_id: Option<i64>,
     key: String,
+    is_matched: bool,
 }
 
 /// After a file got another name: its title gets that name too, or the file goes to the title that has it.
+/// `says_the_same`: its own name says what it said before, and only its folder or what is beside it changed. Then
+/// it is still the film that TMDb knows, also when that is one with another name.
 async fn follow_name(
     db: &mut SqliteConnection,
     library: &str,
     file: &str,
     found: &Found,
+    says_the_same: bool,
     leaving: &mut Leaving,
     now: i64,
 ) -> sqlx::Result<()> {
     leaving.remove(file);
     let title: Option<TitleOfFile> = sqlx::query_as(
-        "SELECT t.id, t.name, t.year, t.part, t.tmdb_id, t.key
+        "SELECT t.id, t.name, t.year, t.part, t.tmdb_id, t.key, t.match = 'matched' AS is_matched
          FROM files f JOIN titles t ON t.id = f.title_id WHERE f.id = ?",
     )
     .bind(file)
@@ -979,8 +998,10 @@ async fn follow_name(
     .await?;
     let Some(title) = title else { return Ok(()) };
     let name = &found.name;
-    // Someone wrote it in the name to say which film it is.
-    let is_told = name.tmdb_id.is_some() && name.tmdb_id != title.tmdb_id;
+    // Asked now, and not when the look began: TMDb can have answered since.
+    let stays = title.is_matched && says_the_same;
+    // Someone wrote it in the name to say which film it is. If they did before, TMDb has no such film.
+    let is_told = !stays && name.tmdb_id.is_some() && name.tmdb_id != title.tmdb_id;
     if is_told && title.key == found.key {
         return name_title(db, &title.id, found).await;
     }
@@ -989,11 +1010,14 @@ async fn follow_name(
             .bind(&title.id)
             .fetch_all(&mut *db)
             .await?;
-    let stays = |other: &String| other != file && !leaving.contains(other);
+    let is_with_it = |other: &String| other != file && !leaving.contains(other);
     let other = title_with_key(db, library, &found.key).await?;
     let has_other_title = other.is_some_and(|other| other != title.id);
     let is_same_key = title.key == found.key;
-    if !is_same_key && (has_other_title || files.iter().any(stays)) {
+    if !is_same_key && (has_other_title || files.iter().any(is_with_it)) {
+        if stays {
+            return Ok(());
+        }
         let other = title_for(db, library, found, now).await?;
         // Whoever is watching this file goes on.
         for query in [
@@ -1011,7 +1035,7 @@ async fn follow_name(
     // Often it now has the name that TMDb gave it, or only its folder has another one, or its letters.
     let is_same =
         fold(&title.name) == fold(&name.name) && (title.year, title.part) == (name.year, name.part);
-    if is_told || !(is_same || is_same_key) {
+    if is_told || !(is_same || is_same_key || stays) {
         return name_title(db, &title.id, found).await;
     }
     sqlx::query(
@@ -1107,11 +1131,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
-    use crate::{
-        ffmpeg::Ffmpeg,
-        settings::Http,
-        testing::{self, Film, TestServer, run_ffmpeg},
-    };
+    use crate::testing::{Film, TestServer, run_ffmpeg};
 
     struct Home {
         server: TestServer,
@@ -1215,29 +1235,11 @@ mod tests {
         }
     }
 
-    /// In the place of the real ffprobe, for what it does while a film is looked into. `$film` is its path, and
-    /// `$home` the folder with the programs. What is in a file `version` there makes it another version.
+    /// See `use_script`. After the script it says that there is a film.
     async fn made_up_ffprobe(server: &mut TestServer, folder: &Path, script: &str) {
-        let real = testing::ffmpeg();
-        symlink(&real, folder.join("ffmpeg")).unwrap();
-        let real = real.with_file_name("ffprobe");
-        let script = format!(
-            "#!/bin/sh\nPATH=/usr/bin:/bin\nhome={}\n\
-             [ \"$1\" != -version ] || {{ {} -version; cat \"$home/version\"; exit 0; }}\n\
-             film=$(readlink /proc/$$/fd/0)\n{script}\n\
-             echo '{{\"format\": {{\"format_name\": \"mov\"}}, \"streams\": [{{\"codec_type\": \"audio\"}}]}}'\n",
-            folder.display(),
-            real.display()
-        );
-        fs::write(folder.join("ffprobe"), script).unwrap();
-        fs::set_permissions(folder.join("ffprobe"), fs::Permissions::from_mode(0o755)).unwrap();
-        let mut settings = testing::settings(folder, &Http::default());
-        settings.ffmpeg_path = Some(folder.join("ffmpeg"));
-        let ffmpeg = Ffmpeg::find(&settings).await;
-        assert_eq!(ffmpeg.problem(), None);
-        server.app.ffmpeg = Arc::new(ffmpeg);
-        let (db, app) = (server.app.db.clone(), server.app.clone());
-        server.router = crate::http::router(db, app, Vec::new());
+        let film = r#"{"format": {"format_name": "mov"}, "streams": [{"codec_type": "audio"}]}"#;
+        let script = format!("{script}\necho '{film}'");
+        server.use_script(folder, "ffprobe", &script).await;
     }
 
     #[tokio::test]

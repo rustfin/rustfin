@@ -22,8 +22,9 @@ use tokio::{
 use crate::{
     api::App,
     backup::new_file,
-    ffmpeg::{Ffmpeg, Program},
+    ffmpeg::{Ffmpeg, Program, normal_colors},
     probe::Video,
+    scan::{LONGEST_READ, ask_disk},
     titles::{
         Choice, Picture, choose, files_of, open_path, picture_file, picture_folder, picture_type,
     },
@@ -38,9 +39,9 @@ const LONGEST: Duration = Duration::from_secs(60);
 const MEMORY: u64 = 1024 * 1024 * 1024;
 pub const LARGEST: usize = 10 * 1024 * 1024;
 
-/// Two at once could each remove what the other has just kept.
+/// Two at once could each remove what the other has just kept. Whoever takes pictures away holds it too.
 // ponytail: one lock for all titles. One for each if keeping ever takes longer than getting them.
-static KEEPING: Mutex<()> = Mutex::const_new(());
+pub static KEEPING: Mutex<()> = Mutex::const_new(());
 
 /// Films that gave no picture, by what is in them: trying again would end the same.
 static WITHOUT: Mutex<BTreeSet<String>> = Mutex::const_new(BTreeSet::new());
@@ -90,12 +91,26 @@ async fn take(app: &App, title: &str) -> Result<()> {
     let Some(video) = file.tracks().video else {
         return Ok(());
     };
-    let fingerprint = sqlx::query_scalar("SELECT ifnull(fingerprint, '') FROM files WHERE id = ?");
-    let fingerprint: String = fingerprint.bind(&file.id).fetch_one(&app.db).await?;
+    let more = "SELECT folder, ifnull(fingerprint, '') FROM files WHERE id = ?";
+    let more: Option<(String, String)> = sqlx::query_as(more)
+        .bind(&file.id)
+        .fetch_optional(&app.db)
+        .await?;
+    // Its library can have gone since.
+    let Some((folder, fingerprint)) = more else {
+        return Ok(());
+    };
     if WITHOUT.lock().await.contains(&fingerprint) {
         return Ok(());
     }
-    let Ok(film) = open_path(app, &file.library_id, &file.path).await? else {
+    let open = {
+        let (app, library, path) = (app.clone(), file.library_id.clone(), file.path.clone());
+        async move { open_path(&app, &library, &path).await }
+    };
+    let Some(film) = ask_disk(&folder, LONGEST_READ, open).await else {
+        return Ok(());
+    };
+    let Ok(film) = film? else {
         return Ok(());
     };
     let work = app.restores.settings.folders.cache.join("new-pictures");
@@ -107,24 +122,11 @@ async fn take(app: &App, title: &str) -> Result<()> {
         WITHOUT.lock().await.insert(fingerprint);
         anyhow::bail!("FFmpeg gets none out of it");
     };
-    // TMDb can have sent one meanwhile.
-    let query = "SELECT poster IS NULL, backdrop IS NULL FROM titles WHERE id = ?";
-    let needs: Option<(bool, bool)> = sqlx::query_as(query)
-        .bind(title)
-        .fetch_optional(&app.db)
-        .await?;
-    let (needs_poster, needs_backdrop) = needs.unwrap_or_default();
-    if needs_poster {
-        keep(
-            app,
-            title,
-            Picture::Poster,
-            vec![(342, small), (780, large)],
-        )
-        .await?;
-    }
-    if needs_poster && needs_backdrop {
-        keep(app, title, Picture::Backdrop, vec![(1280, wide)]).await?;
+    let poster = vec![(342, small), (780, large)];
+    let kept = keep(app, title, Picture::Poster, poster, Source::Film).await?;
+    if kept.is_some() {
+        let backdrop = vec![(1280, wide)];
+        keep(app, title, Picture::Backdrop, backdrop, Source::Film).await?;
     }
     Ok(())
 }
@@ -220,16 +222,7 @@ fn filters(video: &Video, choose: &str) -> String {
     let smaller = (1920.0 / width.max(height)).min(1.0);
     let even = |size: f64| ((size / 2.0).round() * 2.0).max(2.0);
     let (width, height) = (even(width * smaller), even(height * smaller));
-    let is_hdr = matches!(
-        video.color_transfer.as_deref(),
-        Some("smpte2084" | "arib-std-b67")
-    );
-    let colors = if is_hdr {
-        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,\
-         zscale=t=bt709:m=bt709:r=tv,format=yuv420p,"
-    } else {
-        ""
-    };
+    let colors = normal_colors(video);
     let poster = format!(
         "crop={}:{}",
         even(width.min(height * 2.0 / 3.0)),
@@ -238,7 +231,7 @@ fn filters(video: &Video, choose: &str) -> String {
     let backdrop_height = height.min(width);
     let wide = even(1280.0 * backdrop_height / width);
     format!(
-        "[0:{}]scale={width}:{height},setsar=1,{colors}{choose}thumbnail=12,split=3[a][b][c];\
+        "[0:{}]scale={width}:{height},setsar=1,{colors}format=yuv420p,{choose}thumbnail=12,split=3[a][b][c];\
          [a]{poster},scale=780:1170,format=yuvj420p[large];\
          [b]{poster},scale=342:513,format=yuvj420p[small];\
          [c]crop={width}:{backdrop_height},scale=1280:{wide},format=yuvj420p[wide]",
@@ -287,14 +280,25 @@ pub async fn clean_up(app: App) -> Result<()> {
     .await?
 }
 
+/// Where a picture comes from, which says when it is still wanted once it is here.
+#[derive(Clone, Copy)]
+pub enum Source {
+    /// TMDb, for the film with this ID: as long as the title is that film. A look can have given it another name.
+    Tmdb(i64),
+    /// The film: as long as there is no other. TMDb's are better, and can come at the same time.
+    Film,
+}
+
 /// Keeps a picture of a title, in each of its widths, in the place of the one before. The one way to do that.
-/// Returns its version, which comes from what is in it: the same picture has the same address.
+/// Returns its version, which comes from what is in it: the same picture has the same address. None: it isn't
+/// wanted any more.
 pub async fn keep(
     app: &App,
     title: &str,
     picture: Picture,
     sizes: Vec<(u32, Vec<u8>)>,
-) -> Result<String> {
+    from: Source,
+) -> Result<Option<String>> {
     let widths = sizes.iter().map(|(width, _)| width);
     ensure!(
         widths.eq(picture.widths()),
@@ -317,7 +321,6 @@ pub async fn keep(
         let file = picture_file(&cache, title, picture, &version, width);
         files.push((file.context("that can't be a version")?, bytes));
     }
-    let now: Vec<_> = files.iter().map(|(file, _)| file.clone()).collect();
 
     let _keeping = KEEPING.lock().await;
     let to = folder.clone();
@@ -335,20 +338,44 @@ pub async fn keep(
     })
     .await?
     .context("can't keep a picture in folders.cache")?;
-    let query = match picture {
-        Picture::Poster => "UPDATE titles SET poster = ? WHERE id = ?",
-        Picture::Backdrop => "UPDATE titles SET backdrop = ? WHERE id = ?",
+    let film = match from {
+        Source::Tmdb(film) => Some(film),
+        Source::Film => None,
     };
-    let set = sqlx::query(query).bind(&version).bind(title);
-    let set = set.execute(&app.db).await?;
-    ensure!(set.rows_affected() > 0, "the title is gone");
-    app.live.titles_changed();
+    let query = match picture {
+        Picture::Poster => {
+            "UPDATE titles SET poster = ?1 WHERE id = ?2
+                 AND iif(?3 IS NULL, poster IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)"
+        }
+        Picture::Backdrop => {
+            "UPDATE titles SET backdrop = ?1 WHERE id = ?2
+                 AND iif(?3 IS NULL, backdrop IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)"
+        }
+    };
+    let set = sqlx::query(query).bind(&version).bind(title).bind(film);
+    let is_kept = set.execute(&app.db).await?.rows_affected() > 0;
+    let now = match picture {
+        Picture::Poster => "SELECT poster FROM titles WHERE id = ?",
+        Picture::Backdrop => "SELECT backdrop FROM titles WHERE id = ?",
+    };
+    let now: Option<Option<String>> = sqlx::query_scalar(now)
+        .bind(title)
+        .fetch_optional(&app.db)
+        .await?;
+    let now = now.context("the title is gone")?.unwrap_or_default();
+    let widths = picture.widths().iter();
+    let now: Vec<_> = widths
+        .filter_map(|width| picture_file(&cache, title, picture, &now, *width))
+        .collect();
+    if is_kept {
+        app.live.titles_changed();
+    }
     // Last, because until now the ones before were the title's. Whatever stays only takes up room.
     let removed = spawn_blocking(move || remove_others(&folder, picture, &now)).await?;
     if let Err(error) = removed {
         tracing::warn!(%error, title, "can't remove an old picture");
     }
-    Ok(version)
+    Ok(is_kept.then_some(version))
 }
 
 fn remove_others(folder: &Path, picture: Picture, now: &[PathBuf]) -> io::Result<()> {
@@ -365,10 +392,14 @@ fn remove_others(folder: &Path, picture: Picture, now: &[PathBuf]) -> io::Result
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::Value;
+    use tokio::sync::oneshot;
 
     use super::*;
-    use crate::testing::{TestServer, run_ffmpeg};
+    use crate::{
+        testing::{TestServer, run_ffmpeg},
+        tmdb::save_key,
+    };
 
     const JPEG: &[u8] = b"\xff\xd8\xff a picture";
     const WEBP: &[u8] = b"RIFF0000WEBP another";
@@ -379,10 +410,19 @@ mod tests {
         let admin = server.admin().await;
         let films = server.add_library(&admin, "Films").await;
         server.add_title(&films, "film", None, b"film").await;
+        let set = async |query: &'static str| {
+            sqlx::query(query).execute(&server.app.db).await.unwrap();
+        };
+        set("UPDATE titles SET match = 'matched', tmdb_id = 1").await;
         let cache = &server.app.restores.settings.folders.cache;
         let folder = picture_folder(cache, "film").unwrap();
         let poster = |small: &[u8]| vec![(342, small.to_vec()), (780, WEBP.to_vec())];
-        let keep = async |picture, sizes| keep(&server.app, "film", picture, sizes).await;
+        let keep_from =
+            async |from, picture, sizes| keep(&server.app, "film", picture, sizes, from).await;
+        let keep = async |picture, sizes| {
+            let kept = keep_from(Source::Tmdb(1), picture, sizes).await;
+            kept.map(Option::unwrap)
+        };
         let shown = async || {
             let what = "GET /v1/titles/film";
             let title = server.ask(&admin, what, Value::Null).await.body;
@@ -425,8 +465,25 @@ mod tests {
             assert!(keep(Picture::Poster, wrong).await.is_err());
         }
         assert_eq!(shown().await.0, format!("/v1/titles/film/poster/{second}"));
+        // One that comes too late: TMDb's is there already, or the title is another film by now.
+        for from in [Source::Film, Source::Tmdb(2)] {
+            let kept = keep_from(from, Picture::Poster, poster(JPEG)).await;
+            assert_eq!(kept.unwrap(), None);
+            assert_eq!(shown().await.0, format!("/v1/titles/film/poster/{second}"));
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+        }
+        set("UPDATE titles SET match = 'none', poster = NULL, tmdb_id = 1").await;
+        let kept = keep_from(Source::Tmdb(1), Picture::Poster, poster(JPEG)).await;
+        assert_eq!(kept.unwrap(), None);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         for title in ["none", "../film"] {
-            let kept = super::keep(&server.app, title, Picture::Poster, poster(JPEG));
+            let kept = super::keep(
+                &server.app,
+                title,
+                Picture::Poster,
+                poster(JPEG),
+                Source::Film,
+            );
             assert!(kept.await.is_err(), "{title}");
         }
         assert!(!cache.join("film").exists());
@@ -491,6 +548,14 @@ mod tests {
                 ),
                 &["-x265-params", "log-level=none", "-c:v", "libx265"],
             ),
+            // Many files say only that much about their colors.
+            (
+                "HDR untold (2008).mkv",
+                format!(
+                    "color=red:s=640x360:d=3,{picture},format=yuv420p10le,setparams=color_trc=smpte2084"
+                ),
+                &["-x265-params", "log-level=none", "-c:v", "libx265"],
+            ),
         ] {
             let all = [
                 "-f",
@@ -541,11 +606,7 @@ mod tests {
             .unwrap();
 
         // TMDb is asked first.
-        let sent = json!({"key": "0123456789abcdef0123456789abcdef"});
-        assert_eq!(
-            server.ask(&admin, "PUT /v1/tmdb/key", sent).await.status,
-            204
-        );
+        save_key(&server.app.tmdb, &"0123456789abcdef0123456789abcdef".into()).unwrap();
         let posters = async || {
             let all: Vec<(String, String, Option<String>, Option<String>)> =
                 sqlx::query_as("SELECT name, id, poster, backdrop FROM titles ORDER BY year")
@@ -566,7 +627,7 @@ mod tests {
         take_from_films(server.app.clone()).await.unwrap();
 
         let all = posters().await;
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
         for (name, id, poster, backdrop) in &all {
             let has_picture = !["Only sound", "Broken"].contains(&&**name);
             assert_eq!(
@@ -586,8 +647,8 @@ mod tests {
                     [0, 192, 0]
                 };
                 // How bright HDR becomes is a matter of taste.
-                let is_right =
-                    is_close(color, expected) || (name == "HDR" && color[1] > 100 && color[0] < 90);
+                let is_right = is_close(color, expected)
+                    || (name.starts_with("HDR") && color[1] > 100 && color[0] < 90);
                 assert!(is_right, "{name}: {color:?}");
             }
             let height = if name == "Phone" { 1280 } else { 720 };
@@ -601,6 +662,52 @@ mod tests {
         assert!(!cache.join("new-pictures").exists());
     }
 
+    /// Both the look and FFmpeg need the disk, and one that hangs must not hold up more than one question.
+    #[tokio::test]
+    async fn films_give_way_to_a_look_and_to_a_disk_that_hangs() {
+        let server = TestServer::with_ffmpeg().await;
+        let admin = server.admin().await;
+        let films = server.add_library(&admin, "Films").await;
+        let folder = server.folder_of(&films).await;
+        #[rustfmt::skip]
+        run_ffmpeg(&[
+            "-f", "lavfi", "-i", "color=red:s=320x240:d=2", folder.join("Red (2001).mp4").to_str().unwrap(),
+        ]);
+        crate::scan::look_through_all(server.app.clone())
+            .await
+            .unwrap();
+        let has_poster = async || {
+            let poster = sqlx::query_scalar("SELECT poster IS NOT NULL FROM titles");
+            let poster: bool = poster.fetch_one(&server.app.db).await.unwrap();
+            poster
+        };
+        let (answer, wait) = oneshot::channel::<()>();
+        let folder = folder.to_str().unwrap();
+        let asked = ask_disk(folder, Duration::from_millis(1), wait).await;
+        assert!(asked.is_none());
+        take_from_films(server.app.clone()).await.unwrap();
+        assert!(!has_poster().await);
+        answer.send(()).unwrap();
+        // A test that hangs here has failed.
+        while ask_disk(folder, LONGEST_READ, async {}).await.is_none() {
+            sleep(Duration::from_millis(5)).await;
+        }
+
+        // It takes far less than these questions to look for films without a poster.
+        let looking = &server.app.looking;
+        looking
+            .lock()
+            .unwrap()
+            .insert(films.clone(), Default::default());
+        let taking = tokio::spawn(take_from_films(server.app.clone()));
+        for _ in 0..1000 {
+            assert!(!has_poster().await && !taking.is_finished());
+        }
+        looking.lock().unwrap().clear();
+        taking.await.unwrap().unwrap();
+        assert!(has_poster().await);
+    }
+
     #[tokio::test]
     async fn pictures_go_with_their_title() {
         let server = TestServer::new().await;
@@ -610,7 +717,7 @@ mod tests {
         for title in ["stays", "goes"] {
             server.add_title(&films, title, None, b"film").await;
             let picture = vec![(1280, JPEG.to_vec())];
-            keep(&server.app, title, Picture::Backdrop, picture)
+            keep(&server.app, title, Picture::Backdrop, picture, Source::Film)
                 .await
                 .unwrap();
         }
@@ -629,14 +736,16 @@ mod tests {
         let admin = server.admin().await;
         let films = server.add_library(&admin, "Films").await;
         server.add_title(&films, "film", None, b"film").await;
+        let matched = "UPDATE titles SET match = 'matched', tmdb_id = 1";
+        sqlx::query(matched).execute(&server.app.db).await.unwrap();
         let mut keeping = tokio::task::JoinSet::new();
         for n in 0..20 {
             let app = server.app.clone();
             keeping.spawn(async move {
                 let picture = vec![(1280, [JPEG, &[n]].concat())];
-                keep(&app, "film", Picture::Backdrop, picture)
-                    .await
-                    .unwrap()
+                let from = Source::Tmdb(1);
+                let kept = keep(&app, "film", Picture::Backdrop, picture, from).await;
+                kept.unwrap().unwrap()
             });
         }
         keeping.join_all().await;

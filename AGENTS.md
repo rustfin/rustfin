@@ -234,7 +234,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - After changing `files.missing_since`, call `titles::follow_files`. After changing `titles.name` or `part`, write `sort_name` and `search_name` again.
 - A film in parts (CD1, CD2) is a title for each part, with the same name and its number in `part` and in `key`. Never merge titles with different parts, also when they are the same film at TMDb.
 - Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second.
-- **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column, and only then removes the one before. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
+- **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column, and only then removes the one before. `Source` says where it comes from: one from the film never takes the place of TMDb's, and one from TMDb is only for a title that is still that film. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
 
 ## Finding films
 
@@ -245,7 +245,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - An admin can remove a library or a folder during a look: `save_seen` looks again whether the folder is still there, in the same write.
 - `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first. Its patterns know no upper case but A to Z.
 - **`titles.key` says which files are one film**, and comes from the name of the file, never from TMDb. `titles.tmdb_id` with `match` `none` is one that someone wrote in the name, so it is right whatever the name says.
-- A film without information gets a new name by itself when `names.rs` gives another one. One that is `matched` only does when its file is moved or renamed. Then everything TMDb said goes, unless the name is the one it has already: an age rating of another film must not stay.
+- A film without information gets a new name by itself when `names.rs` gives another one. One that is `matched` only does when the name of its own file says something else (`own_name`), because TMDb can call it something else, and can make one title of two names. Then everything TMDb said goes, unless the name is the one it has already: an age rating of another film must not stay.
 
 ## Film information
 
@@ -253,6 +253,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `titles.tmdb_id` comes from the name of a file as long as `match` isn't `matched`, and from TMDb after that. It is asked for first either way.
 - `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there.
 - Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
+- A look can give a title the name of another film while TMDb is asked. So whatever comes from TMDb is written only if `Due::is_unchanged` says so, or for as long as the title has that film's ID.
 - What goes wrong is a `Refused`. `Useless` is an answer about this one film, which then counts as asked, so that it doesn't come first again at every run. `Silent` and `Blocked` can be about all of them: five in a row end the run, and the next one begins with the other films.
 - Every request goes through `Tmdb::send`: 4 at once, 40 a second, as long a wait as TMDb says, no redirect, a limit on size. Its errors have no address, because the short key is in it. The key goes to `api.themoviedb.org` only.
 - In tests the addresses lead nowhere. Hand in a stand-in's, as `Stand` does. The program in `e2e` and the scripts has the real ones, and asks as soon as someone sets a key of the right form: never do that there.
@@ -263,6 +264,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file.
 - It has no environment, a process group of its own, a low priority and a limit on memory, and is killed when it is dropped. You limit the time, and how much of its outputs is read. Never log these: they can have names from inside the film.
 - Each thread counts 2 MiB for its stack and more for its pictures, and FFmpeg takes one for each processor. So set `-threads` for the film and for the result, and `-filter_threads`. Measured with a 4K 10-bit HEVC film: ffprobe needs less than 64 MiB, and converting it from HDR to 1080p with 4 threads takes 0.9 GiB. A conversion may take 512 MiB and 256 MiB for each thread.
+- HDR and other wide colors become normal ones with `normal_colors`.
 - What converting needs beyond a plain FFmpeg goes in `FILTERS` or `ENCODERS`, so that an incomplete one is a warning at the start and no failure in the middle of a film.
 - A test server has no FFmpeg, whatever is on the machine. `TestServer::with_ffmpeg` has the one from `scripts/ffmpeg.sh`, and `testing::run_ffmpeg` makes films with it. Without it such tests fail, and never skip.
 
