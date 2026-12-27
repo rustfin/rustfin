@@ -15,4 +15,8 @@ export type LiveEvent = {
   version: string;
 } | {
   type: 'reload';
+} | {
+  type: 'titles_changed';
+} | {
+  type: 'libraries_changed';
 };

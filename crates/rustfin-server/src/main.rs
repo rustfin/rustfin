@@ -9,12 +9,15 @@ mod api_keys;
 mod backup;
 mod clock;
 mod db;
+mod decide;
 mod dns;
 mod edit_settings;
+mod ffmpeg;
 mod households;
 mod http;
 mod https;
 mod jobs;
+mod libraries;
 mod links;
 mod live;
 mod logging;
@@ -23,11 +26,13 @@ mod outside;
 mod outside_check;
 mod passwords;
 mod playback;
+mod probe;
 mod record;
 mod recover;
 mod restore;
 mod review;
 mod router;
+mod scan;
 mod self_check;
 mod sessions;
 mod settings;
@@ -35,6 +40,8 @@ mod setup;
 mod sign_in;
 #[cfg(test)]
 mod testing;
+mod titles;
+mod tmdb;
 mod tries;
 mod updates;
 mod visitor;
@@ -254,6 +261,14 @@ async fn serve(settings: Settings) -> Result<bool> {
                 looked
             }
         });
+    }
+    {
+        let app = app.clone();
+        jobs.start(scan::JOB, HOUR, move || scan::look_through_all(app.clone()));
+    }
+    {
+        let app = app.clone();
+        jobs.start(tmdb::JOB, HOUR, move || tmdb::get_information(app.clone()));
     }
     if app.https.is_on() {
         // The name can be another one since the job last ran. After a failure it goes on waiting, longer each

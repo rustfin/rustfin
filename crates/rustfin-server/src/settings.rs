@@ -398,6 +398,13 @@ impl Folders {
         self.config.join("logs")
     }
 
+    /// All of them as they really are, with links followed: nothing in here is a film.
+    pub fn own(&self) -> Vec<PathBuf> {
+        let folders = self.all().into_iter();
+        let real = |(_, path): (_, PathBuf)| path.canonicalize().unwrap_or(path);
+        folders.map(real).collect()
+    }
+
     fn all(&self) -> [(&'static str, PathBuf); 4] {
         [
             ("folders.config", self.config.clone()),

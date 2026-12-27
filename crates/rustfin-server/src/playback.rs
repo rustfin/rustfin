@@ -7,7 +7,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Request, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::Response,
     routing::{any, get},
 };
@@ -15,7 +15,7 @@ use futures_util::{TryStreamExt, stream};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool, types};
 use tower_http::services::ServeFile;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -26,8 +26,10 @@ use crate::{
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
     clock::{DAY, HOUR, MINUTE, SECOND},
     db,
+    decide::{Reason, Way},
     logging::Secret,
     sessions::{self, Admin, OrKey, SignedIn, TokenHash},
+    titles::{self, CanPlay, Choice, Title, open_as_path},
 };
 
 /// A pass nobody used for so long has ended.
@@ -53,6 +55,8 @@ pub fn routes() -> OpenApiRouter<App> {
 pub fn files(app: App) -> Router {
     Router::new()
         .route("/{pass}/video", get(send))
+        .route("/{pass}/index.m3u8", get(playlist))
+        .route("/{pass}/{part}", get(part))
         .fallback(any(async || StatusCode::NOT_FOUND))
         .with_state(app)
 }
@@ -88,36 +92,6 @@ impl Ending {
 }
 
 #[derive(FromRow)]
-struct Title {
-    id: String,
-    name: String,
-    library_id: String,
-    age_rating: Option<u8>,
-    file: String,
-}
-
-/// The title, if this person may watch it.
-async fn find_title(
-    db: &mut SqliteConnection,
-    id: &str,
-    person: &Account,
-) -> sqlx::Result<Option<Title>> {
-    let title: Option<Title> = sqlx::query_as("SELECT * FROM titles WHERE id = ?")
-        .bind(id)
-        .fetch_optional(db)
-        .await?;
-    Ok(title.filter(|title| {
-        let is_old_enough = match (person.rating_cap, title.age_rating) {
-            (None, _) => true,
-            (Some(cap), Some(rating)) => rating <= cap,
-            // Without a rating nobody knows, so not for a child.
-            (Some(_), None) => false,
-        };
-        is_old_enough && person.libraries.contains(&title.library_id)
-    }))
-}
-
-#[derive(FromRow)]
 struct Playback {
     id: String,
     session_id: String,
@@ -130,6 +104,11 @@ struct Playback {
     pass_made_at: i64,
     used_at: i64,
     ended: Option<Ending>,
+    /// None: from before files had one.
+    file_id: Option<String>,
+    way: Way,
+    #[sqlx(json)]
+    reasons: Vec<Reason>,
 }
 
 impl Playback {
@@ -164,7 +143,7 @@ impl Playback {
         if !self.on_chromecast && switch_number != self.switch_number {
             return Ok(Err(Ending::ProfileSwitched));
         }
-        let Some(title) = find_title(db, &self.title_id, &person).await? else {
+        let Some(title) = titles::find(db, &person.id, &self.title_id).await? else {
             return Ok(Err(Ending::AccessLost));
         };
         // Last, because these two don't end the playback session: anything above does.
@@ -180,7 +159,7 @@ impl Playback {
 
 /// Counts as use of the pass. None: it doesn't work, and nobody hears why. The app that started it can
 /// ask with `getPlayback`.
-async fn use_pass(app: &App, pass: &TokenHash) -> Result<Option<Title>, Failure> {
+async fn use_pass(app: &App, pass: &TokenHash) -> Result<Option<Playback>, Failure> {
     let now = app.clock.now();
     let mut db = app.db.begin().await?;
     let playback: Option<Playback> = sqlx::query_as("SELECT * FROM playbacks WHERE pass_hash = ?")
@@ -194,13 +173,13 @@ async fn use_pass(app: &App, pass: &TokenHash) -> Result<Option<Title>, Failure>
     // Before the writes below: they take another connection.
     db.rollback().await?;
     match found {
-        Ok(title) => {
+        Ok(_) => {
             // Also when it is in the future, after the clock was set back.
             if !(0..MINUTE).contains(&(now - playback.used_at)) {
                 // A full disk, for example, is no reason to cut off a film.
                 let _logged = save_use(app, &playback, now).await.map_err(Failure::from);
             }
-            Ok(Some(title))
+            Ok(Some(playback))
         }
         Err(ended) => {
             // Kept, or someone who gets their access back would have a stopped film start again.
@@ -214,6 +193,13 @@ async fn use_pass(app: &App, pass: &TokenHash) -> Result<Option<Title>, Failure>
             Ok(None)
         }
     }
+}
+
+/// As `use_pass`, for an address of this kind: a pass opens only the one its playback session has.
+async fn use_pass_for(app: &App, pass: &TokenHash, kind: Kind) -> Result<Playback, Failure> {
+    let playback = use_pass(app, pass).await?;
+    let playback = playback.filter(|playback| Kind::of(playback.way) == kind);
+    playback.ok_or_else(|| ErrorCode::NotFound.into())
 }
 
 async fn save_use(app: &App, playback: &Playback, now: i64) -> sqlx::Result<()> {
@@ -230,25 +216,56 @@ async fn save_use(app: &App, playback: &Playback, now: i64) -> sqlx::Result<()> 
     Ok(())
 }
 
-/// Sends the title of a pass, or the part of it that was asked for.
+/// Sends the file of a pass, or the part of it that was asked for.
 async fn send(State(app): State<App>, Id(pass): Id, request: Request) -> Result<Response, Failure> {
     let pass: TokenHash = Sha256::digest(pass).into();
     let checked_at = app.clock.now();
-    let title = use_pass(&app, &pass).await?;
-    let title = title.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
-
-    let answer = ServeFile::new(&title.file).try_call(request).await;
-    let answer = match answer {
-        Ok(answer) => answer,
-        Err(error) => {
-            tracing::error!(%error, title = title.id, "can't read the file of a title");
-            return Err(match error.kind() {
-                io::ErrorKind::NotFound => ErrorCode::NotFound.into(),
-                _ => ErrorCode::InternalServerError.into(),
-            });
-        }
-    };
+    let playback = use_pass_for(&app, &pass, Kind::File).await?;
+    let file: Option<(String, String)> =
+        sqlx::query_as("SELECT library_id, path FROM files WHERE id = ? AND title_id = ?")
+            .bind(&playback.file_id)
+            .bind(&playback.title_id)
+            .fetch_optional(&app.db)
+            .await?;
+    let (library, path) = file.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
+    let title = &*playback.title_id;
+    let file = titles::open_path(&app, &library, &path).await?;
+    let file = file.map_err(|error| {
+        tracing::warn!(%error, title, "can't open the file of a title");
+        Failure::from(ErrorCode::NotFound)
+    })?;
+    // What is open, not the path: that can lead elsewhere by now.
+    let answer = ServeFile::new(open_as_path(&file)).try_call(request).await;
+    let mut answer = answer.map_err(|error| {
+        tracing::error!(%error, title, "can't read the file of a title");
+        Failure::from(ErrorCode::InternalServerError)
+    })?;
+    if answer.status().is_success() {
+        let kind = mime_guess::from_path(&path).first_raw();
+        let kind = HeaderValue::from_static(kind.unwrap_or("application/octet-stream"));
+        answer.headers_mut().insert(CONTENT_TYPE, kind);
+    }
     Ok(answer.map(|body| while_it_works(app, pass, checked_at, Body::new(body))))
+}
+
+/// The playlist of a film that is converted.
+// The part that converts answers after the check, and so does `part`. Until then there is none.
+async fn playlist(State(app): State<App>, Id(pass): Id) -> Result<Response, Failure> {
+    use_pass_for(&app, &Sha256::digest(pass).into(), Kind::Hls).await?;
+    Err(ErrorCode::NotFound.into())
+}
+
+/// One part of it, such as `12.ts`.
+async fn part(
+    State(app): State<App>,
+    Id((pass, name)): Id<(String, String)>,
+) -> Result<Response, Failure> {
+    let number = name.strip_suffix(".ts").and_then(|n| n.parse::<u32>().ok());
+    let Some(_number) = number else {
+        return Err(ErrorCode::NotFound.into());
+    };
+    use_pass_for(&app, &Sha256::digest(pass).into(), Kind::Hls).await?;
+    Err(ErrorCode::NotFound.into())
 }
 
 /// Passes `body` on, and cuts it off once the pass doesn't work any more.
@@ -293,6 +310,26 @@ struct NewPlayback {
     on_chromecast: bool,
 }
 
+/// What is at the address of a playback session.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = PlaybackKind)]
+enum Kind {
+    /// The file itself, for any player.
+    File,
+    /// An HLS playlist. Safari plays it by itself, and other browsers with a library such as hls.js.
+    Hls,
+}
+
+impl Kind {
+    fn of(way: Way) -> Self {
+        match way {
+            Way::AsIs => Self::File,
+            Way::Sound | Way::Both => Self::Hls,
+        }
+    }
+}
+
 /// A playback session with its new pass.
 #[derive(Serialize, ToSchema)]
 struct PlaybackPass {
@@ -300,22 +337,66 @@ struct PlaybackPass {
     id: String,
     /// What comes after the server's address, such as `/s/rf_v_.../video`. It is shown only now.
     address: String,
+    kind: Kind,
+    /// How long the film is, in milliseconds. None: its file doesn't say.
+    duration_ms: Option<i64>,
+    way: Way,
+    /// Why it is converted. Empty for `as_is`.
+    reasons: Vec<Reason>,
 }
 
 impl PlaybackPass {
-    fn new(id: String, pass: &Secret) -> Self {
+    fn new(
+        id: String,
+        pass: &Secret,
+        duration_ms: Option<i64>,
+        way: Way,
+        reasons: Vec<Reason>,
+    ) -> Self {
+        let kind = Kind::of(way);
+        let name = match kind {
+            Kind::File => "video",
+            Kind::Hls => "index.m3u8",
+        };
         #[expect(clippy::disallowed_methods, reason = "this is how the app gets it")]
-        let address = format!("/s/{}/video", pass.expose_secret());
-        Self { id, address }
+        let address = format!("/s/{}/{name}", pass.expose_secret());
+        Self {
+            id,
+            address,
+            kind,
+            duration_ms,
+            way,
+            reasons,
+        }
     }
+}
+
+fn cant_play(why: CanPlay) -> Failure {
+    let (code, message) = match why {
+        // Its files went since this was asked.
+        CanPlay::Yes | CanPlay::Offline => (
+            ErrorCode::FileNotThere,
+            "The server can't reach the file of this film right now. Its disk may be off or not connected.",
+        ),
+        CanPlay::Broken => (
+            ErrorCode::FileBroken,
+            "The file of this film is damaged, or not a video that the server knows.",
+        ),
+        CanPlay::NeedsFfmpeg => (
+            ErrorCode::FfmpegMissing,
+            "This film has to be converted to play here, and the server has no FFmpeg that can do that. An admin has to install it.",
+        ),
+    };
+    Failure::from(code).message(message)
 }
 
 /// Start playing a title: makes a playback session, and an address with a video pass in it.
 ///
-/// Put the server's address in front of `address`, and give it to a player. It opens the file of this one
-/// title, with `GET` and `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and
-/// `Authorization`, and any website may read its answers. So don't show it or write it to a log. A player
-/// can ask for a part with `Range`, but only for one part at a time: more than one gets a 416.
+/// Put the server's address in front of `address`, and give it to a player. With `kind` `file` that is the
+/// title's file, and with `hls` a playlist whose parts are beside it. It opens this one title, with `GET` and
+/// `HEAD`, for everyone who has it: it needs no sign-in, ignores cookies and `Authorization`, and any website
+/// may read its answers. So don't show it or write it to a log. A player can ask for a part of the file with
+/// `Range`, but only for one part at a time: more than one gets a 416.
 ///
 /// The pass is checked again every few seconds while the file is sent. It ends when this sign-in or API key
 /// does, when someone else is picked on this device or its profile closes, when the person is switched
@@ -338,6 +419,7 @@ impl PlaybackPass {
     responses(
         (status = 201, description = "The playback session, with its pass", body = PlaybackPass),
         (status = 404, description = "No such title, or you may not watch it", body = ApiError),
+        (status = 409, description = "It can't be played right now: `file_not_there`, `file_broken`, `ffmpeg_missing`, `too_many_conversions` or `disk_full`", body = ApiError),
         GuardErrors,
         InputErrors,
         CommonErrors,
@@ -348,12 +430,25 @@ async fn start(
     State(app): State<App>,
     Input(new): Input<NewPlayback>,
 ) -> Result<(StatusCode, Json<PlaybackPass>), Failure> {
+    // First, because a disk can take any time to answer, and others wait for a change.
+    let (library, choice) = {
+        let mut db = app.db.begin().await?;
+        let title = titles::find(&mut db, &by.account.id, &new.title_id).await?;
+        let title = title.ok_or_else(titles::no_title)?;
+        let files = titles::files_of(&mut db, &[&title.id]).await?;
+        let choice = titles::choose(files, app.ffmpeg.is_found());
+        (title.library_id, choice.map_err(cant_play)?)
+    };
+    let Choice { file, way, reasons } = choice;
+    let opened = titles::open_path(&app, &library, &file.path).await?;
+    opened.map_err(|error| {
+        tracing::warn!(%error, title = new.title_id, "can't open the file of a title");
+        cant_play(CanPlay::Offline)
+    })?;
     let mut change = Change::start(&app, &by).await?;
     let person = change.account(&by.account.id).await?;
-    let title = find_title(&mut change, &new.title_id, &person).await?;
-    let title = title.ok_or_else(|| {
-        Failure::from(ErrorCode::NotFound).message("There is no such title in your libraries.")
-    })?;
+    let title = titles::find(&mut change, &person.id, &new.title_id).await?;
+    let title = title.ok_or_else(titles::no_title)?;
     let (pass, hash) = new_pass();
     let (id, now) = (db::random_id(), app.clock.now());
     let session = &by.session;
@@ -363,8 +458,8 @@ async fn start(
         .map_or(&person.id, |home| &home.id);
     sqlx::query(
         "INSERT INTO playbacks (id, session_id, signed_in_by, person_id, title_id, on_chromecast,
-             switch_number, started_at, pass_hash, pass_made_at, used_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?8)",
+             switch_number, started_at, pass_hash, pass_made_at, used_at, file_id, way, reasons)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?8, ?10, ?11, ?12)",
     )
     .bind(&id)
     .bind(&session.id)
@@ -375,6 +470,9 @@ async fn start(
     .bind(session.switch_number)
     .bind(now)
     .bind(&hash[..])
+    .bind(&file.id)
+    .bind(way)
+    .bind(types::Json(&reasons))
     .execute(&mut **change)
     .await?;
     if !new.on_chromecast {
@@ -382,7 +480,8 @@ async fn start(
     }
     let about = (&*new.title_id, &*title.name);
     change.save(What::PlaybackStarted, about).await?;
-    Ok((StatusCode::CREATED, Json(PlaybackPass::new(id, &pass))))
+    let pass = PlaybackPass::new(id, &pass, file.duration_ms, way, reasons);
+    Ok((StatusCode::CREATED, Json(pass)))
 }
 
 fn not_found() -> Failure {
@@ -412,6 +511,9 @@ struct MyPlayback {
     started_at: i64,
     /// Why its pass doesn't work any more. None: it works.
     ended: Option<Ending>,
+    way: Way,
+    /// Why it is converted. Empty for `as_is`.
+    reasons: Vec<Reason>,
 }
 
 /// Whether one of your playback sessions still goes on, and if not, why. From any of your devices.
@@ -445,6 +547,8 @@ async fn mine(
         on_chromecast: playback.on_chromecast,
         started_at: playback.started_at,
         ended,
+        way: playback.way,
+        reasons: playback.reasons,
     }))
 }
 
@@ -532,8 +636,15 @@ async fn renew(
         let (session, number) = (&playback.session_id, playback.switch_number);
         sessions::save_watching(&mut db, session, number, now).await?;
     }
+    let duration: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT duration_ms FROM files WHERE id = ?")
+            .bind(&playback.file_id)
+            .fetch_optional(&mut *db)
+            .await?;
     db.commit().await?;
-    Ok(Json(PlaybackPass::new(id, &pass)))
+    let Playback { way, reasons, .. } = playback;
+    let pass = PlaybackPass::new(id, &pass, duration.flatten(), way, reasons);
+    Ok(Json(pass))
 }
 
 /// Something that is being played.
@@ -552,6 +663,9 @@ struct NowPlaying {
     started_at: i64,
     /// Milliseconds since 1970, up to a minute behind.
     last_used_at: i64,
+    way: Way,
+    /// Why it is converted. Empty for `as_is`.
+    reasons: Vec<Reason>,
 }
 
 /// Who is watching what, and on which device: every playback session with a pass that works. A player that
@@ -598,6 +712,8 @@ async fn playing(
             on_chromecast: playback.on_chromecast,
             started_at: playback.started_at,
             last_used_at: playback.used_at,
+            way: playback.way,
+            reasons: playback.reasons,
         });
     }
     Ok(Json(playing))
@@ -1341,6 +1457,52 @@ mod tests {
         );
         assert_eq!(renew(&home, &home.tv, &id).await.status, 409);
         assert_eq!(renew(&home, &home.tv, &cast).await.status, 200);
+    }
+
+    /// As the part that converts will start one.
+    #[tokio::test]
+    async fn a_converted_film_has_its_own_address_and_says_why_also_with_a_new_pass() {
+        let home = Home::new().await;
+        let (id, address) = home.play(false).await;
+        assert_eq!(home.status(&address).await, 200);
+        home.sql(
+            r#"UPDATE playbacks SET way = 'sound',
+                 reasons = '[{"code":"sound_format","message":"This browser can''t play DTS sound."}]'"#,
+        )
+        .await;
+        // The file itself isn't for this one.
+        assert_eq!(home.status(&address).await, 404);
+        assert_eq!(home.ended(&id).await, None);
+        let why =
+            json!([{"code": "sound_format", "message": "This browser can't play DTS sound."}]);
+        let what = format!("GET /v1/me/playback/{id}");
+        let mine = home.server.ask_tv(&home.tv, &what, Value::Null).await.body;
+        let all = home
+            .server
+            .ask(&home.admin, "GET /v1/playback", Value::Null)
+            .await;
+        for shown in [&mine, &all.body[0]] {
+            assert_eq!((&shown["way"], &shown["reasons"]), (&json!("sound"), &why));
+        }
+        home.wait(2 * HOURS);
+        let what = format!("POST /v1/me/playback/{id}/pass");
+        let renewed = home.server.ask_tv(&home.tv, &what, Value::Null).await.body;
+        let address = renewed["address"].as_str().unwrap();
+        assert!(address.starts_with("/s/rf_v_") && address.ends_with("/index.m3u8"));
+        assert_eq!(
+            json!([
+                renewed["kind"],
+                renewed["way"],
+                renewed["reasons"],
+                renewed["duration_ms"]
+            ]),
+            json!(["hls", "sound", why, 6_000_000])
+        );
+        // Until something converts.
+        for name in ["index.m3u8", "0.ts", "x.ts", "video"] {
+            let address = address.replace("index.m3u8", name);
+            assert_eq!(home.status(&address).await, 404, "{name}");
+        }
     }
 
     #[tokio::test]

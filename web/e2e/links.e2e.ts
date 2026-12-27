@@ -89,11 +89,12 @@ async function people(app: Client) {
 
 test("an admin copies an invite, and someone joins with exactly what it gives", async ({
   page,
+  own,
   app,
   browser,
 }) => {
-  const films = await app.addLibrary({ name: "Films" });
-  const shows = await app.addLibrary({ name: "Shows" });
+  const films = await own.addLibrary(app, "Films");
+  const shows = await own.addLibrary(app, "Shows");
   if (films.status !== 201 || shows.status !== 201) throw new Error("no libraries");
   await signIn(page);
   await page.goto("/account");
@@ -535,8 +536,8 @@ test("the list of links waits for a press, and never asks for the password by it
   await expect(dialog(page)).toHaveCount(0);
 });
 
-test("a library that is gone doesn't stand in the way of an invite", async ({ page, app }) => {
-  const [films] = [await app.addLibrary({ name: "Films" }), await app.addLibrary({ name: "Shows" })];
+test("a library that is gone doesn't stand in the way of an invite", async ({ page, own, app }) => {
+  const [films] = [await own.addLibrary(app, "Films"), await own.addLibrary(app, "Shows")];
   if (films.status !== 201) throw new Error(films.data.error);
   await signIn(page);
   await page.goto("/account");
@@ -673,11 +674,11 @@ test("links start with the public address, also at localhost", async ({ browser,
 });
 
 /** Every page, dialog and state of this piece, one after the other. */
-async function* everyState(page: Page, app: Client) {
+async function* everyState(page: Page, own: Server, app: Client) {
   const long = "w".repeat(64);
   const added = await app.addAccount({ name: long, role: "regular", password: ROBIN.password });
   if (added.status !== 201) throw new Error(added.data.error);
-  for (const name of ["Films", long]) await app.addLibrary({ name });
+  for (const name of ["Films", long]) await own.addLibrary(app, name);
   const ended = await invite(app);
   await app.cancelLink(ended.id);
   await signIn(page, { name: long, password: ROBIN.password });
@@ -731,18 +732,20 @@ for (const [size, layout] of [
 ] as const) {
   test(`nothing stands in anyone's way at ${size.width} px, ${layout} layout`, async ({
     page,
+    own,
     app,
   }) => {
     test.slow();
     await page.setViewportSize(size);
     await page.goto(`/sign-in?layout=${layout}`);
-    for await (const state of everyState(page, app)) await test.step(state, () => expectAccessible(page));
+    for await (const state of everyState(page, own, app))
+      await test.step(state, () => expectAccessible(page));
   });
 }
 
-test("fits a narrow phone, with room for a thumb", async ({ page, app }) => {
+test("fits a narrow phone, with room for a thumb", async ({ page, own, app }) => {
   await page.setViewportSize({ width: 320, height: 568 });
-  for await (const state of everyState(page, app)) {
+  for await (const state of everyState(page, own, app)) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth), state).toBe(320);
     for (const stop of await page
       .locator("a:visible, button:visible, input:not([type=checkbox]):visible")
@@ -759,7 +762,7 @@ test("in the TV layout the arrow keys reach everything", async ({ page, app, own
   test.slow();
   await page.setViewportSize(TV);
   await page.goto("/sign-in?layout=tv");
-  for await (const state of everyState(page, app)) {
+  for await (const state of everyState(page, own, app)) {
     const place = (await dialog(page).count()) > 0 ? "dialog" : "body";
     const all = page.locator(place).locator("a, button, input");
     await expect(page.locator(":focus")).toHaveCount(1);

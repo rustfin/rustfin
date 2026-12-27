@@ -195,12 +195,18 @@ is "not for another name that leads here" \
 page=(-H "Origin: https://$name:8421" -H "Sec-Fetch-Site: same-origin")
 https /v1/sign-in -f "${page[@]}" -c cookies --json "{\"name\": \"alex\", \"password\": \"$password\"}" >/dev/null
 grep -q __Host-rustfin cookies || fail "the cookie is not one for HTTPS"
-is "a change with the cookie" "$(https /v1/libraries -b cookies "${page[@]}" --json '{"name": "Films"}' -o library -w '%{http_code}')" 201
-is "one from another website" "$(https /v1/libraries -b cookies -H "Origin: https://evil.example" --json '{"name": "No"}' -o /dev/null -w '%{http_code}')" 403
+mkdir films
+films="{\"name\": \"Films\", \"kind\": \"films\", \"folders\": [\"$dir/films\"]}"
+is "a change with the cookie" "$(https /v1/libraries -b cookies "${page[@]}" --json "$films" -o library -w '%{http_code}')" 201
+is "one from another website" "$(https /v1/libraries -b cookies -H "Origin: https://evil.example" --json "$films" -o /dev/null -w '%{http_code}')" 403
 head -c 2000000 /dev/zero >big
 is "a body that is too large" "$(https /v1/tokens -H "Content-Type: application/json" --data-binary @big -o /dev/null -w '%{http_code}')" 413
-printf 0123456789 >film.mp4
-database "INSERT INTO titles (id, name, library_id, file) VALUES ('film', 'film', '$(jq -r .id library)', '$dir/film.mp4')"
+printf 0123456789 >films/film.mp4
+library=$(jq -r .id library)
+database "INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
+  VALUES ('film', '$library', 'film', 'film', 'film', 'film', 0)"
+database "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint)
+  VALUES ('film', 'film', '$library', '$dir/films', '$dir/films/film.mp4', 10, 0, 'film')"
 film=$(v1 POST me/playback '{"title_id": "film"}' | jq -r .address)
 is "a part of a film" "$(https "$film" -H "Range: bytes=2-4" -w ' %{http_code}')" "234 206"
 grep -q '/s/{pass}/video.*status=206' log || fail "the request is not in the log"

@@ -981,6 +981,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     };
     let mut live = None;
     let mut dns_records = Vec::new();
+    let mut folders: Vec<(String, String)> = Vec::new();
     if config.join(DATABASE).exists() {
         match db::open(config).await {
             Ok(db) => {
@@ -990,6 +991,8 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
                 swap.old = Some(Manifest::of(&mut old, ready.at).await?);
                 swap.keep_old = is_set_up(&mut old).await?;
                 dns_records = dns::all(&mut old).await?;
+                let confirmed = "SELECT library_id, path FROM library_folders WHERE confirmed";
+                folders = sqlx::query_as(confirmed).fetch_all(&mut *old).await?;
                 old.rollback().await?;
                 db.close().await;
             }
@@ -1008,6 +1011,14 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     let case = choice.case(ready.confirmed);
     apply(&mut change, &choice.record, case, ready.backup.change).await?;
     dns::put_back(&mut change, &dns_records).await?;
+    confirm_folders(&mut change, &folders).await?;
+    // No backup has the pictures, so the jobs have to get them again.
+    sqlx::query(
+        "UPDATE titles SET poster = NULL, backdrop = NULL, tmdb_at = NULL
+         WHERE poster IS NOT NULL OR backdrop IS NOT NULL",
+    )
+    .execute(&mut *change)
+    .await?;
     // Once, also when this is done again after a crash.
     sqlx::query(
         "INSERT INTO activity (at, what, by_id, by_name, address) SELECT ?1, ?2, ?3, ?4, ?5
@@ -1024,6 +1035,25 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     new.close().await;
     step("applied the record");
     Ok(swap)
+}
+
+/// Leaves only those folders of libraries confirmed that this machine had `before`, each for the same library.
+/// Any other could be made up, to have the server hand out files that nobody put in a library.
+async fn confirm_folders(
+    db: &mut SqliteConnection,
+    before: &[(String, String)],
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE library_folders SET confirmed = 0")
+        .execute(&mut *db)
+        .await?;
+    for (library, path) in before {
+        sqlx::query("UPDATE library_folders SET confirmed = 1 WHERE library_id = ? AND path = ?")
+            .bind(library)
+            .bind(path)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Puts the new data in place and keeps the old. It can be cut off anywhere and begun again: each step
@@ -1654,6 +1684,7 @@ mod tests {
     use crate::{
         settings::Http,
         testing::{ADMIN_PASSWORD, Answer, PASSWORD, TestServer, choice},
+        titles,
     };
 
     const NEW_PASSWORD: &str = "nine red kites over the hill";
@@ -1694,6 +1725,7 @@ mod tests {
                 ("sam", sam),
                 ("home", home),
                 ("films", films),
+                ("shows", shows),
                 ("key", key),
             ];
             Self {
@@ -2238,6 +2270,56 @@ mod tests {
             (&json!(RECOVERY), &json!(RECOVERY))
         );
         all_off(&mut server).await;
+    }
+
+    /// A backup can name any folder, as one that has the server's secrets.
+    #[tokio::test]
+    async fn only_folders_that_this_machine_had_are_read_after_a_restore() {
+        let mut full = Full::new().await;
+        let films = full.ids["films"].clone();
+        let server = &full.server;
+        for (id, library) in [("film", &films), ("show", &full.ids["shows"])] {
+            server.add_title(library, id, None, b"film").await;
+        }
+        let set = "UPDATE titles SET poster = 'v1', tmdb_at = 1 WHERE id = 'film'";
+        sqlx::query(set).execute(&server.app.db).await.unwrap();
+        let backup = server.back_up().await;
+        let mut new = new_machine(server).await;
+        // By title: whether its file is opened.
+        let opens = async |server: &TestServer| -> HashMap<String, bool> {
+            let files: Vec<(String, String, String)> =
+                sqlx::query_as("SELECT title_id, library_id, path FROM files")
+                    .fetch_all(&server.app.db)
+                    .await
+                    .unwrap();
+            let mut opens = HashMap::new();
+            for (title, library, path) in files {
+                let opened = titles::open_path(&server.app, &library, &path).await;
+                opens.insert(title, opened.unwrap().is_ok());
+            }
+            opens
+        };
+        let both = |film, show| HashMap::from([("film".into(), film), ("show".into(), show)]);
+        assert_eq!(opens(server).await, both(true, true));
+
+        restore_new(&mut new, &backup, json!(false)).await;
+        assert_eq!(opens(&new).await, both(false, false));
+
+        // Here the folder of the shows belongs to another library since, which not everyone may see.
+        let moved = "INSERT INTO libraries (id, name) VALUES ('other', 'Other');
+             UPDATE library_folders SET library_id = 'other'
+             WHERE library_id = (SELECT id FROM libraries WHERE name = 'Shows')";
+        sqlx::raw_sql(moved).execute(&server.app.db).await.unwrap();
+        full.restore(&backup, Value::Null).await;
+        let server = &full.server;
+        assert_eq!(opens(server).await, both(true, false));
+        // The pictures aren't in the backup, and are asked for again.
+        let film: (Option<String>, Option<i64>) =
+            sqlx::query_as("SELECT poster, tmdb_at FROM titles WHERE id = 'film'")
+                .fetch_one(&server.app.db)
+                .await
+                .unwrap();
+        assert_eq!(film, (None, None));
     }
 
     /// Restore case 3: nobody is in until an admin says so, and the way back in works.

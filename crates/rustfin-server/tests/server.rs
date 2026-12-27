@@ -609,18 +609,22 @@ async fn a_video_pass_sends_parts_outlives_a_restart_and_is_cut_off_in_the_middl
     // Far more than what fits between the server and a player that doesn't read.
     let size = 64 * 1024 * 1024;
     let film: Vec<u8> = (0..size).map(|n: usize| (n / 1000) as u8).collect();
-    let file = dir.path().join("film.mkv");
+    let media = TempDir::new().unwrap();
+    let folder = media.path().canonicalize().unwrap();
+    let file = folder.join("film.mkv");
     fs::write(&file, &film).unwrap();
     let db = database(dir.path()).await;
-    sqlx::query("INSERT INTO libraries VALUES ('films', 'Films')")
-        .execute(&db)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO titles VALUES ('film', 'Film', 'films', NULL, ?)")
-        .bind(file.to_str())
-        .execute(&db)
-        .await
-        .unwrap();
+    for query in [
+        "INSERT INTO libraries (id, name) VALUES ('films', 'Films')",
+        "INSERT INTO library_folders (library_id, path, confirmed) VALUES ('films', ?1, 1)",
+        "INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
+         VALUES ('film', 'films', 'Film', 'film', 'film', 'film', 0)",
+        "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint)
+         VALUES ('film', 'film', 'films', ?1, ?2, 0, 0, 'film')",
+    ] {
+        let query = sqlx::query(query).bind(folder.to_str());
+        query.bind(file.to_str()).execute(&db).await.unwrap();
+    }
     let head = format!(
         "POST /v1/me/playback HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
     );

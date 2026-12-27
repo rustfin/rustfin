@@ -1,0 +1,72 @@
+-- Films: the folders of a library, the films found in them, their files, and how each one is played.
+-- Times are milliseconds since 1970.
+
+ALTER TABLE libraries ADD COLUMN kind TEXT NOT NULL DEFAULT 'films' CHECK (kind IN ('films', 'series'));
+ALTER TABLE libraries ADD COLUMN looked_at INTEGER; -- when the last look through it ended. None: not yet
+
+-- The server reads nothing outside these: see `open_path` in `titles.rs`.
+CREATE TABLE library_folders (
+    library_id TEXT NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    path TEXT NOT NULL, -- the full path, with every link in it followed at the time it was added
+    -- Whether an admin of this machine named it. 0 after a restore, when this machine didn't have it before.
+    -- Then nothing in it is read, and it counts as offline.
+    confirmed INTEGER NOT NULL CHECK (confirmed IN (0, 1)),
+    offline_since INTEGER, -- none: it was there at the last look
+    PRIMARY KEY (library_id, path)
+) STRICT, WITHOUT ROWID;
+
+-- Made again, because nothing ever filled it. A title without files stays for 90 days.
+DROP TABLE titles;
+CREATE TABLE titles (
+    id TEXT PRIMARY KEY,
+    library_id TEXT NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    name TEXT NOT NULL,          -- as people see it
+    sort_name TEXT NOT NULL,     -- `sort_name(name)` in `titles.rs`: change them together
+    search_name TEXT NOT NULL,   -- `fold(name)` in `titles.rs`, and other names it can be found by after it
+    year INTEGER,
+    age_rating INTEGER CHECK (age_rating BETWEEN 0 AND 18), -- none: hidden from everyone with a rating cap
+    description TEXT,
+    runtime_ms INTEGER,
+    key TEXT NOT NULL,           -- a file with this key is one of this film
+    -- none: not found or not asked yet. unsure: found something, but it may be another film
+    match TEXT NOT NULL DEFAULT 'none' CHECK (match IN ('none', 'unsure', 'matched')),
+    tmdb_id INTEGER,
+    tmdb_at INTEGER,             -- when TMDb was last asked. None: ask now, whatever `match` says
+    -- The version of each picture, which is part of its address. Letters, digits, - and _. None: no picture
+    poster TEXT,
+    backdrop TEXT,
+    added_at INTEGER NOT NULL,
+    missing_since INTEGER        -- none: at least one of its files is there. Otherwise nobody sees it
+) STRICT;
+
+-- For lists, of one library and of all.
+CREATE INDEX titles_by_library ON titles (library_id, sort_name, id);
+CREATE INDEX titles_by_name ON titles (sort_name, id);
+CREATE INDEX titles_by_key ON titles (library_id, key);
+
+CREATE TABLE files (
+    id TEXT PRIMARY KEY,
+    title_id TEXT NOT NULL REFERENCES titles ON DELETE CASCADE,
+    library_id TEXT NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    folder TEXT NOT NULL,        -- the path of the library folder it was found in
+    path TEXT NOT NULL,          -- the full path. Never open it: `open_path` in `titles.rs` does
+    size INTEGER NOT NULL,       -- in bytes
+    modified_at INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,   -- the same after it was moved or renamed
+    container TEXT,              -- as ffprobe names it, such as `mov,mp4,m4a,3gp,3g2,mj2` or `matroska,webm`
+    duration_ms INTEGER,
+    tracks TEXT CHECK (json_valid(tracks)),       -- `Tracks` in `probe.rs`, as JSON
+    broken TEXT,                 -- why ffprobe can't read it, as a code. None: it can
+    keyframes TEXT CHECK (json_valid(keyframes)), -- filled when it is first needed, as JSON
+    missing_since INTEGER,       -- none: it was there at the last look
+    -- Not the path alone: a missing file can still be here when its folder went to another library.
+    UNIQUE (library_id, path)
+) STRICT;
+
+CREATE INDEX files_by_title ON files (title_id);
+CREATE INDEX files_by_fingerprint ON files (fingerprint);
+
+-- Which file is played, and how. They stay the same with a new pass.
+ALTER TABLE playbacks ADD COLUMN file_id TEXT; -- no reference, as with the others
+ALTER TABLE playbacks ADD COLUMN way TEXT NOT NULL DEFAULT 'as_is' CHECK (way IN ('as_is', 'sound', 'both'));
+ALTER TABLE playbacks ADD COLUMN reasons TEXT NOT NULL DEFAULT '[]'; -- why it is converted, as JSON

@@ -37,11 +37,11 @@ An admin can do the same through `/v1/backups`. The server doesn't make backups 
 
 A server that is told to stop finishes a backup that it is making, and then stops. If it is killed first, as Docker does after 10 seconds, there is no backup, and the next start removes what is left of it.
 
-**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries, people's own settings, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
+**In a backup:** accounts with their rights, passwords and PINs (as hashes), API keys (as hashes), libraries with their folders and what is known about their films, people's own settings, activity, and the settings `http.allowed_websites`, `log.format`, `log.level` and `updates.check`.
 
 A PIN that is off after too many wrong tries works again after a restore: the count is as it was in the backup.
 
-**Never in a backup:** signed-in devices, invites, reset links and the outside check. What the server knows about updates and visits without HTTPS isn't either: it finds that out again. The certificate for HTTPS, its key and the token for your domain's DNS stay in `secrets` in the config folder: a backup only says that there was a token, so that a restore on a new machine can tell you to run `rustfin https` again.
+**Never in a backup:** the films themselves and their pictures, signed-in devices, invites, reset links and the outside check. What the server knows about updates and visits without HTTPS isn't either: it finds that out again. The certificate for HTTPS, its key and the token for your domain's DNS stay in `secrets` in the config folder: a backup only says that there was a token, so that a restore on a new machine can tell you to run `rustfin https` again.
 
 ## The access record
 
@@ -83,6 +83,7 @@ Everyone is signed out, and all invites and reset links have ended. Each person 
 |---|---|
 | Someone was removed | Back in the list, but off until an admin allows them by name |
 | A library was removed | Back, but only admins see it until one gives it to people again |
+| A library got another folder, or this is another machine | Its films are there, but nothing in that folder plays or is looked at until an admin confirms the folder with `PUT /v1/libraries/{id}` |
 | Someone joined | Gone |
 | Someone has another password | Off until they set a new one with a reset link |
 | A PIN is new or was changed or removed | No PIN works. The profile asks for the password until there is a new PIN |

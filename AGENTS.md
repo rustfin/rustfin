@@ -72,12 +72,19 @@ docker build -t rustfin docker
   | `src/outside.rs` | Outside access: the server's names, the job that keeps the port open or closes it, its file `outside-access.json`, what the name leads to, its route, `rustfin outside-access` |
   | `src/outside_check.rs` | The one-time link that shows whether the server is reached from outside, its routes, `rustfin outside-access check` |
   | `src/api.rs` | `/v1`: its routes, the one error form, JSON input, the description |
-  | `src/accounts.rs` | Accounts of people and households, libraries, and every change to who may do what |
+  | `src/accounts.rs` | Accounts of people and households, and every change to who may do what |
   | `src/households.rs` | Adding a household, the picker, opening and leaving a profile, PINs |
   | `src/sign_in.rs` | Signing in and out, one's own password |
   | `src/sessions.rs` | Tokens and the cookie, who signed a device in and who is watching, the guards for routes, signed-in devices |
   | `src/links.rs` | Invites and reset links, joining, and setting a new password with a link |
   | `src/api_keys.rs` | API keys |
+  | `src/libraries.rs` | Libraries and their folders, and choosing a folder on the server |
+  | `src/titles.rs` | Who may see a title, their list, page and pictures, and opening their files |
+  | `src/scan.rs` | Looking through the libraries for films. Does nothing yet |
+  | `src/probe.rs` | What is in a video file, as `files.tracks` holds it |
+  | `src/tmdb.rs` | The key for TMDb and its routes. Asks TMDb nothing yet |
+  | `src/decide.rs` | How a file is played, and why. As it is, always, for now |
+  | `src/ffmpeg.rs` | Whether this machine has a good FFmpeg. Doesn't look yet |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
   | `src/abilities.rs` | What a signed-in device can play, as it says itself |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
@@ -149,11 +156,12 @@ docker build -t rustfin docker
    | `Confirmed` | Everyone who is signed in and typed their own password on this device in the last 15 minutes |
    | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
    | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. All other guards refuse a key. Never for accounts, rights, links, API keys, backups or server settings |
+   | `Viewer` | The person who is watching right now, and their API keys. Only for a `GET` that a page asks for by itself, as with a picture: it can't send the switch number then |
    | `OnHousehold` | A device that a household signed in, whoever is watching, and also when nobody is. For the picker |
    | `Anyone` | Every sign-in and API key, also with nobody picked or from a screen that is out of date. Only for `getMe` and `signOut` |
    | none, and `security(())` | Anyone |
 
-   All but the last two refuse a request from a screen that shows someone else. All but the last three refuse a household where nobody is picked. See "Who is asking".
+   All but `Viewer`, `Anyone` and none refuse a request from a screen that shows someone else. All but `OnHousehold`, `Anyone` and none refuse a household where nobody is picked. See "Who is asking".
 
 3. List every answer it can give. `CommonErrors` goes on every route. Take JSON with `Input<T>`, never axum's `Json`, whose errors repeat what was sent, and add `InputErrors`. Take the ID in an address with `Id`, and what comes after `?` with axum's `Query`, with `QueryErrors`.
 4. Fail with `Failure`, which becomes an `ApiError`, the only error form. Its message is fixed text a person can act on.
@@ -196,9 +204,20 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `Playback::look` in `playback.rs` is the one place that says whether a pass works, and if not, why. It works that out from the tables each time: the person is on, the sign-in is there, the switch number is the same, they reach the library and the rating fits, no 24 hours since the pass was made, no 2 hours of silence. A new way to lose access goes there, with a line in the test `every_ending_cuts_off_a_long_answer_and_keeps_its_reason`.
 - `playbacks.ended` only keeps a final reason: a stop, one that a request ran into, and, by a trigger, that an account was off which is switched on again. Silence and the time limit are never saved: after those `renewPass` gives the same session a new pass, which takes the place of the old one.
 - `on_chromecast` skips the switch number and nothing else, and doesn't keep the profile open on the device it came from.
-- **To send a file**, take its path from the `titles` table and nowhere else, answer with `ServeFile`, and put the body through `while_it_works`. That looks again every 5 seconds, right before a piece goes out, and counts as use. What the web server and the system have already taken over can still arrive.
+- **To send a file**, open it with `titles::open_path`, answer with `ServeFile` for what is open (`open_as_path`), and put the body through `while_it_works`. That looks again every 5 seconds, right before a piece goes out, and counts as use. What the web server and the system have already taken over can still arrive.
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
-- `titles` has only what this needs, and no route fills it yet. Tests use `TestServer::add_title`.
+- `playbacks` keeps the file, the way and the reasons it started with, and a new pass goes on with them. A pass opens only the kind of address its way has: `/video` for `as_is`, `/index.m3u8` and its parts for the others.
+- No code fills `titles` and `files` yet. Tests use `TestServer::add_title` and `add_film`.
+
+## Libraries and titles
+
+- **Who may see a title** is said once, in `select_titles!` in `titles.rs`, and every query for a person starts with it. A hidden title gets the same answer as one that isn't there. A new route goes in `ROUTES` or `LISTS` in the test `a_hidden_title_is_hidden_on_every_route_like_one_that_isnt_there`, which fails until it is.
+- **A file is only opened with `open_path`**, which looks at what it opened and not at the path. `files.path` can be made up, and anyone who may write in a media folder can put a link there. Another program gets what is open as its standard input, with `/proc/self/fd/0` as the name of the file, never the path.
+- A folder comes only from an admin, and is saved with its links followed. After a restore only those that this machine had already, for the same library, are `confirmed`. Nothing in any other is read until an admin names it in `changeLibrary`.
+- Look at a folder before a change begins, never in it: a disk can take any time to answer, and every other write waits.
+- After changing `files.missing_since`, call `titles::follow_files`. After changing `titles.name`, write `sort_name` and `search_name` again.
+- Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second.
+- A picture's file name comes from `picture_file`, because its title's ID and its version can be made up too.
 
 ## Backup and restore
 

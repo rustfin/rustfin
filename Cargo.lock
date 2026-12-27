@@ -2464,6 +2464,7 @@ dependencies = [
  "ipnet",
  "jsonschema",
  "libc",
+ "mime_guess",
  "pbkdf2",
  "proptest",
  "qrcode",

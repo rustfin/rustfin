@@ -4,7 +4,7 @@ import { type Browser, expect, type Locator, type Page, test as base } from "@pl
 import { type Client, createClient } from "@rustfin/toolkit";
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, request as send, type Server as Proxy } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -98,6 +98,13 @@ export class Server {
 
   get backups() {
     return join(this.config, "backups");
+  }
+
+  /** Adds a library for films with an empty folder of its own. */
+  addLibrary(app: Client, name: string) {
+    const folder = join(this.#folder, "media", crypto.randomUUID());
+    mkdirSync(folder, { recursive: true });
+    return app.addLibrary({ name, kind: "films", folders: [folder] });
   }
 
   /** Waits until the process has ended by itself. */

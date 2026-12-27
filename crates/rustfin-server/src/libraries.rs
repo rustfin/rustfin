@@ -1,0 +1,895 @@
+//! Libraries: adding, changing and removing them, their folders, and choosing a folder on the server.
+
+use std::{
+    collections::HashSet,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, SqliteConnection, types};
+use tokio::task::spawn_blocking;
+use utoipa::{IntoParams, ToSchema};
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use crate::{
+    accounts::{Change, clean_name, wrong_input},
+    activity::What,
+    api::{
+        ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors,
+        QueryErrors,
+    },
+    db, jobs,
+    scan::{self, Look},
+    sessions::{Admin, ConfirmedAdmin, OrKey, SignedIn},
+    titles,
+};
+
+const MOST_FOLDERS: usize = 20;
+/// How many folders one answer of `listServerFolders` has at most.
+const MOST_SHOWN: usize = 1000;
+
+pub fn routes() -> OpenApiRouter<App> {
+    OpenApiRouter::new()
+        .routes(routes!(list, add))
+        .routes(routes!(details))
+        .routes(routes!(change, remove))
+        .routes(routes!(look))
+        .routes(routes!(empty_folder))
+        .routes(routes!(server_folders))
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, sqlx::Type, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+#[schema(as = LibraryKind)]
+enum Kind {
+    Films,
+    Series,
+}
+
+#[derive(FromRow, Serialize, ToSchema)]
+struct Library {
+    id: String,
+    name: String,
+    kind: Kind,
+}
+
+/// The libraries you reach.
+#[utoipa::path(
+    get,
+    path = "/libraries",
+    operation_id = "listLibraries",
+    responses((status = 200, description = "The libraries, by name", body = Vec<Library>), GuardErrors, CommonErrors)
+)]
+async fn list(
+    OrKey(by): OrKey<SignedIn>,
+    State(app): State<App>,
+) -> Result<Json<Vec<Library>>, Failure> {
+    let libraries = sqlx::query_as(
+        "SELECT id, name, kind FROM libraries WHERE id IN (SELECT value FROM json_each(?))
+         ORDER BY name, id",
+    )
+    .bind(types::Json(&by.account.libraries))
+    .fetch_all(&app.db)
+    .await?;
+    Ok(Json(libraries))
+}
+
+/// How the server gets on with a library.
+#[derive(Serialize, ToSchema)]
+struct LibraryDetails {
+    id: String,
+    name: String,
+    kind: Kind,
+    folders: Vec<LibraryFolder>,
+    /// How many films people can see in it.
+    films: i64,
+    /// How many of those have no information from TMDb.
+    unmatched: i64,
+    /// How many files the server can't read.
+    broken: i64,
+    /// None: it isn't being looked through right now.
+    looking: Option<Look>,
+    /// When the last look ended, in milliseconds since 1970. None: there was none yet.
+    looked_at: Option<i64>,
+}
+
+#[derive(FromRow, Serialize, ToSchema)]
+struct LibraryFolder {
+    path: String,
+    state: FolderState,
+    /// How many films' files are in it, as of the last look.
+    files: i64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, sqlx::Type, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+enum FolderState {
+    Ready,
+    /// At the last look it couldn't be read, or it was suddenly empty. What was in it stays as it was. If it
+    /// really is empty, say so with `confirmEmptyFolder`.
+    Offline,
+    /// It came with a backup, and this machine didn't have it before. Nothing in it is read until an admin
+    /// names it in `changeLibrary`.
+    NotConfirmed,
+}
+
+#[derive(FromRow)]
+struct Counted {
+    #[sqlx(flatten)]
+    library: Library,
+    films: i64,
+    unmatched: i64,
+    broken: i64,
+    looked_at: Option<i64>,
+}
+
+/// Every library with its folders, and how the server gets on with it. For admins.
+#[utoipa::path(
+    get,
+    path = "/libraries/details",
+    operation_id = "listLibraryDetails",
+    responses((status = 200, description = "The libraries, by name", body = Vec<LibraryDetails>), GuardErrors, CommonErrors)
+)]
+async fn details(_by: Admin, State(app): State<App>) -> Result<Json<Vec<LibraryDetails>>, Failure> {
+    let mut db = app.db.begin().await?;
+    let libraries: Vec<Counted> = sqlx::query_as(
+        "SELECT id, name, kind, looked_at,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL) AS films,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL
+                 AND match <> 'matched') AS unmatched,
+             (SELECT count(*) FROM files WHERE library_id = l.id AND missing_since IS NULL
+                 AND broken IS NOT NULL) AS broken
+         FROM libraries l ORDER BY name, id",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let looking = app.looking.lock().expect("no panic while locked").clone();
+    let mut all = Vec::new();
+    for counted in libraries {
+        let Library { id, name, kind } = counted.library;
+        let folders = sqlx::query_as(
+            "SELECT path, iif(NOT confirmed, 'not_confirmed', iif(offline_since IS NULL, 'ready', 'offline')) AS state,
+                 (SELECT count(*) FROM files WHERE library_id = ?1 AND folder = f.path
+                      AND missing_since IS NULL) AS files
+             FROM library_folders f WHERE library_id = ?1 ORDER BY path",
+        );
+        all.push(LibraryDetails {
+            folders: folders.bind(&id).fetch_all(&mut *db).await?,
+            name,
+            kind,
+            films: counted.films,
+            unmatched: counted.unmatched,
+            broken: counted.broken,
+            looking: looking.get(&id).copied(),
+            looked_at: counted.looked_at,
+            id,
+        });
+    }
+    Ok(Json(all))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct NewLibrary {
+    #[schema(min_length = 1, max_length = 64)]
+    name: String,
+    kind: Kind,
+    /// Full paths of folders on the server, such as `/media/films`. The server only reads them.
+    #[schema(min_items = 1, max_items = 20)]
+    folders: Vec<String>,
+}
+
+/// Add a library, and look for films in its folders. For admins, after their own password.
+///
+/// When a folder is refused, `names` says which. A link is followed once, now: the library has the folder it
+/// leads to.
+#[utoipa::path(
+    post,
+    path = "/libraries",
+    operation_id = "addLibrary",
+    request_body = NewLibrary,
+    responses(
+        (status = 201, description = "The new library", body = Library),
+        (status = 409, description = "A folder is inside or around one of another library, or one named here", body = ApiError),
+        GuardErrors,
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn add(
+    by: ConfirmedAdmin,
+    State(app): State<App>,
+    Input(new): Input<NewLibrary>,
+) -> Result<(StatusCode, Json<Library>), Failure> {
+    let library = Library {
+        id: db::random_id(),
+        name: clean_name(&new.name)?,
+        kind: new.kind,
+    };
+    let folders = check_folders(&app, new.folders, HashSet::new()).await?;
+    let mut change = Change::start(&app, &by).await?;
+    sqlx::query("INSERT INTO libraries (id, name, kind) VALUES (?, ?, ?)")
+        .bind(&library.id)
+        .bind(&library.name)
+        .bind(library.kind)
+        .execute(&mut **change)
+        .await?;
+    set_folders(&mut change, &library.id, &folders).await?;
+    jobs::want(&mut **change, scan::JOB).await?;
+    let about = (&*library.id, &*library.name);
+    change.save(What::LibraryAdded, about).await?;
+    app.jobs.start_wanted(scan::JOB);
+    app.live.libraries_changed();
+    Ok((StatusCode::CREATED, Json(library)))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct LibraryChange {
+    #[schema(min_length = 1, max_length = 64)]
+    name: String,
+    /// All of them, not only new ones. A folder named here counts as confirmed.
+    #[schema(min_items = 1, max_items = 20)]
+    folders: Vec<String>,
+}
+
+/// Change the name and the folders of a library, and look through it again. For admins, after their own
+/// password.
+///
+/// A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
+/// does the film, with what is known about it.
+#[utoipa::path(
+    put,
+    path = "/libraries/{id}",
+    operation_id = "changeLibrary",
+    params(("id" = String, Path)),
+    request_body = LibraryChange,
+    responses(
+        (status = 200, description = "The library as it is now", body = Library),
+        (status = 404, description = "No such library", body = ApiError),
+        (status = 409, description = "A folder is inside or around one of another library, or one named here", body = ApiError),
+        GuardErrors,
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn change(
+    by: ConfirmedAdmin,
+    State(app): State<App>,
+    Id(id): Id,
+    Input(new): Input<LibraryChange>,
+) -> Result<Json<Library>, Failure> {
+    name_of(&mut *app.db.acquire().await?, &id).await?;
+    let name = clean_name(&new.name)?;
+    // An admin of this machine named these before. One that is offline now must not stand in the way.
+    let known: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id = ? AND confirmed")
+            .bind(&id)
+            .fetch_all(&app.db)
+            .await?;
+    let folders = check_folders(&app, new.folders, known.into_iter().collect()).await?;
+    let mut change = Change::start(&app, &by).await?;
+    let library =
+        sqlx::query_as("UPDATE libraries SET name = ? WHERE id = ? RETURNING id, name, kind")
+            .bind(&name)
+            .bind(&id)
+            .fetch_optional(&mut **change)
+            .await?;
+    let library: Library = library.ok_or_else(no_library)?;
+    set_folders(&mut change, &id, &folders).await?;
+    let now = app.clock.now();
+    sqlx::query(
+        "UPDATE files SET missing_since = ?1 WHERE library_id = ?2 AND missing_since IS NULL
+             AND folder NOT IN (SELECT path FROM library_folders WHERE library_id = ?2)",
+    )
+    .bind(now)
+    .bind(&id)
+    .execute(&mut **change)
+    .await?;
+    titles::follow_files(&mut change, &id, now).await?;
+    jobs::want(&mut **change, scan::JOB).await?;
+    change.save(What::LibraryChanged, (&id, &name)).await?;
+    app.jobs.start_wanted(scan::JOB);
+    app.live.libraries_changed();
+    app.live.titles_changed();
+    Ok(Json(library))
+}
+
+/// Remove a library, for everyone. Its files stay where they are. For admins, after their own password.
+#[utoipa::path(
+    delete,
+    path = "/libraries/{id}",
+    operation_id = "removeLibrary",
+    params(("id" = String, Path)),
+    responses(
+        (status = 204, description = "Removed"),
+        (status = 404, description = "No such library", body = ApiError),
+        GuardErrors,
+        CommonErrors,
+    )
+)]
+async fn remove(
+    by: ConfirmedAdmin,
+    State(app): State<App>,
+    Id(id): Id,
+) -> Result<StatusCode, Failure> {
+    let mut change = Change::start(&app, &by).await?;
+    let name = name_of(&mut change, &id).await?;
+    sqlx::query("DELETE FROM libraries WHERE id = ?")
+        .bind(&id)
+        .execute(&mut **change)
+        .await?;
+    change.save(What::LibraryRemoved, (&id, &name)).await?;
+    app.live.libraries_changed();
+    app.live.titles_changed();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Look for new, changed and missing films. For admins.
+///
+/// The server also does this every hour. It looks through all libraries, one after another, and one that
+/// hasn't changed takes a moment.
+#[utoipa::path(
+    post,
+    path = "/libraries/{id}/look",
+    operation_id = "lookThroughLibrary",
+    params(("id" = String, Path)),
+    responses(
+        (status = 202, description = "It begins, or it goes on and begins once more after that"),
+        (status = 404, description = "No such library", body = ApiError),
+        GuardErrors,
+        CommonErrors,
+    )
+)]
+async fn look(_by: Admin, State(app): State<App>, Id(id): Id) -> Result<StatusCode, Failure> {
+    let mut db = db::change(&app.db).await?;
+    name_of(&mut db, &id).await?;
+    jobs::want(&mut *db, scan::JOB).await?;
+    db.commit().await?;
+    app.jobs.start_wanted(scan::JOB);
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct EmptyFolder {
+    /// As `listLibraryDetails` has it.
+    path: String,
+}
+
+/// Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own
+/// password.
+///
+/// A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by
+/// itself. If the films come back within 90 days, what is known about them is still there.
+#[utoipa::path(
+    post,
+    path = "/libraries/{id}/empty-folder",
+    operation_id = "confirmEmptyFolder",
+    params(("id" = String, Path)),
+    request_body = EmptyFolder,
+    responses(
+        (status = 204, description = "Its films are gone"),
+        (status = 404, description = "No such library, or it has no such folder", body = ApiError),
+        (status = 409, description = "The folder isn't offline", body = ApiError),
+        GuardErrors,
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn empty_folder(
+    by: ConfirmedAdmin,
+    State(app): State<App>,
+    Id(id): Id,
+    Input(folder): Input<EmptyFolder>,
+) -> Result<StatusCode, Failure> {
+    let mut change = Change::start(&app, &by).await?;
+    let name = name_of(&mut change, &id).await?;
+    let is_offline: Option<bool> = sqlx::query_scalar(
+        "SELECT offline_since IS NOT NULL FROM library_folders WHERE library_id = ? AND path = ?",
+    )
+    .bind(&id)
+    .bind(&folder.path)
+    .fetch_optional(&mut **change)
+    .await?;
+    match is_offline {
+        None => {
+            return Err(Failure::from(ErrorCode::NotFound)
+                .message("There is no such folder in this library."));
+        }
+        Some(false) => {
+            return Err(Failure::from(ErrorCode::Conflict).message(
+                "This folder isn't offline, so there is nothing to confirm. Load this again.",
+            ));
+        }
+        Some(true) => {}
+    }
+    let now = app.clock.now();
+    sqlx::query(
+        "UPDATE files SET missing_since = ?
+         WHERE library_id = ? AND folder = ? AND missing_since IS NULL",
+    )
+    .bind(now)
+    .bind(&id)
+    .bind(&folder.path)
+    .execute(&mut **change)
+    .await?;
+    sqlx::query(
+        "UPDATE library_folders SET offline_since = NULL WHERE library_id = ? AND path = ?",
+    )
+    .bind(&id)
+    .bind(&folder.path)
+    .execute(&mut **change)
+    .await?;
+    titles::follow_files(&mut change, &id, now).await?;
+    change.save(What::LibraryChanged, (&id, &name)).await?;
+    app.live.libraries_changed();
+    app.live.titles_changed();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct Where {
+    /// The full path of a folder. Without it: `/`.
+    path: Option<String>,
+}
+
+/// A folder on the server and the folders in it.
+#[derive(Serialize, ToSchema)]
+struct ServerFolder {
+    /// With every link followed.
+    path: String,
+    /// The folder around it. None: this is `/`.
+    parent: Option<String>,
+    /// The names of the folders in it, sorted, at most 1,000. Without hidden ones.
+    folders: Vec<String>,
+    /// False: the server may not look inside.
+    is_readable: bool,
+}
+
+/// The folders on the server, one level at a time, for choosing those of a library. For admins, after their
+/// own password.
+#[utoipa::path(
+    get,
+    path = "/server-folders",
+    operation_id = "listServerFolders",
+    params(Where),
+    responses(
+        (status = 200, description = "The folder", body = ServerFolder),
+        (status = 404, description = "No such folder on the server, or the server may not see it", body = ApiError),
+        (status = 422, description = "`path` is not a full path", body = ApiError),
+        GuardErrors,
+        QueryErrors,
+        CommonErrors,
+    )
+)]
+async fn server_folders(
+    _by: ConfirmedAdmin,
+    Query(wanted): Query<Where>,
+) -> Result<Json<ServerFolder>, Failure> {
+    let path = PathBuf::from(wanted.path.unwrap_or_else(|| "/".to_owned()));
+    if !path.is_absolute() {
+        return Err(wrong_input(NOT_FULL));
+    }
+    let read = spawn_blocking(move || read_folder(&path)).await;
+    let folder = read.map_err(|_| Failure::from(ErrorCode::InternalServerError))?;
+    folder.map(Json).ok_or_else(|| {
+        Failure::from(ErrorCode::NotFound)
+            .message("There is no such folder on the server, or the server may not see it.")
+    })
+}
+
+fn read_folder(path: &Path) -> Option<ServerFolder> {
+    let path = path.canonicalize().ok().filter(|path| path.is_dir())?;
+    let entries = fs::read_dir(&path);
+    let is_readable = entries.is_ok();
+    // Asks only where a link leads: looking at anything else could wait for a disk that is off.
+    let is_folder = |entry: &fs::DirEntry| match entry.file_type() {
+        Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+        Ok(kind) => kind.is_dir(),
+        Err(_) => false,
+    };
+    let entries = entries.into_iter().flatten().flatten();
+    let names = entries.filter(is_folder).map(|entry| entry.file_name());
+    // One that isn't UTF-8 can't be sent, or kept.
+    let mut folders: Vec<String> = names.filter_map(|name| name.into_string().ok()).collect();
+    folders.retain(|name| !name.starts_with('.'));
+    folders.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
+    folders.truncate(MOST_SHOWN);
+    Some(ServerFolder {
+        parent: path.parent().and_then(Path::to_str).map(str::to_owned),
+        path: path.to_str()?.to_owned(),
+        folders,
+        is_readable,
+    })
+}
+
+const NOT_FULL: &str = "Use the full path of a folder, which starts with /.";
+
+/// The folders as they really are, if they can be a library's. Waits for disks, so never inside a change.
+/// `known` are used as they are.
+async fn check_folders(
+    app: &App,
+    typed: Vec<String>,
+    known: HashSet<String>,
+) -> Result<Vec<String>, Failure> {
+    if !(1..=MOST_FOLDERS).contains(&typed.len()) {
+        return Err(wrong_input("A library has 1 to 20 folders."));
+    }
+    let own = app.restores.settings.folders.own();
+    let check = move || {
+        let folders = typed.into_iter().map(|path| {
+            if known.contains(&path) {
+                return Ok(path);
+            }
+            check_folder(&path, &own).map_err(|message| wrong_input(message).names(vec![path]))
+        });
+        folders.collect()
+    };
+    let checked = spawn_blocking(check).await;
+    checked.unwrap_or_else(|_| Err(ErrorCode::InternalServerError.into()))
+}
+
+fn check_folder(path: &str, own: &[PathBuf]) -> Result<String, &'static str> {
+    const CANT_READ: &str = "The server can't read this folder. Let the server's user read it and everything in it, or choose another one.";
+    if !Path::new(path).is_absolute() {
+        return Err(NOT_FULL);
+    }
+    let real = Path::new(path)
+        .canonicalize()
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidInput => {
+                "There is no such folder on the server. In Docker, only folders that were attached to the container are there."
+            }
+            _ => CANT_READ,
+        })?;
+    if !real.is_dir() {
+        return Err("This is a file. Choose the folder it is in.");
+    }
+    if own.iter().any(|own| real.starts_with(own)) {
+        return Err("The server keeps its own data in this folder. Choose another one.");
+    }
+    fs::read_dir(&real).map_err(|_| CANT_READ)?;
+    let real = real.to_str();
+    real.map(str::to_owned).ok_or(
+        "The name of this folder has signs that the server can't keep. Give it another name.",
+    )
+}
+
+/// Gives a library exactly these folders, and none that another one has a part of.
+async fn set_folders(
+    db: &mut SqliteConnection,
+    library: &str,
+    folders: &[String],
+) -> Result<(), Failure> {
+    let others: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM library_folders WHERE library_id <> ?")
+            .bind(library)
+            .fetch_all(&mut *db)
+            .await?;
+    let overlap = |a: &str, b: &str| Path::new(a).starts_with(b) || Path::new(b).starts_with(a);
+    for (at, folder) in folders.iter().enumerate() {
+        let refuse = |message| {
+            let failure = Failure::from(ErrorCode::Conflict).message(message);
+            Err(failure.names(vec![folder.clone()]))
+        };
+        if folders[..at].iter().any(|other| overlap(folder, other)) {
+            return refuse(
+                "This folder is named twice, or it is inside or around another one here.",
+            );
+        }
+        if others.iter().any(|other| overlap(folder, other)) {
+            return refuse("This folder is inside or around a folder of another library.");
+        }
+    }
+    let list = types::Json(folders);
+    for query in [
+        "DELETE FROM library_folders
+         WHERE library_id = ?1 AND path NOT IN (SELECT value FROM json_each(?2))",
+        // The `WHERE` is for SQLite, which would take the conflict for a join.
+        "INSERT INTO library_folders (library_id, path, confirmed)
+         SELECT ?1, value, 1 FROM json_each(?2) WHERE true ON CONFLICT DO UPDATE SET confirmed = 1",
+    ] {
+        sqlx::query(query)
+            .bind(library)
+            .bind(list)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+fn no_library() -> Failure {
+    Failure::from(ErrorCode::NotFound).message("There is no such library.")
+}
+
+async fn name_of(db: &mut SqliteConnection, id: &str) -> Result<String, Failure> {
+    let name = sqlx::query_scalar("SELECT name FROM libraries WHERE id = ?");
+    let name = name.bind(id).fetch_optional(db).await?;
+    name.ok_or_else(no_library)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::testing::TestServer;
+
+    async fn details(server: &TestServer, admin: &str) -> Value {
+        let answer = server
+            .ask(admin, "GET /v1/libraries/details", Value::Null)
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.body
+    }
+
+    async fn is_wanted(server: &TestServer) -> bool {
+        let query = "SELECT count(*) FROM jobs WHERE name = ? AND is_wanted";
+        let count: i64 = sqlx::query_scalar(query)
+            .bind(scan::JOB)
+            .fetch_one(&server.app.db)
+            .await
+            .unwrap();
+        let done = sqlx::query("DELETE FROM jobs").execute(&server.app.db);
+        done.await.unwrap();
+        count > 0
+    }
+
+    #[tokio::test]
+    async fn a_library_takes_only_folders_that_can_be_one() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let media = server.media();
+        let path = |name: &str| media.join(name).to_str().unwrap().to_owned();
+        for folder in ["taken/films/deep", "new/deep", "newer", "closed"] {
+            fs::create_dir_all(media.join(folder)).unwrap();
+        }
+        fs::write(media.join("file"), "").unwrap();
+        symlink(server.config(), media.join("own")).unwrap();
+        symlink(media.join("taken/films"), media.join("link")).unwrap();
+        let closed = fs::Permissions::from_mode(0o0);
+        fs::set_permissions(media.join("closed"), closed).unwrap();
+        let new = |folders: &[&str]| json!({"name": "New", "kind": "films", "folders": folders});
+        let taken = json!({"name": "Taken", "kind": "films", "folders": [path("taken/films")]});
+        let taken = server.ask(&admin, "POST /v1/libraries", taken).await;
+        assert_eq!(taken.status, 201, "{}", taken.body);
+        assert!(is_wanted(&server).await);
+        let config = server.config().to_str().unwrap();
+        let logs = server.app.log_folder.to_str().unwrap();
+        let many: Vec<String> = (0..21).map(|n| path(&n.to_string())).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        // Root may read everything.
+        let is_root = fs::read_dir(media.join("closed")).is_ok();
+        for (folders, status, words) in [
+            (&[][..], 422, "1 to 20 folders"),
+            (&many, 422, "1 to 20 folders"),
+            (&["films"], 422, "full path"),
+            (&[""], 422, "full path"),
+            (&[&path("none")], 422, "no such folder"),
+            (&[&path("file/x")], 422, "no such folder"),
+            (&["/a\0b"], 422, "no such folder"),
+            (&[&path("file")], 422, "This is a file"),
+            (
+                &[&path("closed")],
+                if is_root { 201 } else { 422 },
+                "can't read",
+            ),
+            (&[config], 422, "its own data"),
+            (&[logs], 422, "its own data"),
+            (&[&path("own")], 422, "its own data"),
+            (&[&path("own/logs")], 422, "its own data"),
+            (&[&path("taken/films")], 409, "another library"),
+            (&[&path("taken/films/deep")], 409, "another library"),
+            (&[&path("taken")], 409, "another library"),
+            (&[&path("link")], 409, "another library"),
+            (&[&path("new"), &path("new/../new")], 409, "named twice"),
+            (&[&path("new/deep"), &path("new")], 409, "named twice"),
+        ] {
+            if status == 201 {
+                continue;
+            }
+            let answer = server.ask(&admin, "POST /v1/libraries", new(folders)).await;
+            assert_eq!(answer.status, status, "{folders:?}: {}", answer.body);
+            let message = answer.body["message"].as_str().unwrap();
+            assert!(message.contains(words), "{folders:?}: {message}");
+            // Says which one.
+            assert_eq!(answer.body["names"].is_array(), !words.contains("1 to 20"));
+        }
+        let count = "SELECT count(*) FROM libraries";
+        let count: i64 = sqlx::query_scalar(count)
+            .fetch_one(&server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert!(!is_wanted(&server).await);
+
+        // A name that only begins the same is another folder.
+        let answer = server.ask(
+            &admin,
+            "POST /v1/libraries",
+            new(&[&path("new"), &path("newer")]),
+        );
+        assert_eq!(answer.await.status, 201);
+    }
+
+    #[tokio::test]
+    async fn films_go_with_their_folder_and_an_admin_can_say_that_one_is_empty() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let library = server.add_library(&admin, "Films").await;
+        let first = server.folder_of(&library).await;
+        let second = server.media().join("z-second");
+        fs::create_dir(&second).unwrap();
+        server.add_title(&library, "one", None, b"film").await;
+        server.add_title(&library, "two", None, b"film").await;
+        let set = async |query| {
+            sqlx::raw_sql(query).execute(&server.app.db).await.unwrap();
+        };
+        let films = async || {
+            let page = server.ask(&admin, "GET /v1/titles", Value::Null).await.body;
+            page["titles"].as_array().unwrap().len()
+        };
+        let what = format!("/v1/libraries/{library}");
+        let put = async |name: &str, folders: &[&PathBuf]| {
+            let new = json!({"name": name, "folders": folders});
+            let answer = server.ask(&admin, &format!("PUT {what}"), new).await;
+            assert!(answer.status != 200 || is_wanted(&server).await);
+            answer
+        };
+        let changed = put("Movies", &[&first, &second]).await;
+        let expected = json!({"id": library, "name": "Movies", "kind": "films"});
+        assert_eq!((changed.status, changed.body), (200, expected));
+        assert_eq!(films().await, 2);
+        set("UPDATE titles SET match = 'matched' WHERE id = 'one';
+             UPDATE files SET broken = 'unreadable' WHERE id = 'two'")
+        .await;
+        let look = scan::Look { found: 3, done: 2 };
+        server
+            .app
+            .looking
+            .lock()
+            .unwrap()
+            .insert(library.clone(), look);
+        let folder =
+            |path: &PathBuf, state, files| json!({"path": path, "state": state, "files": files});
+        assert_eq!(
+            details(&server, &admin).await,
+            json!([{
+                "id": library, "name": "Movies", "kind": "films",
+                "folders": [folder(&first, "ready", 2), folder(&second, "ready", 0)],
+                "films": 2, "unmatched": 1, "broken": 1,
+                "looking": {"found": 3, "done": 2}, "looked_at": null
+            }])
+        );
+
+        // Not while it is there. Then its disk goes away, and nothing is lost before an admin says so.
+        let empty = format!("POST {what}/empty-folder");
+        let confirm = async |path: &PathBuf| {
+            let answer = server.ask(&admin, &empty, json!({"path": path})).await;
+            answer.status
+        };
+        assert_eq!(confirm(&first).await, 409);
+        assert_eq!(confirm(&server.media()).await, 404);
+        set("UPDATE library_folders SET offline_since = 1 WHERE path NOT LIKE '%z-second'").await;
+        fs::rename(&first, server.media().join("away")).unwrap();
+        // One that is known and offline can stay.
+        assert_eq!(put("Films", &[&first, &second]).await.status, 200);
+        let state = details(&server, &admin).await[0]["folders"].clone();
+        assert_eq!(state[0], folder(&first, "offline", 2));
+        assert_eq!(films().await, 2);
+        assert_eq!(confirm(&first).await, 204);
+        assert_eq!(films().await, 0);
+        let state = details(&server, &admin).await[0]["folders"].clone();
+        assert_eq!(state[0], folder(&first, "ready", 0));
+        set("UPDATE files SET missing_since = NULL; UPDATE titles SET missing_since = NULL").await;
+
+        // Without that folder its films are hidden, and nothing is forgotten.
+        assert_eq!(put("Films", &[&second]).await.status, 200);
+        assert_eq!(films().await, 0);
+        let kept = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM titles JOIN files ON title_id = titles.id",
+        );
+        assert_eq!(kept.fetch_one(&server.app.db).await.unwrap(), 2);
+        // Out of the library it is like any other, so it has to be there.
+        assert_eq!(put("Films", &[&first, &second]).await.status, 422);
+
+        // One from a backup: only naming it confirms it, and only if it can be a library's.
+        set("UPDATE library_folders SET confirmed = 0").await;
+        let state = details(&server, &admin).await[0]["folders"].clone();
+        assert_eq!(state[0], folder(&second, "not_confirmed", 0));
+        fs::rename(&second, server.media().join("z-away")).unwrap();
+        assert_eq!(put("Films", &[&second]).await.status, 422);
+        fs::rename(server.media().join("z-away"), &second).unwrap();
+        assert_eq!(put("Films", &[&second]).await.status, 200);
+        let state = details(&server, &admin).await[0]["folders"].clone();
+        assert_eq!(state[0], folder(&second, "ready", 0));
+
+        let look = format!("POST {what}/look");
+        assert_eq!(server.ask(&admin, &look, Value::Null).await.status, 202);
+        assert!(is_wanted(&server).await);
+        for (what, body) in [
+            (
+                "PUT /v1/libraries/none",
+                json!({"name": "x", "folders": [second]}),
+            ),
+            ("POST /v1/libraries/none/look", Value::Null),
+            ("POST /v1/libraries/none/empty-folder", json!({"path": "/"})),
+            ("DELETE /v1/libraries/none", Value::Null),
+        ] {
+            assert_eq!(server.ask(&admin, what, body).await.status, 404, "{what}");
+        }
+        assert!(!is_wanted(&server).await);
+        let remove = format!("DELETE {what}");
+        assert_eq!(server.ask(&admin, &remove, Value::Null).await.status, 204);
+        assert_eq!(kept_files(&server).await, 0);
+    }
+
+    async fn kept_files(server: &TestServer) -> i64 {
+        let count = sqlx::query_scalar("SELECT count(*) FROM files");
+        count.fetch_one(&server.app.db).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admin_finds_folders_on_the_server_and_nothing_else() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let media = server.media();
+        for name in ["b", "A", "c/deeper", ".hidden"] {
+            fs::create_dir_all(media.join(name)).unwrap();
+        }
+        fs::write(media.join("film.mp4"), "").unwrap();
+        symlink(media.join("c"), media.join("link")).unwrap();
+        symlink(media.join("film.mp4"), media.join("link-to-file")).unwrap();
+        let ask = async |path: &str| {
+            let what = format!("GET /v1/server-folders?path={path}");
+            let answer = server.ask(&admin, &what, Value::Null).await;
+            (answer.status, answer.body)
+        };
+        let (status, body) = ask(media.to_str().unwrap()).await;
+        assert_eq!(status, 200);
+        let expected = json!({
+            "path": media, "parent": media.parent(), "folders": ["A", "b", "c", "link"], "is_readable": true
+        });
+        assert_eq!(body, expected);
+        let (_, body) = ask(media.join("link").to_str().unwrap()).await;
+        assert_eq!(
+            (&body["path"], &body["folders"]),
+            (&json!(media.join("c")), &json!(["deeper"]))
+        );
+        let root = server
+            .ask(&admin, "GET /v1/server-folders", Value::Null)
+            .await
+            .body;
+        assert_eq!(
+            (&root["path"], &root["parent"]),
+            (&json!("/"), &Value::Null)
+        );
+        assert_eq!(ask("films").await.0, 422);
+        for wrong in ["none", "film.mp4"] {
+            assert_eq!(
+                ask(media.join(wrong).to_str().unwrap()).await.0,
+                404,
+                "{wrong}"
+            );
+        }
+        for n in 0..1001 {
+            fs::create_dir(media.join(format!("b/{n:04}"))).unwrap();
+        }
+        let (_, body) = ask(media.join("b").to_str().unwrap()).await;
+        assert_eq!(body["folders"].as_array().unwrap().len(), 1000);
+    }
+}

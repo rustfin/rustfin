@@ -5,6 +5,9 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { ConversionReason } from './conversionReason';
+import type { PlaybackKind } from './playbackKind';
+import type { PlaybackWay } from './playbackWay';
 
 /**
  * A playback session with its new pass.
@@ -12,6 +15,15 @@
 export interface PlaybackPass {
   /** What comes after the server's address, such as `/s/rf_v_.../video`. It is shown only now. */
   address: string;
+  /**
+     * How long the film is, in milliseconds. None: its file doesn't say.
+     * @nullable
+     */
+  duration_ms?: number | null;
   /** Of the playback session, for `getPlayback`, `stopPlayback` and `renewPass`. */
   id: string;
+  kind: PlaybackKind;
+  /** Why it is converted. Empty for `as_is`. */
+  reasons: ConversionReason[];
+  way: PlaybackWay;
 }

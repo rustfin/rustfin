@@ -28,6 +28,7 @@ igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"
 instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "rcgen", "time", "x509-parser"] }
 ipnet = { version = "2", features = ["serde"] }
 libc = "0.2"
+mime_guess = "2"
 pbkdf2 = { version = "0.13", default-features = false, features = ["sha2"] }
 qrcode = { version = "0.15", default-features = false }
 regex = { version = "1", default-features = false, features = ["std"] }

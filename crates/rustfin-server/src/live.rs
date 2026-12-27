@@ -1,7 +1,10 @@
 //! Live updates: one stream of Server-Sent Events per open app.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
@@ -48,6 +51,11 @@ pub enum LiveEvent {
     },
     /// Some events were missed: load again what is on the screen.
     Reload,
+    /// Titles came, went or changed: load them again. At most once a second. It says nothing about which,
+    /// and comes to everyone.
+    TitlesChanged,
+    /// A library, its folders or a look through it changed. At most once a second.
+    LibrariesChanged,
 }
 
 /// What every stream listens to.
@@ -57,6 +65,9 @@ pub struct Live {
     events: Arc<Mutex<Option<Sender<LiveEvent>>>>,
     /// Tells each stream to look again at whose it is.
     look_again: watch::Sender<()>,
+    /// Whether that event is about to go out.
+    titles: Arc<AtomicBool>,
+    libraries: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -64,7 +75,36 @@ impl Live {
         Self {
             events: Arc::new(Mutex::new(Some(Sender::new(BACKLOG)))),
             look_again: watch::Sender::new(()),
+            titles: Arc::default(),
+            libraries: Arc::default(),
         }
+    }
+
+    /// Call it after the change is saved, as often as there is one.
+    pub fn titles_changed(&self) {
+        self.send_soon(&self.titles, LiveEvent::TitlesChanged);
+    }
+
+    pub fn libraries_changed(&self) {
+        self.send_soon(&self.libraries, LiveEvent::LibrariesChanged);
+    }
+
+    /// Every change in the next second goes with the same event.
+    fn send_soon(&self, is_waiting: &Arc<AtomicBool>, event: LiveEvent) {
+        if is_waiting.swap(true, SeqCst) {
+            return;
+        }
+        let (events, is_waiting) = (self.events.clone(), is_waiting.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(LOOK_EVERY).await;
+            // First: a change from now on needs an event of its own.
+            is_waiting.store(false, SeqCst);
+            let events = events.lock().expect("no panic while locked");
+            if let Some(events) = &*events {
+                // An error says that nobody listens.
+                let _ = events.send(event);
+            }
+        });
     }
 
     /// Makes every stream look again after any change to the database, no matter who made it: a
@@ -284,6 +324,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn many_changes_in_a_second_are_one_event_and_none_is_lost() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let mut stream = connect(&server, &admin).await;
+        tokio::time::pause();
+        // A beat can come in between.
+        let mut event = async || loop {
+            let event = next(&mut stream).await.unwrap();
+            if !event.starts_with(':') {
+                return event;
+            }
+        };
+        for _ in 0..3 {
+            for _ in 0..100 {
+                server.app.live.titles_changed();
+            }
+            assert_eq!(event().await, "data: {\"type\":\"titles_changed\"}\n\n");
+        }
+        // The next one, so there were no more of the others.
+        server.app.live.libraries_changed();
+        assert!(event().await.contains("libraries_changed"));
+    }
+
+    #[tokio::test]
     async fn a_stream_ends_when_what_its_person_may_do_changes() {
         let server = TestServer::new().await;
         let admin = server.admin().await;
@@ -390,7 +454,12 @@ mod tests {
     #[test]
     fn events_are_as_described() {
         let mut schema: serde_json::Value = serde_json::from_str(crate::api::openapi()).unwrap();
-        let events = [LiveEvent::Hello { version: "1" }, LiveEvent::Reload];
+        let events = [
+            LiveEvent::Hello { version: "1" },
+            LiveEvent::Reload,
+            LiveEvent::TitlesChanged,
+            LiveEvent::LibrariesChanged,
+        ];
         let described = &schema["components"]["schemas"]["LiveEvent"]["oneOf"];
         assert_eq!(described.as_array().unwrap().len(), events.len());
         schema["$ref"] = "#/components/schemas/LiveEvent".into();

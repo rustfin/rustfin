@@ -1,6 +1,9 @@
 //! For tests: a server with a real database, a first admin (or none yet) and a clock that can be moved.
 
-use std::{net::SocketAddr, path::Path};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use axum::{
     Router,
@@ -14,7 +17,10 @@ use tower::ServiceExt;
 use crate::{
     accounts::{self, Role},
     api::App,
+    db::random_id,
+    probe::{Audio, Tracks, Video},
     settings::{Http, Https, Settings},
+    titles,
 };
 
 pub const ADMIN_PASSWORD: &str = "seven green lamps by the harbour";
@@ -39,7 +45,47 @@ pub struct TestServer {
     pub app: App,
     pub router: Router,
     settings: Settings,
-    folder: tempfile::TempDir,
+    _folder: tempfile::TempDir,
+    /// Not in the server's own folders, because no library can be there.
+    media: tempfile::TempDir,
+}
+
+/// What ffprobe would find in a film. As it is made, every browser plays it.
+pub struct Film<'a> {
+    pub container: &'a str,
+    pub duration_ms: Option<i64>,
+    pub tracks: Tracks,
+    pub broken: Option<&'a str>,
+}
+
+impl Default for Film<'_> {
+    fn default() -> Self {
+        let video = Video {
+            codec: "h264".into(),
+            profile: Some("High".into()),
+            level: Some(41),
+            width: 1920,
+            height: 1080,
+            pixel_format: Some("yuv420p".into()),
+            ..Video::default()
+        };
+        let audio = Audio {
+            index: 1,
+            codec: "aac".into(),
+            channels: 2,
+            ..Audio::default()
+        };
+        Self {
+            container: "mov,mp4,m4a,3gp,3g2,mj2",
+            duration_ms: Some(6_000_000),
+            tracks: Tracks {
+                video: Some(video),
+                audio: vec![audio],
+                subtitles: Vec::new(),
+            },
+            broken: None,
+        }
+    }
 }
 
 pub struct Answer {
@@ -119,7 +165,8 @@ impl TestServer {
             router: crate::http::router(db, app.clone(), Vec::new()),
             app,
             settings,
-            folder,
+            _folder: folder,
+            media: tempfile::tempdir().unwrap(),
         }
     }
 
@@ -257,26 +304,83 @@ impl TestServer {
         answer.body["id"].as_str().unwrap().to_owned()
     }
 
+    /// Adds a library for films with an empty folder of its own.
     pub async fn add_library(&self, admin: &str, name: &str) -> String {
-        let new = json!({"name": name});
+        let folder = self.media().join(random_id());
+        std::fs::create_dir(&folder).unwrap();
+        let new = json!({"name": name, "kind": "films", "folders": [folder]});
         let answer = self.ask(admin, "POST /v1/libraries", new).await;
         assert_eq!(answer.status, 201, "{}", answer.body);
         answer.body["id"].as_str().unwrap().to_owned()
     }
 
-    /// Puts a title in the database, because no route does yet, with `file` as what is in its file.
-    /// Its ID is its name.
-    pub async fn add_title(&self, library: &str, name: &str, rating: Option<u8>, file: &[u8]) {
-        let path = self.folder.path().join(format!("{name}.mp4"));
-        std::fs::write(&path, file).unwrap();
-        sqlx::query("INSERT INTO titles (id, name, library_id, age_rating, file) VALUES (?1, ?1, ?2, ?3, ?4)")
-            .bind(name)
+    /// Where the folders of libraries are, as they really are.
+    pub fn media(&self) -> PathBuf {
+        self.media.path().canonicalize().unwrap()
+    }
+
+    /// The first folder of a library.
+    pub async fn folder_of(&self, library: &str) -> PathBuf {
+        let folder = "SELECT path FROM library_folders WHERE library_id = ? ORDER BY path";
+        let folder: String = sqlx::query_scalar(folder)
             .bind(library)
-            .bind(rating)
-            .bind(path.to_str())
-            .execute(&self.app.db)
+            .fetch_one(&self.app.db)
             .await
             .unwrap();
+        folder.into()
+    }
+
+    /// Adds a film that every browser plays, with `file` as what is in its file. Its ID is its name.
+    pub async fn add_title(&self, library: &str, name: &str, rating: Option<u8>, file: &[u8]) {
+        self.add_film(library, name, rating, file, Film::default())
+            .await;
+    }
+
+    /// The same, with something else in its file as ffprobe sees it. In the database as a look through the
+    /// library leaves it. Its file's ID is its name too, and its path `<folder>/<name>.mp4`.
+    pub async fn add_film(
+        &self,
+        library: &str,
+        name: &str,
+        rating: Option<u8>,
+        file: &[u8],
+        film: Film<'_>,
+    ) {
+        let folder = self.folder_of(library).await;
+        let path = folder.join(format!("{name}.mp4"));
+        std::fs::write(&path, file).unwrap();
+        let now = self.app.clock.now();
+        sqlx::query(
+            "INSERT INTO titles (id, library_id, name, sort_name, search_name, age_rating, key, added_at)
+             VALUES (?1, ?2, ?1, ?3, ?4, ?5, ?4, ?6)",
+        )
+        .bind(name)
+        .bind(library)
+        .bind(titles::sort_name(name))
+        .bind(titles::fold(name))
+        .bind(rating)
+        .bind(now)
+        .execute(&self.app.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint,
+                 container, duration_ms, tracks, broken)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?1, ?7, ?8, ?9, ?10)",
+        )
+        .bind(name)
+        .bind(library)
+        .bind(folder.to_str())
+        .bind(path.to_str())
+        .bind(file.len() as i64)
+        .bind(now)
+        .bind(film.container)
+        .bind(film.duration_ms)
+        .bind(serde_json::to_string(&film.tracks).unwrap())
+        .bind(film.broken)
+        .execute(&self.app.db)
+        .await
+        .unwrap();
     }
 
     /// Makes an API key for whoever `token` belongs to, and returns it with its ID.

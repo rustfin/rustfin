@@ -42,6 +42,8 @@ pub enum What {
     AccountRemoved,
     AdminRecovered,
     LibraryAdded,
+    /// Its name or its folders, or an admin said that a folder is really empty.
+    LibraryChanged,
     LibraryRemoved,
     ApiKeyAdded,
     ApiKeyRemoved,
@@ -50,6 +52,8 @@ pub enum What {
     /// The token for the domain's DNS, for HTTPS.
     DnsTokenSet,
     DnsTokenRemoved,
+    TmdbKeySet,
+    TmdbKeyRemoved,
     InviteAdded,
     InviteCancelled,
     InviteUsed,
@@ -109,7 +113,7 @@ struct Activity {
     at: i64,
     what: What,
     /// The account, library, title or unused invite it is about. None for a setting, for the server
-    /// itself, for the token for DNS, and for a refused sign-in with a name nobody has.
+    /// itself, for the token for DNS or the TMDb key, and for a refused sign-in with a name nobody has.
     subject_id: Option<String>,
     /// What it was called then.
     subject_name: Option<String>,

@@ -5,7 +5,9 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { ConversionReason } from './conversionReason';
 import type { PlaybackEnding } from './playbackEnding';
+import type { PlaybackWay } from './playbackWay';
 
 /**
  * One of your own playback sessions.
@@ -14,7 +16,10 @@ export interface MyPlayback {
   ended?: PlaybackEnding | null;
   id: string;
   on_chromecast: boolean;
+  /** Why it is converted. Empty for `as_is`. */
+  reasons: ConversionReason[];
   /** Milliseconds since 1970. */
   started_at: number;
   title_id: string;
+  way: PlaybackWay;
 }
