@@ -217,12 +217,48 @@ by_hand false --network host
 by_hand false -p 8421:8421 -e RUSTFIN_HTTPS__HOME_ADDRESS=$runner
 CASES
 
+echo "== FFmpeg: with its license, and without parts that nobody may pass on"
+docker run --rm --entrypoint sh "$image" -c 'cd /usr/share/doc/ffmpeg && grep -q "GNU GENERAL PUBLIC LICENSE" LICENSE.txt && cat SOURCE.txt'
+said=$(docker run --rm --entrypoint ffmpeg "$image" -version)
+if grep -q enable-nonfree <<<"$said"; then echo "this FFmpeg may not be passed on" >&2; exit 1; fi
+
 echo "== as a careful owner: another user, read-only program files and media, no extra rights"
 mkdir "$dir/config" "$dir/media" && sudo chown 12345:23456 "$dir/config"
+# In a form that no browser plays as it is.
+docker run --rm --entrypoint ffmpeg --user "$(id -u):$(id -g)" -v "$dir/media:/media" "$image" -v error \
+  -f lavfi -i testsrc2=s=1280x720:r=24:d=14 -f lavfi -i sine=d=14 -c:v libx265 -preset ultrafast -x265-params log-level=none \
+  -c:a ac3 "/media/Test Pattern (2020).mkv"
+chmod -R a+rX "$dir/media"
 docker run -d --name smoke "${no_updates[@]}" --user 12345:23456 --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$dir/config:/config" -v "$dir/media:/media:ro" --tmpfs /cache:mode=1777 --tmpfs /transcode:mode=1777 "$image" >/dev/null
 healthy "read-only"
 [ -z "$(sudo find "$dir/config" -mindepth 1 ! \( -uid 12345 -gid 23456 \))" ]
+echo "-- a film that has to be converted"
+recover alex
+address=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' smoke):8420
+admin=$(curl -fsS "$address/v1/tokens" --json "{\"name\": \"alex\", \"password\": \"$password\"}" | jq -r .token)
+as_admin=(curl -fsS -H "Authorization: Bearer $admin")
+"${as_admin[@]}" "$address/v1/libraries" --json '{"name": "Films", "kind": "films", "folders": ["/media"]}' >/dev/null
+for _ in $(seq 60); do
+  film=$("${as_admin[@]}" "$address/v1/titles" | jq -r '.titles[0].id // empty')
+  [ -n "$film" ] && break
+  sleep 1
+done
+[ -n "$film" ] || { docker logs smoke; echo "the film was not found" >&2; exit 1; }
+started=$("${as_admin[@]}" "$address/v1/me/playback" --json "{\"title_id\": \"$film\"}")
+jq -c 'del(.address)' <<<"$started"
+[ "$(jq -r .way <<<"$started")" = both ]
+playlist=$address$(jq -r .address <<<"$started")
+curl -fsS "$playlist" | grep -q '^3\.ts$'
+# The last one too, for which FFmpeg starts again.
+for part in 0 3; do
+  curl -fsS -o "$dir/part" "${playlist%index.m3u8}$part.ts"
+  said=$(docker exec -i smoke ffprobe -v error -show_entries stream=codec_name -of csv=p=0 -f mpegts - <"$dir/part" | sort -u | tr '\n' ' ')
+  echo "part $part: $said"
+  [ "$said" = "aac h264 " ]
+done
+"${as_admin[@]}" -X DELETE "$address/v1/me/playback/$(jq -r .id <<<"$started")"
+[ -z "$(docker exec smoke find /transcode -type f)" ]
 stops_cleanly
 docker rm smoke >/dev/null
 

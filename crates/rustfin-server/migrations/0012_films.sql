@@ -60,15 +60,42 @@ CREATE TABLE files (
     tracks TEXT CHECK (json_valid(tracks)),       -- `Tracks` in `probe.rs`, as JSON
     broken TEXT,                 -- why ffprobe can't read it, as a code. None: it can
     keyframes TEXT CHECK (json_valid(keyframes)), -- filled when it is first needed, as JSON
+    sound_ms INTEGER,            -- how long the first sound goes on, filled when it is first needed
     missing_since INTEGER,       -- none: it was there at the last look
     -- Not the path alone: a missing file can still be here when its folder went to another library.
     UNIQUE (library_id, path)
 ) STRICT;
 
+-- They are of what was in the file when they were found.
+CREATE TRIGGER another_file_is_looked_into_again AFTER UPDATE OF size, modified_at ON files
+WHEN (OLD.size, OLD.modified_at) <> (NEW.size, NEW.modified_at) BEGIN
+    UPDATE files SET keyframes = NULL, sound_ms = NULL WHERE id = NEW.id;
+END;
+
 CREATE INDEX files_by_title ON files (title_id);
 CREATE INDEX files_by_fingerprint ON files (fingerprint);
 
--- Which file is played, and how. They stay the same with a new pass.
-ALTER TABLE playbacks ADD COLUMN file_id TEXT; -- no reference, as with the others
-ALTER TABLE playbacks ADD COLUMN way TEXT NOT NULL DEFAULT 'as_is' CHECK (way IN ('as_is', 'sound', 'both'));
-ALTER TABLE playbacks ADD COLUMN reasons TEXT NOT NULL DEFAULT '[]'; -- why it is converted, as JSON
+-- Made again too, for what is new in it: without titles nobody could start one. One line for each time someone
+-- presses play. Whether its pass still works is worked out from the other tables at every use (`playback.rs`).
+DROP TABLE playbacks;
+CREATE TABLE playbacks (
+    id TEXT PRIMARY KEY,
+    -- No references: that one of these is gone ends the pass, and the line has to say so.
+    session_id TEXT NOT NULL,        -- the sign-in or API key it was started with
+    signed_in_by TEXT NOT NULL,      -- whose sign-in that is: a person or a household
+    person_id TEXT NOT NULL,         -- who is watching
+    title_id TEXT NOT NULL,
+    -- Which file is played, and how. They stay the same with a new pass.
+    file_id TEXT,
+    way TEXT NOT NULL DEFAULT 'as_is' CHECK (way IN ('as_is', 'sound', 'both')),
+    reasons TEXT NOT NULL DEFAULT '[]', -- why it is converted, as JSON
+    on_chromecast INTEGER NOT NULL CHECK (on_chromecast IN (0, 1)),
+    switch_number INTEGER,           -- of the sign-in, when it started. None: an API key
+    started_at INTEGER NOT NULL,
+    pass_hash BLOB NOT NULL UNIQUE,  -- SHA-256. A new pass takes its place
+    pass_made_at INTEGER NOT NULL,
+    used_at INTEGER NOT NULL,        -- written at most once a minute
+    -- Why it is over, once that is final. The others follow from the times and from the title.
+    ended TEXT CHECK (ended IN ('signed_out', 'profile_switched', 'access_lost', 'switched_off', 'stopped',
+        'stopped_by_admin', 'conversion_failed', 'disk_full'))
+) STRICT;

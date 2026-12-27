@@ -205,8 +205,8 @@ printf 0123456789 >films/film.mp4
 library=$(jq -r .id library)
 database "INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
   VALUES ('film', '$library', 'film', 'film', 'film', 'film', 0)"
-database "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint)
-  VALUES ('film', 'film', '$library', '$dir/films', '$dir/films/film.mp4', 10, 0, 'film')"
+database "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint, container)
+  VALUES ('film', 'film', '$library', '$dir/films', '$dir/films/film.mp4', 10, 0, 'film', 'mov,mp4')"
 film=$(v1 POST me/playback '{"title_id": "film"}' | jq -r .address)
 is "a part of a film" "$(https "$film" -H "Range: bytes=2-4" -w ' %{http_code}')" "234 206"
 grep -q '/s/{pass}/video.*status=206' log || fail "the request is not in the log"

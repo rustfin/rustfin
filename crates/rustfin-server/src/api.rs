@@ -34,6 +34,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     abilities, account_settings, accounts, activity, api_keys, backup,
     clock::Clock,
+    convert::Conversions,
     db,
     edit_settings::{self, Running},
     ffmpeg::Ffmpeg,
@@ -69,6 +70,7 @@ pub struct App {
     /// Locked for reading while a backup is made, so that a stop can wait for it.
     pub backups: Arc<RwLock<()>>,
     pub clock: Clock,
+    pub conversions: Arc<Conversions>,
     pub ffmpeg: Arc<Ffmpeg>,
     pub https: Arc<Https>,
     pub jobs: JobList,
@@ -105,6 +107,7 @@ impl App {
             db,
             backups: Arc::default(),
             clock: Clock::default(),
+            conversions: Arc::new(Conversions::new(settings)),
             ffmpeg,
             https: Arc::new(Https::new(settings)),
             jobs: JobList::default(),
@@ -258,10 +261,8 @@ pub enum ErrorCode {
     /// The film has to be converted, and the server has no FFmpeg that can.
     FfmpegMissing,
     /// The server converts as many films as it may at once. Nobody who is watching is stopped.
-    #[expect(dead_code, reason = "for the part that converts")]
     TooManyConversions,
     /// The film has to be converted, and the disk has no room for that.
-    #[expect(dead_code, reason = "for the part that converts")]
     DiskFull,
     PayloadTooLarge,
     UnsupportedMediaType,

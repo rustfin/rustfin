@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::probe::Tracks;
+use crate::probe::{Audio, Tracks, Video};
 
 /// How a file is played. The first is the cheapest.
 #[derive(
@@ -36,7 +36,7 @@ pub struct Reason {
 pub enum ReasonCode {
     /// The kind of file, such as MKV.
     Container,
-    /// The form of the picture, such as HEVC or 10-bit color.
+    /// The form of the picture, such as HEVC or 10-bit color, or that it is stored turned or stretched.
     PictureFormat,
     /// The picture is larger than 1080p.
     PictureSize,
@@ -57,9 +57,310 @@ pub enum Device {
 }
 
 /// How to play a file with these tracks. `container`: as ffprobe names it. No reasons for `AsIs`.
-// The part that converts takes the place of what is in here.
-pub fn decide(_tracks: &Tracks, _container: &str, device: Device) -> (Way, Vec<Reason>) {
-    match device {
-        Device::AnyBrowser => (Way::AsIs, Vec::new()),
+///
+/// `Sound` also needs a picture that can be cut without converting it, which only its file can tell: see
+/// `keyframes.rs`.
+pub fn decide(tracks: &Tracks, container: &str, device: Device) -> (Way, Vec<Reason>) {
+    let Device::AnyBrowser = device;
+    let mut reasons = tracks.video.as_ref().map_or_else(Vec::new, picture_reasons);
+    let has_to_convert_picture = !reasons.is_empty();
+    let is_mp4 = container.split(',').any(|name| name == "mp4");
+    let sound = tracks.audio.first().filter(|sound| !plays(sound));
+    reasons.extend(sound.map(sound_reason));
+    if !is_mp4 {
+        reasons.push(ReasonCode::Container.because(format!(
+            "Browsers can't open {}.",
+            container_name(container)
+        )));
+    }
+    if has_to_convert_picture {
+        return (Way::Both, reasons);
+    }
+    if reasons.is_empty() {
+        return (Way::AsIs, reasons);
+    }
+    // What a player gets then has no place to say these.
+    if let Some(video) = &tracks.video
+        && (video.rotation != 0 || !has_square_pixels(video))
+    {
+        reasons.push(ReasonCode::PictureFormat.because(
+            "The picture is stored turned or stretched, and only converting it keeps it right.",
+        ));
+        return (Way::Both, reasons);
+    }
+    (Way::Sound, reasons)
+}
+
+/// Whether every browser plays this sound, in an MP4 and in the parts of a playlist.
+pub fn plays(sound: &Audio) -> bool {
+    let profile = sound.profile.as_deref();
+    match &*sound.codec {
+        "aac" => profile.is_none_or(|is| ["LC", "HE-AAC", "HE-AACv2"].contains(&is)),
+        "mp3" => true,
+        _ => false,
+    }
+}
+
+pub fn is_hdr(video: &Video) -> bool {
+    let transfer = video.color_transfer.as_deref();
+    matches!(transfer, Some("smpte2084" | "arib-std-b67"))
+}
+
+/// None or nonsense: square.
+pub fn has_square_pixels(video: &Video) -> bool {
+    let shape = video.pixel_shape.as_deref();
+    let shape = shape.and_then(|shape| shape.split_once(':'));
+    shape.is_none_or(|(width, height)| width == height || width == "0" || height == "0")
+}
+
+impl ReasonCode {
+    pub fn because(self, message: impl Into<String>) -> Reason {
+        let message = message.into();
+        Reason {
+            code: self,
+            message,
+        }
+    }
+}
+
+/// Why not every browser plays this picture.
+fn picture_reasons(video: &Video) -> Vec<Reason> {
+    let mut reasons = Vec::new();
+    let profile = video.profile.as_deref().unwrap_or("High");
+    let pixels = video.pixel_format.as_deref().unwrap_or("yuv420p");
+    let is_plain_h264 = ["Constrained Baseline", "Baseline", "Main", "High"].contains(&profile)
+        && ["yuv420p", "yuvj420p"].contains(&pixels)
+        && video.level.is_none_or(|level| level <= 51);
+    if video.codec != "h264" {
+        reasons.push(ReasonCode::PictureFormat.because(format!(
+            "The picture is {}, which not every browser plays.",
+            picture_name(&video.codec)
+        )));
+    } else if !is_plain_h264 {
+        reasons.push(ReasonCode::PictureFormat.because(
+            "The picture is a kind of H.264 that not every browser plays, such as one with 10-bit color.",
+        ));
+    }
+    let (long, short) = (video.width.max(video.height), video.width.min(video.height));
+    if long > 1920 || short > 1080 {
+        reasons.push(
+            ReasonCode::PictureSize
+                .because("The picture is larger than 1080p, which not every device plays."),
+        );
+    }
+    if video.is_interlaced {
+        reasons.push(ReasonCode::Interlaced.because(
+            "The picture is interlaced, as on old TVs, and browsers would show it with stripes.",
+        ));
+    }
+    if is_hdr(video) {
+        reasons.push(
+            ReasonCode::Hdr
+                .because("The picture is HDR, and most screens would show its colors wrong."),
+        );
+    }
+    reasons
+}
+
+fn sound_reason(sound: &Audio) -> Reason {
+    let name = match &*sound.codec {
+        "aac" => "this kind of AAC",
+        "ac3" => "Dolby Digital",
+        "eac3" => "Dolby Digital Plus",
+        "truehd" => "Dolby TrueHD",
+        "dts" => "DTS",
+        "flac" => "FLAC",
+        "opus" => "Opus",
+        "vorbis" => "Vorbis",
+        "mp2" => "MP2",
+        name if name.starts_with("pcm") => "uncompressed",
+        _ => "this kind of",
+    };
+    ReasonCode::SoundFormat.because(format!("Not every browser plays {name} sound."))
+}
+
+fn picture_name(codec: &str) -> &str {
+    match codec {
+        "hevc" => "HEVC",
+        "av1" => "AV1",
+        "vp8" => "VP8",
+        "vp9" => "VP9",
+        "mpeg2video" => "MPEG-2",
+        "mpeg4" => "MPEG-4 (such as DivX or Xvid)",
+        "vc1" | "wmv3" => "VC-1",
+        _ => "in a rare form",
+    }
+}
+
+fn container_name(container: &str) -> &str {
+    match container.split(',').next().unwrap_or_default() {
+        "matroska" => "MKV files",
+        "avi" => "AVI files",
+        "asf" => "WMV files",
+        "mpeg" => "MPEG files",
+        "mpegts" => "TS files",
+        "ogg" => "every OGG file",
+        _ => "this kind of file",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Film;
+
+    const MP4: &str = "mov,mp4,m4a,3gp,3g2,mj2";
+    const MKV: &str = "matroska,webm";
+
+    fn way(container: &str, change: impl FnOnce(&mut Tracks)) -> (Way, Vec<ReasonCode>) {
+        let mut tracks = Film::default().tracks;
+        change(&mut tracks);
+        let (way, reasons) = decide(&tracks, container, Device::AnyBrowser);
+        for reason in &reasons {
+            assert!(reason.message.ends_with('.'), "{}", reason.message);
+        }
+        (way, reasons.iter().map(|reason| reason.code).collect())
+    }
+
+    #[test]
+    fn the_cheapest_way_that_every_browser_plays() {
+        use ReasonCode::*;
+        use Way::*;
+        let video = |change: fn(&mut Video)| {
+            move |tracks: &mut Tracks| change(tracks.video.as_mut().unwrap())
+        };
+        let audio =
+            |change: fn(&mut Audio)| move |tracks: &mut Tracks| change(&mut tracks.audio[0]);
+
+        for (container, change, expected) in [
+            (MP4, video(|_| ()), (AsIs, vec![])),
+            (
+                MP4,
+                video(|v| v.profile = Some("Main".into())),
+                (AsIs, vec![]),
+            ),
+            (
+                MP4,
+                video(|v| (v.width, v.height) = (1080, 1920)),
+                (AsIs, vec![]),
+            ),
+            // Browsers follow both in an MP4.
+            (MP4, video(|v| v.rotation = 90), (AsIs, vec![])),
+            (
+                MP4,
+                video(|v| v.pixel_shape = Some("64:45".into())),
+                (AsIs, vec![]),
+            ),
+            (MKV, video(|_| ()), (Sound, vec![Container])),
+            (
+                MKV,
+                video(|v| v.pixel_shape = Some("1:1".into())),
+                (Sound, vec![Container]),
+            ),
+            (
+                MKV,
+                video(|v| v.pixel_shape = Some("0:1".into())),
+                (Sound, vec![Container]),
+            ),
+            (
+                MKV,
+                video(|v| v.rotation = 90),
+                (Both, vec![Container, PictureFormat]),
+            ),
+            (
+                MKV,
+                video(|v| v.pixel_shape = Some("64:45".into())),
+                (Both, vec![Container, PictureFormat]),
+            ),
+            (
+                MP4,
+                video(|v| v.codec = "hevc".into()),
+                (Both, vec![PictureFormat]),
+            ),
+            (
+                MKV,
+                video(|v| v.codec = "av1".into()),
+                (Both, vec![PictureFormat, Container]),
+            ),
+            (
+                MP4,
+                video(|v| v.profile = Some("High 10".into())),
+                (Both, vec![PictureFormat]),
+            ),
+            (
+                MP4,
+                video(|v| v.pixel_format = Some("yuv422p".into())),
+                (Both, vec![PictureFormat]),
+            ),
+            (
+                MP4,
+                video(|v| v.level = Some(52)),
+                (Both, vec![PictureFormat]),
+            ),
+            (
+                MP4,
+                video(|v| (v.width, v.height) = (1920, 1440)),
+                (Both, vec![PictureSize]),
+            ),
+            (
+                MP4,
+                video(|v| (v.width, v.height) = (2560, 1080)),
+                (Both, vec![PictureSize]),
+            ),
+            (
+                MP4,
+                video(|v| v.is_interlaced = true),
+                (Both, vec![Interlaced]),
+            ),
+            (
+                MP4,
+                video(|v| v.color_transfer = Some("smpte2084".into())),
+                (Both, vec![Hdr]),
+            ),
+            (
+                MP4,
+                video(|v| v.color_transfer = Some("arib-std-b67".into())),
+                (Both, vec![Hdr]),
+            ),
+        ] {
+            assert_eq!(way(container, change), expected);
+        }
+        for (container, change, expected) in [
+            (MP4, audio(|a| a.codec = "mp3".into()), (AsIs, vec![])),
+            (
+                MP4,
+                audio(|a| a.profile = Some("HE-AAC".into())),
+                (AsIs, vec![]),
+            ),
+            (
+                MP4,
+                audio(|a| a.profile = Some("xHE-AAC".into())),
+                (Sound, vec![SoundFormat]),
+            ),
+            (
+                MP4,
+                audio(|a| a.codec = "ac3".into()),
+                (Sound, vec![SoundFormat]),
+            ),
+            (
+                MKV,
+                audio(|a| a.codec = "dts".into()),
+                (Sound, vec![SoundFormat, Container]),
+            ),
+        ] {
+            assert_eq!(way(container, change), expected);
+        }
+        let silent = |tracks: &mut Tracks| tracks.audio.clear();
+        assert_eq!(way(MP4, silent), (AsIs, vec![]));
+        assert_eq!(way("mpegts", silent), (Sound, vec![Container]));
+        let everything = |tracks: &mut Tracks| {
+            let video = tracks.video.as_mut().unwrap();
+            video.codec = "hevc".into();
+            (video.width, video.height) = (3840, 2160);
+            video.color_transfer = Some("smpte2084".into());
+            tracks.audio[0].codec = "truehd".into();
+        };
+        let all = vec![PictureFormat, PictureSize, Hdr, SoundFormat, Container];
+        assert_eq!(way(MKV, everything), (Both, all));
     }
 }

@@ -54,6 +54,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `ma
 (cd web && bun run build)
 cargo build --release
 install -D target/release/rustfin docker/dist/rustfin-amd64   # rustfin-arm64 on ARM
+scripts/ffmpeg.sh docker/dist/ffmpeg-amd64                    # ffmpeg-arm64 on ARM
 docker build -t rustfin docker
 ```
 
@@ -87,7 +88,9 @@ docker build -t rustfin docker
   | `src/pictures.rs` | Keeping the pictures of titles, taking one from a film that has none, and removing those of titles that are gone |
   | `src/tmdb.rs` | The key for TMDb and its routes, and the job that finds films there: what surely is that film, its information and pictures |
   | `src/ratings.rs` | The age that each country's ratings are for |
-  | `src/decide.rs` | How a file is played, and why. As it is, always, for now |
+  | `src/decide.rs` | How a file is played, and why |
+  | `src/keyframes.rs` | Where the picture of an MP4 or MKV can be cut as it is, from its index, and when its sound ends |
+  | `src/convert.rs` | How a film is cut in parts, what FFmpeg gets for that, and the life of each conversion |
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
   | `src/abilities.rs` | What a signed-in device can play, as it says itself |
@@ -212,6 +215,12 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
 - `playbacks` keeps the file, the way and the reasons it started with, and a new pass goes on with them. A pass opens only the kind of address its way has: `/video` for `as_is`, `/index.m3u8` and its parts for the others.
 - Tests that aren't about finding films add them with `TestServer::add_title` and `add_film`.
+- **Every part has to begin exactly where the playlist says, whichever start of FFmpeg made it.** So a converted film gets a steady rate of pictures, and all starts count the same pictures and the same pieces of sound. A new option for FFmpeg can break that without an error: the tests in `convert.rs` read a clock in the picture and beeps in the sound, after jumps too. Add a clip there for a new kind of film.
+- FFmpeg traps that those tests know: `-force_key_frames` counts from where that FFmpeg started, not from the start of the film. The segment muxer names a part before it is written, without `-fflags +flush_packets`. It moves all times when something begins below 0, unless both it and the parts are told not to. `-ss` alone drops a picture that began before the place and is still shown there. FFmpeg learns that the sound has ended only when the whole film has, so silence after it needs `keyframes::sound_length`, and browsers stop where the sound does.
+- `files.keyframes` and `files.sound_ms` are filled when a film is first played. A trigger empties them when the file's size or time changes.
+- The picture stays as it is only when `keyframes.rs` finds where to cut it. ffprobe has to find some of the same keyframes, and each must be one that a player can start at: after a jump to an "open" one, Chrome stops with an error.
+- One task has each conversion (`Work`), and nothing else touches its FFmpeg or its files. Ask it with `Conversions`. It ends by itself when its pass does (it looks every 3 seconds, which is no use of the pass), and after 90 seconds without a request. The next request starts it again.
+- A conversion may only be started from an async task, never from a blocking thread: the system ends FFmpeg together with the thread that started it.
 
 ## Libraries and titles
 
@@ -249,7 +258,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 
 - **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file.
 - It has no environment, a process group of its own, a low priority and a limit on memory, and is killed when it is dropped. You limit the time, and how much of its outputs is read. Never log these: they can have names from inside the film.
-- Each thread counts 2 MiB for its stack and more for its pictures, and FFmpeg takes one for each processor. So set `-threads` for the film and for the result. Measured with a 4K 10-bit HEVC film: ffprobe needs less than 64 MiB, converting to 1080p with 4 threads more than 512 MiB and less than 1 GiB.
+- Each thread counts 2 MiB for its stack and more for its pictures, and FFmpeg takes one for each processor. So set `-threads` for the film and for the result, and `-filter_threads`. Measured with a 4K 10-bit HEVC film: ffprobe needs less than 64 MiB, and converting it from HDR to 1080p with 4 threads takes 0.9 GiB. A conversion may take 512 MiB and 256 MiB for each thread.
 - What converting needs beyond a plain FFmpeg goes in `FILTERS` or `ENCODERS`, so that an incomplete one is a warning at the start and no failure in the middle of a film.
 - A test server has no FFmpeg, whatever is on the machine. `TestServer::with_ffmpeg` has the one from `scripts/ffmpeg.sh`, and `testing::run_ffmpeg` makes films with it. Without it such tests fail, and never skip.
 

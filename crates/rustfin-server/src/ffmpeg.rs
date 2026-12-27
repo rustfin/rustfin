@@ -18,7 +18,9 @@ use crate::settings::Settings;
 /// `libavutil` of FFmpeg 7.1. Every build says this number, also those between two versions.
 const OLDEST: (u32, u32) = (59, 39);
 /// What not every build has, of all that films are converted with.
-const FILTERS: [&str; 9] = [
+const FILTERS: [&str; 12] = [
+    "apad",
+    "aresample",
     "blackframe",
     "bwdif",
     "crop",
@@ -27,6 +29,7 @@ const FILTERS: [&str; 9] = [
     "scale",
     "thumbnail",
     "tonemap",
+    "tpad",
     "zscale",
 ];
 const ENCODERS: [&str; 3] = ["aac", "libx264", "mjpeg"];
