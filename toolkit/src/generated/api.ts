@@ -1877,6 +1877,11 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  *
  * Playing keeps the person's profile open on a household's device.
  *
+ * With `hls`, the playlist has every part of the film from the start, so a player can go anywhere at once. A part
+ * is made when a player asks for it, or a little before: the answer takes a moment then, at most 20 seconds. After
+ * that, and when the player has asked for another place in the meantime, it is a 503: ask again. Let only one
+ * player at a time use the address, because each place that is asked for moves the conversion there.
+ *
  * With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
  * closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
  * send a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second

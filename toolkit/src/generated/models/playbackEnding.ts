@@ -20,6 +20,8 @@ export const PlaybackEnding = {
   switched_off: 'switched_off',
   stopped: 'stopped',
   stopped_by_admin: 'stopped_by_admin',
+  conversion_failed: 'conversion_failed',
+  disk_full: 'disk_full',
   silence: 'silence',
   time_limit: 'time_limit',
 } as const;

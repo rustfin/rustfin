@@ -18,13 +18,16 @@ use crate::settings::Settings;
 /// `libavutil` of FFmpeg 7.1. Every build says this number, also those between two versions.
 const OLDEST: (u32, u32) = (59, 39);
 /// What not every build has, of all that films are converted with.
-const FILTERS: [&str; 7] = [
+const FILTERS: [&str; 10] = [
+    "apad",
+    "aresample",
     "bwdif",
     "crop",
     "fps",
     "scale",
     "thumbnail",
     "tonemap",
+    "tpad",
     "zscale",
 ];
 const ENCODERS: [&str; 3] = ["aac", "libx264", "mjpeg"];
@@ -68,10 +71,6 @@ impl Problem {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the parts that look into films and convert")
-)]
 #[derive(Clone, Copy, Debug)]
 pub enum Program {
     Ffmpeg,
@@ -126,10 +125,6 @@ impl Ffmpeg {
     ///
     /// Both outputs go nowhere unless you say otherwise. Read no more of them than you need, and never log them:
     /// they can have names from inside the film. It ends when what you started is dropped.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for the parts that look into films and convert")
-    )]
     pub fn command(
         &self,
         program: Program,

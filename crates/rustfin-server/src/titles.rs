@@ -1195,7 +1195,7 @@ mod tests {
                 is_broken: false,
                 is_ready: true,
             });
-            let best = choose(sizes.into(), false).ok().unwrap();
+            let best = choose(sizes.into(), true).ok().unwrap();
             assert_eq!(best.file.id, expected.0.to_string());
         }
     }

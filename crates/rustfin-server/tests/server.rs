@@ -599,6 +599,31 @@ fn read_head(answer: &mut impl BufRead) -> String {
     head
 }
 
+/// Adds a film as a look through its folder does, and presses play. Returns the address with the pass.
+async fn play(server: &Server, dir: &Path, token: &str, file: &Path, tracks: &str) -> String {
+    let db = database(dir).await;
+    for query in [
+        "INSERT INTO libraries (id, name) VALUES ('films', 'Films')",
+        "INSERT INTO library_folders (library_id, path, confirmed) VALUES ('films', ?1, 1)",
+        "INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
+         VALUES ('film', 'films', 'Film', 'film', 'film', 'film', 0)",
+        "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint, container,
+             duration_ms, tracks)
+         VALUES ('film', 'film', 'films', ?1, ?2, 0, 0, 'film', 'mov,mp4,m4a,3gp,3g2,mj2', 600000, ?3)",
+    ] {
+        let query = sqlx::query(query).bind(file.parent().unwrap().to_str());
+        let query = query.bind(file.to_str()).bind(tracks);
+        query.execute(&db).await.unwrap();
+    }
+    let head = format!(
+        "POST /v1/me/playback HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+    );
+    let started = server.send(&head, r#"{"title_id":"film"}"#);
+    assert!(started.contains(" 201 "), "{started}");
+    let (_, address) = started.split_once(r#""address":""#).unwrap();
+    address.split('"').next().unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn a_video_pass_sends_parts_outlives_a_restart_and_is_cut_off_in_the_middle() {
     let dir = TempDir::new().unwrap();
@@ -613,25 +638,14 @@ async fn a_video_pass_sends_parts_outlives_a_restart_and_is_cut_off_in_the_middl
     let folder = media.path().canonicalize().unwrap();
     let file = folder.join("film.mkv");
     fs::write(&file, &film).unwrap();
-    let db = database(dir.path()).await;
-    for query in [
-        "INSERT INTO libraries (id, name) VALUES ('films', 'Films')",
-        "INSERT INTO library_folders (library_id, path, confirmed) VALUES ('films', ?1, 1)",
-        "INSERT INTO titles (id, library_id, name, sort_name, search_name, key, added_at)
-         VALUES ('film', 'films', 'Film', 'film', 'film', 'film', 0)",
-        "INSERT INTO files (id, title_id, library_id, folder, path, size, modified_at, fingerprint)
-         VALUES ('film', 'film', 'films', ?1, ?2, 0, 0, 'film')",
-    ] {
-        let query = sqlx::query(query).bind(folder.to_str());
-        query.bind(file.to_str()).execute(&db).await.unwrap();
-    }
-    let head = format!(
-        "POST /v1/me/playback HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
-    );
-    let started = server.send(&head, r#"{"title_id":"film"}"#);
-    assert!(started.contains(" 201 "), "{started}");
-    let (_, address) = started.split_once(r#""address":""#).unwrap();
-    let address = address.split('"').next().unwrap();
+    let address = play(
+        &server,
+        dir.path(),
+        token,
+        &file,
+        r#"{"audio": [{"codec": "aac"}]}"#,
+    )
+    .await;
     server.stop("-TERM");
 
     let server = Server::start(dir.path());
@@ -672,6 +686,95 @@ async fn a_video_pass_sends_parts_outlives_a_restart_and_is_cut_off_in_the_middl
     assert!(rest.len() < size - 1000, "it got the whole film");
     assert!(film[1000..].starts_with(&rest));
     server.stop("-TERM");
+}
+
+/// Of FFmpeg, by the folder it writes to: whether each waits.
+fn conversions(dir: &Path) -> Vec<bool> {
+    let folder = dir.join("transcode");
+    let all = fs::read_dir("/proc").unwrap().filter_map(|entry| {
+        let path = entry.ok()?.path();
+        let said = fs::read(path.join("cmdline")).ok()?;
+        let is_ours = String::from_utf8_lossy(&said).contains(folder.to_str()?);
+        let stat = fs::read_to_string(path.join("stat"))
+            .ok()
+            .filter(|_| is_ours)?;
+        Some(stat.rsplit_once(") ")?.1.starts_with('T'))
+    });
+    all.collect()
+}
+
+#[tokio::test]
+async fn no_conversion_outlives_the_server() {
+    let dir = TempDir::new().unwrap();
+    let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ffmpeg/ffmpeg");
+    let media = TempDir::new().unwrap();
+    let film = media.path().canonicalize().unwrap().join("film.mp4");
+    let made = Command::new(&ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=64x36:r=10:d=600",
+        ])
+        .args([
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "log-level=none",
+        ])
+        .arg(&film)
+        .status();
+    assert!(made.unwrap().success(), "run scripts/ffmpeg.sh first");
+    let start = || {
+        let port = free_port();
+        let mut command = rustfin(dir.path(), port);
+        Server::run(
+            command.env("RUSTFIN_FFMPEG_PATH", &ffmpeg),
+            dir.path(),
+            port,
+        )
+    };
+    let left = || fs::read_dir(dir.path().join("transcode")).unwrap().count();
+    let mut server = start();
+    assert!(recover_admin(dir.path(), "alex", PASSWORD).status.success());
+    let answer = server.sign_in("alex", PASSWORD);
+    let token = token(&answer).to_owned();
+    let tracks =
+        r#"{"video": {"codec": "hevc", "width": 64, "height": 36, "frames_per_second": 10}}"#;
+    let address = play(&server, dir.path(), &token, &film, tracks).await;
+    // Both are harder for one that waits.
+    wait_until(|| conversions(dir.path()) == [true]);
+
+    // Killed, as when the memory is full.
+    server.process.kill().unwrap();
+    server.process.wait().unwrap();
+    wait_until(|| conversions(dir.path()).is_empty());
+    assert_eq!(left(), 1);
+    server = start();
+    assert_eq!(left(), 0);
+
+    // The same address goes on, from any place in the film.
+    let part = address.replace("index.m3u8", "50.ts");
+    let mut stream = server.connect();
+    write!(
+        stream,
+        "GET {part} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_head(&mut BufReader::new(stream));
+    assert!(
+        head.contains(" 200 ") && head.contains("content-type: video/mp2t"),
+        "{head}"
+    );
+    assert!(head.contains("cache-control: private"), "{head}");
+    assert!(head.contains("access-control-allow-origin: *"), "{head}");
+    wait_until(|| conversions(dir.path()) == [true]);
+    server.stop("-TERM");
+    assert_eq!((conversions(dir.path()), left()), (vec![], 0));
 }
 
 /// Runs `rustfin setup-code`, and returns whether it worked and what it said.

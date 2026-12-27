@@ -18,6 +18,7 @@ use tower::ServiceExt;
 use crate::{
     accounts::{self, Role},
     api::App,
+    convert::Conversions,
     db::random_id,
     ffmpeg::Ffmpeg,
     probe::{Audio, Tracks, Video},
@@ -60,6 +61,68 @@ pub fn run_ffmpeg(args: &[&str]) {
     let output = command.output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{args:?}: {said}");
+}
+
+/// What ffprobe finds in a file that a test made.
+pub fn look_into(path: &Path) -> Film<'static> {
+    let mut command = std::process::Command::new(ffmpeg().with_file_name("ffprobe"));
+    command.args([
+        "-v",
+        "error",
+        "-of",
+        "json",
+        "-show_streams",
+        "-show_format",
+    ]);
+    let output = command.arg(path).output().unwrap();
+    let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let text = |of: &Value, name: &str| of[name].as_str().map(str::to_owned);
+    let whole = |of: &Value, name: &str| of[name].as_u64().unwrap_or_default() as u32;
+    let mut tracks = Tracks::default();
+    for stream in said["streams"].as_array().unwrap() {
+        let index = whole(stream, "index");
+        let codec = text(stream, "codec_name").unwrap();
+        let profile = text(stream, "profile");
+        if stream["codec_type"] == "audio" {
+            tracks.audio.push(Audio {
+                index,
+                codec,
+                profile,
+                channels: whole(stream, "channels"),
+                ..Audio::default()
+            });
+            continue;
+        }
+        let rate = text(stream, "avg_frame_rate").unwrap();
+        let (pictures, seconds) = rate.split_once('/').unwrap();
+        let rate = pictures.parse::<f64>().unwrap() / seconds.parse::<f64>().unwrap();
+        let turned = stream["side_data_list"][0]["rotation"].as_i64();
+        let order = text(stream, "field_order");
+        tracks.video = Some(Video {
+            index,
+            codec,
+            profile,
+            level: stream["level"].as_i64().map(|level| level as i32),
+            width: whole(stream, "width"),
+            height: whole(stream, "height"),
+            pixel_format: text(stream, "pix_fmt"),
+            is_interlaced: order.is_some_and(|order| order != "progressive" && order != "unknown"),
+            frames_per_second: Some(rate),
+            rotation: (-turned.unwrap_or_default()).rem_euclid(360) as u16,
+            pixel_shape: text(stream, "sample_aspect_ratio"),
+            color_transfer: text(stream, "color_transfer"),
+            color_primaries: text(stream, "color_primaries"),
+            color_space: text(stream, "color_space"),
+            dolby_vision_profile: None,
+        });
+    }
+    let seconds: f64 = text(&said["format"], "duration").unwrap().parse().unwrap();
+    Film {
+        container: text(&said["format"], "format_name").unwrap().leak(),
+        duration_ms: Some((seconds * 1000.0).round() as i64),
+        tracks,
+        broken: None,
+    }
 }
 
 pub struct TestServer {
@@ -198,6 +261,9 @@ impl TestServer {
         let found = Ffmpeg::find(&server.settings).await;
         assert_eq!(found.problem(), None);
         server.app.ffmpeg = Arc::new(found);
+        // Whatever this machine has, or tests would hang on its number of processors.
+        server.settings.playback.conversions = Some(2);
+        server.app.conversions = Arc::new(Conversions::new(&server.settings));
         let (db, app) = (server.app.db.clone(), server.app.clone());
         server.router = crate::http::router(db, app, Vec::new());
         server

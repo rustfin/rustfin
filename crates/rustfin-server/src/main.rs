@@ -8,6 +8,7 @@ mod api;
 mod api_keys;
 mod backup;
 mod clock;
+mod convert;
 mod db;
 mod decide;
 mod dns;
@@ -17,6 +18,7 @@ mod households;
 mod http;
 mod https;
 mod jobs;
+mod keyframes;
 mod libraries;
 mod links;
 mod live;
@@ -243,6 +245,9 @@ async fn serve(settings: Settings) -> Result<bool> {
 
     let ffmpeg = ffmpeg::Ffmpeg::find(&settings).await;
     let app = api::App::new(&settings, db.clone(), ffmpeg.into());
+    // Before anyone is answered. What is left is of a server that was killed.
+    let conversions = app.conversions.clone();
+    tokio::task::spawn_blocking(move || conversions.clean_up()).await?;
     app.record.save(&db).await?;
     app.https.take_what_is_there(&db, app.clock.now()).await?;
     let secure = app.https.bind(settings.http.address);
@@ -335,6 +340,7 @@ async fn serve(settings: Settings) -> Result<bool> {
     });
     let outside = app.outside.clone();
     let (stopping, backups) = (app.restores.clone(), app.backups.clone());
+    let conversions = app.conversions.clone();
     let secure = secure.map(|socket| (socket, app.https.clone()));
     let router = http::router(db.clone(), app, settings.http.allowed_websites);
     let told = told_to_stop.clone();
@@ -347,7 +353,8 @@ async fn serve(settings: Settings) -> Result<bool> {
         // First: it takes the longest, and goes on beside the rest.
         outside.stop();
         live.stop();
-        stopping.stop().await;
+        // Requests that wait for a part of a film end with it.
+        tokio::join!(conversions.stop(), stopping.stop());
     };
     http::serve(listener, secure, router, stop, REQUESTS_GRACE).await?;
     // They hold connections to the database.

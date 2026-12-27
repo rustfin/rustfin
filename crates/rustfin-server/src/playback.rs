@@ -1,14 +1,17 @@
 //! Playing a title: playback sessions, the video pass each one has, sending the file, and who is
 //! watching what.
 
-use std::io;
+use std::{io, time::Duration};
 
 use axum::{
     Json, Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
-    response::Response,
+    http::{
+        HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
+    response::{IntoResponse, Response},
     routing::{any, get},
 };
 use futures_util::{TryStreamExt, stream};
@@ -16,6 +19,7 @@ use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqliteConnection, SqlitePool, types};
+use tokio::time::timeout;
 use tower_http::services::ServeFile;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -25,11 +29,13 @@ use crate::{
     activity::What,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
     clock::{DAY, HOUR, MINUTE, SECOND},
+    convert::{Conversions, Film, Part, Plan, Refusal},
     db,
-    decide::{Reason, Way},
+    decide::{Reason, ReasonCode, Way},
+    keyframes,
     logging::Secret,
     sessions::{self, Admin, OrKey, SignedIn, TokenHash},
-    titles::{self, CanPlay, Choice, Title, open_as_path},
+    titles::{self, CanPlay, Choice, Title, TitleFile, open_as_path},
 };
 
 /// A pass nobody used for so long has ended.
@@ -40,6 +46,8 @@ const LONGEST: i64 = 24 * HOUR;
 const CHECK_EVERY: i64 = 5 * SECOND;
 /// How long after its last use an app can still read why a playback session ended.
 const KEPT_FOR: i64 = 7 * DAY;
+/// How long a player waits for a part of a film. After that it asks again.
+const LONGEST_WAIT: Duration = Duration::from_secs(20);
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
@@ -80,6 +88,10 @@ enum Ending {
     /// The person stopped it.
     Stopped,
     StoppedByAdmin,
+    /// The film has to be converted, and that failed twice at the same place. Its file may be damaged there.
+    ConversionFailed,
+    /// The film has to be converted, and the server's disk is full.
+    DiskFull,
     /// Nobody used the pass for 2 hours. `renewPass` makes a new one.
     Silence,
     /// The pass was 24 hours old. `renewPass` makes a new one.
@@ -105,17 +117,17 @@ struct Playback {
     signed_in_by: String,
     person_id: String,
     title_id: String,
+    /// None: from before files had one.
+    file_id: Option<String>,
+    way: Way,
+    #[sqlx(json)]
+    reasons: Vec<Reason>,
     on_chromecast: bool,
     switch_number: Option<i64>,
     started_at: i64,
     pass_made_at: i64,
     used_at: i64,
     ended: Option<Ending>,
-    /// None: from before files had one.
-    file_id: Option<String>,
-    way: Way,
-    #[sqlx(json)]
-    reasons: Vec<Reason>,
 }
 
 impl Playback {
@@ -261,23 +273,132 @@ async fn send(State(app): State<App>, Id(pass): Id, request: Request) -> Result<
 }
 
 /// The playlist of a film that is converted.
-// The part that converts answers after the check, and so does `part`. Until then there is none.
 async fn playlist(State(app): State<App>, Id(pass): Id) -> Result<Response, Failure> {
-    use_pass_for(&app, &Sha256::digest(pass).into(), Kind::Hls).await?;
-    Err(ErrorCode::NotFound.into())
+    let playback = use_pass_for(&app, &Sha256::digest(pass).into(), Kind::Hls).await?;
+    // A player can ask again long after the last part, and that starts nothing.
+    let text = match app.conversions.playlist(&playback.id) {
+        Some(text) => text,
+        None => film_of(&app, &playback).await?.plan.playlist(),
+    };
+    Ok(([(CONTENT_TYPE, "application/vnd.apple.mpegurl")], text).into_response())
 }
 
-/// One part of it, such as `12.ts`.
+/// One part of it, such as `12.ts`. Waits until it is ready.
 async fn part(
     State(app): State<App>,
     Id((pass, name)): Id<(String, String)>,
+    request: Request,
 ) -> Result<Response, Failure> {
-    let number = name.strip_suffix(".ts").and_then(|n| n.parse::<u32>().ok());
-    let Some(_number) = number else {
-        return Err(ErrorCode::NotFound.into());
+    let number = name.strip_suffix(".ts").and_then(|n| n.parse().ok());
+    let number: usize = number.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
+    let pass: TokenHash = Sha256::digest(pass).into();
+    let not_now = || Failure::from(ErrorCode::ServiceUnavailable);
+    let ready = async {
+        // The conversion can end right when a player asks: because the pass did, or because nobody had asked for
+        // long. Then the next round knows.
+        for _ in 0..3 {
+            let checked_at = app.clock.now();
+            let playback = use_pass_for(&app, &pass, Kind::Hls).await?;
+            match app.conversions.part(&playback.id, number).await {
+                Part::Ready(path) => return Ok((path, checked_at)),
+                Part::Never => break,
+                Part::NotNow => return Err(not_now()),
+                Part::NoConversion => {}
+            }
+            let film = film_of(&app, &playback).await?;
+            Conversions::go_on(&app, film).map_err(refused)?;
+        }
+        Err(ErrorCode::NotFound.into())
     };
-    use_pass_for(&app, &Sha256::digest(pass).into(), Kind::Hls).await?;
-    Err(ErrorCode::NotFound.into())
+    let (path, checked_at) = timeout(LONGEST_WAIT, ready)
+        .await
+        .map_err(|_| not_now())??;
+    let answer = ServeFile::new(path).try_call(request).await;
+    let mut answer = answer.map_err(|error| {
+        tracing::error!(%error, "can't read a part of a converted film (folders.transcode)");
+        Failure::from(ErrorCode::InternalServerError)
+    })?;
+    if answer.status().is_success() {
+        let headers = answer.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+        // A jump back needs no new conversion then. Only the browser of who may see it.
+        let keep = HeaderValue::from_static("private, max-age=3600");
+        headers.insert(CACHE_CONTROL, keep);
+    }
+    Ok(answer.map(|body| while_it_works(app, pass, checked_at, Body::new(body))))
+}
+
+/// What is converted for a playback session that began earlier, in the same way as then.
+async fn film_of(app: &App, playback: &Playback) -> Result<Film, Failure> {
+    let files = titles::files_of(&mut *app.db.acquire().await?, &[&playback.title_id]).await?;
+    let mut files = files.into_iter();
+    let file = files.find(|file| Some(&file.id) == playback.file_id.as_ref());
+    // It was removed, or replaced by another one.
+    let file = file.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
+    let film = film(app, playback.id.clone(), playback.way, file).await?;
+    film.ok_or_else(|| ErrorCode::NotFound.into())
+}
+
+/// None: this file can't be converted in this way.
+async fn film(
+    app: &App,
+    playback: String,
+    way: Way,
+    file: TitleFile,
+) -> sqlx::Result<Option<Film>> {
+    let keyframes = match way {
+        Way::Sound => keyframes::cuts(app, &file).await?,
+        Way::AsIs | Way::Both => None,
+    };
+    let container = file.container.as_deref().unwrap_or_default();
+    let plan = Plan::new(way, &file.tracks(), container, file.duration_ms, keyframes);
+    Ok(plan.map(|plan| Film {
+        playback,
+        file,
+        plan,
+    }))
+}
+
+fn refused(why: Refusal) -> Failure {
+    match why {
+        Refusal::TooMany => Failure::from(ErrorCode::TooManyConversions).message(
+            "This film has to be converted to play here, and the server is converting as many as it can at once. Try again when someone else has stopped.",
+        ),
+        Refusal::DiskFull => Failure::from(ErrorCode::DiskFull).message(
+            "This film has to be converted to play here, and the server's disk has no room for that. An admin has to make some.",
+        ),
+        Refusal::Stopping => ErrorCode::ServiceUnavailable.into(),
+    }
+}
+
+/// Whether the pass of a playback session still works. For what goes on without requests, so it is no use of it.
+/// Without an answer from the database it goes on: whatever is sent looks again for itself.
+pub async fn still_works(app: &App, id: &str) -> bool {
+    find_working(app, id).await.unwrap_or(true)
+}
+
+async fn find_working(app: &App, id: &str) -> sqlx::Result<bool> {
+    let mut db = app.db.begin().await?;
+    let playback: Option<Playback> = sqlx::query_as("SELECT * FROM playbacks WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
+    let Some(playback) = playback else {
+        return Ok(false);
+    };
+    let found = playback.look(&mut db, app.clock.now()).await?;
+    Ok(found.is_ok())
+}
+
+/// Ends a playback session for good, because its film can't be converted any further.
+pub async fn conversion_failed(app: &App, id: &str, is_disk_full: bool) {
+    let how = if is_disk_full {
+        Ending::DiskFull
+    } else {
+        Ending::ConversionFailed
+    };
+    let ended = async { stop(&mut *app.db.acquire().await?, id, how).await };
+    let _logged = ended.await.map_err(Failure::from);
 }
 
 /// Passes `body` on, and cuts it off once the pass doesn't work any more.
@@ -422,6 +543,11 @@ fn cant_play(why: CanPlay) -> Failure {
 ///
 /// Playing keeps the person's profile open on a household's device.
 ///
+/// With `hls`, the playlist has every part of the film from the start, so a player can go anywhere at once. A part
+/// is made when a player asks for it, or a little before: the answer takes a moment then, at most 20 seconds. After
+/// that, and when the player has asked for another place in the meantime, it is a 503: ask again. Let only one
+/// player at a time use the address, because each place that is asked for moves the conversion there.
+///
 /// With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
 /// closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
 /// send a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second
@@ -454,18 +580,34 @@ async fn start(
         let choice = titles::choose(files, app.ffmpeg.is_found());
         choice.map_err(cant_play)?
     };
-    let Choice { file, way, reasons } = choice;
+    let Choice {
+        file,
+        mut way,
+        mut reasons,
+    } = choice;
     let opened = titles::open_path(&app, &file.library_id, &file.path).await?;
     opened.map_err(|error| {
         tracing::warn!(%error, title = new.title_id, "can't open the file of a title");
         cant_play(CanPlay::Offline)
     })?;
+    let (id, file_id, duration_ms) = (db::random_id(), file.id.clone(), file.duration_ms);
+    let mut to_convert = None;
+    if way != Way::AsIs {
+        Conversions::may_start(&app).await.map_err(refused)?;
+        if way == Way::Sound && keyframes::cuts(&app, &file).await?.is_none() {
+            way = Way::Both;
+            let why = "The picture can't be cut in parts as it is, which playing it here needs.";
+            reasons.push(ReasonCode::Keyframes.because(why));
+        }
+        let film = film(&app, id.clone(), way, file).await?;
+        to_convert = Some(film.ok_or_else(|| cant_play(CanPlay::Broken))?);
+    }
     let mut change = Change::start(&app, &by).await?;
     let person = change.account(&by.account.id).await?;
     let title = titles::find(&mut change, &person.id, &new.title_id).await?;
     let title = title.ok_or_else(titles::no_title)?;
     let (pass, hash) = new_pass();
-    let (id, now) = (db::random_id(), app.clock.now());
+    let now = app.clock.now();
     let session = &by.session;
     let signed_in_by = session
         .household
@@ -485,7 +627,7 @@ async fn start(
     .bind(session.switch_number)
     .bind(now)
     .bind(&hash[..])
-    .bind(&file.id)
+    .bind(&file_id)
     .bind(way)
     .bind(types::Json(&reasons))
     .execute(&mut **change)
@@ -493,9 +635,14 @@ async fn start(
     if !new.on_chromecast {
         sessions::save_watching(&mut change, &session.id, session.switch_number, now).await?;
     }
+    if let Some(film) = to_convert {
+        // Before it is saved, because someone else can have taken the last place. If saving fails, the
+        // conversion finds no playback session at its first look, and ends.
+        Conversions::start(&app, film).map_err(refused)?;
+    }
     let about = (&*new.title_id, &*title.name);
     change.save(What::PlaybackStarted, about).await?;
-    let pass = PlaybackPass::new(id, &pass, file.duration_ms, way, reasons);
+    let pass = PlaybackPass::new(id, &pass, duration_ms, way, reasons);
     Ok((StatusCode::CREATED, Json(pass)))
 }
 
@@ -591,6 +738,8 @@ async fn stop_mine(
     find_mine(&mut db, &id, &by.account).await?;
     stop(&mut db, &id, Ending::Stopped).await?;
     db.commit().await?;
+    // Now and not at its next look, so that the same person can start another film at once.
+    app.conversions.end(&id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -765,6 +914,7 @@ async fn stop_any(
         let name = accounts::find(&mut change, &person).await?;
         let name = name.map(|person| person.name).unwrap_or_default();
         change.save(What::PlaybackStopped, (&person, &name)).await?;
+        app.conversions.end(&id).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
