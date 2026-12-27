@@ -34,7 +34,7 @@ use crate::{
     db::random_id,
     decide::{self, Way},
     ffmpeg::{Program, normal_colors},
-    playback,
+    keyframes, playback,
     probe::{Audio, Tracks, Video},
     settings::Settings,
     titles::{self, TitleFile},
@@ -45,7 +45,7 @@ pub const SECOND: i64 = 1_000_000;
 /// How long one part is, or at least when the picture stays as it is.
 pub const PART: i64 = 4 * SECOND;
 /// Nobody films for longer than two days. The playlist of a file that says so would have no end.
-const LONGEST: i64 = 48 * 3600 * SECOND;
+pub const LONGEST: i64 = 48 * 3600 * SECOND;
 /// One start of FFmpeg makes no more, because it gets the place of every cut as one argument.
 const MOST_PARTS: usize = if cfg!(test) { 40 } else { 5000 };
 /// What AAC is made of: so many samples in a piece, at so many a second.
@@ -342,7 +342,8 @@ impl Plan {
         }
 
         let mut after: Vec<OsString> = Vec::new();
-        let is_over = |ends: i64| ends < start + SECOND;
+        // Up to the last moment, also when only a few pieces are left: whatever is missing after them gets filled up.
+        let is_over = |ends: i64| ends <= start;
         let is_silent =
             matches!(self.sound, Sound::Convert { ends: Some(ends), .. } if is_over(ends));
         if is_silent {
@@ -521,6 +522,7 @@ pub struct Conversions {
     open: Mutex<Open>,
     /// Counts the requests for parts.
     requests: AtomicU64,
+    pub index_turns: keyframes::Turns,
     /// As if the disk had no room.
     #[cfg(test)]
     pub is_disk_full: std::sync::atomic::AtomicBool,
@@ -567,7 +569,7 @@ pub enum Part {
     NoConversion,
 }
 
-/// Why a film can't be converted now.
+/// Why a film can't be converted now. All of these can pass by themselves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Refusal {
     TooMany,
@@ -592,6 +594,7 @@ impl Conversions {
             threads: settings.playback.threads,
             open: Mutex::default(),
             requests: AtomicU64::default(),
+            index_turns: keyframes::Turns::default(),
             #[cfg(test)]
             is_disk_full: false.into(),
         }
@@ -634,8 +637,20 @@ impl Conversions {
 
     /// Whether a new film may be converted now. `start` asks again, because this can take a moment.
     pub async fn may_start(app: &App) -> Result<(), Refusal> {
+        Self::has_place(app, app.conversions.most).await
+    }
+
+    /// Whether this playback session gets the next parts when it asks for them now.
+    pub async fn may_go_on(app: &App, playback: &str) -> Result<(), Refusal> {
+        if app.conversions.find(playback).is_some() {
+            return Ok(());
+        }
+        Self::has_place(app, 2 * app.conversions.most).await
+    }
+
+    async fn has_place(app: &App, most: usize) -> Result<(), Refusal> {
         let conversions = app.conversions.clone();
-        if conversions.open().all.len() >= conversions.most {
+        if conversions.open().all.len() >= most {
             return Err(Refusal::TooMany);
         }
         let room = spawn_blocking(move || conversions.room()).await;
@@ -652,8 +667,10 @@ impl Conversions {
 
     /// The conversion of this playback session, or a new one that starts with the first part that is asked for.
     /// Also above the limit, because whoever paused for long goes on with a film they were watching. But only up to
-    /// twice as many, or one person with many paused films could take the whole computer.
-    pub fn go_on(app: &App, film: Film) -> Result<(), Refusal> {
+    /// twice as many, or one person with many paused films could take the whole computer. And only with room on the
+    /// disk: a full one would also stop everyone else who is watching.
+    pub async fn go_on(app: &App, film: Film) -> Result<(), Refusal> {
+        Self::may_go_on(app, &film.playback).await?;
         Self::open_one(app, film, false)
     }
 
@@ -960,8 +977,10 @@ impl Work {
     async fn start(&mut self, part: usize) -> Result<(), End> {
         self.end_run().await;
         let title = &self.file.title_id;
-        let opened = titles::open_path(&self.app, &self.file.library_id, &self.file.path).await;
-        // Its disk can come back, so this isn't the end of the playback session.
+        // By now its path can lead to a film that this person may not see.
+        let opened = titles::open_again(&self.app, &self.file).await;
+        // Its disk can come back, and a request after this finds out what the title has now. So this isn't the end
+        // of the playback session.
         let film = opened
             .map_err(io::Error::other)
             .flatten()
@@ -1174,6 +1193,7 @@ mod tests {
         body::{Body, Bytes, to_bytes},
         extract::ConnectInfo,
         http::{HeaderMap, Request},
+        response::IntoResponse,
     };
     use serde_json::{Value, json};
     use tokio::time::sleep;
@@ -1201,6 +1221,8 @@ mod tests {
         video: &'a str,
         /// From when to when it has sound. None: never.
         sound: Option<(f64, f64)>,
+        /// How long after every full second it beeps.
+        beep: f64,
         /// The codecs and what else the file needs.
         how: &'a [&'a str],
     }
@@ -1214,6 +1236,7 @@ mod tests {
                 seconds: 13.4,
                 video: "null",
                 sound: Some((0.0, f64::MAX)),
+                beep: 0.0,
                 how: &[],
             }
         }
@@ -1233,8 +1256,9 @@ mod tests {
             picture += &format!(",{}", self.video);
             let (from, to) = self.sound.unwrap_or_default();
             let (later, length) = (from.to_string(), to.min(seconds) - from);
+            let phase = from + 1.0 - self.beep;
             let sound = format!(
-                "aevalsrc=if(lt(mod(t+{from}\\,1)\\,0.05)\\,0.5*sin(2*PI*1000*t)):s=48000:d={length}"
+                "aevalsrc=if(lt(mod(t+{phase}\\,1)\\,0.05)\\,0.5*sin(2*PI*1000*t)):s=48000:d={length}"
             );
             let mut args = vec!["-f", "lavfi", "-i", &picture];
             if self.sound.is_some() {
@@ -1258,6 +1282,18 @@ mod tests {
         "-x265-params",
         "log-level=none",
     ];
+
+    /// Its sound ends less than a second after a part begins, and beeps once in that time.
+    const LAST_SOUND: Clip = Clip {
+        name: "last.mkv",
+        size: "320x180",
+        rate: "24",
+        seconds: 19.4,
+        video: "null",
+        sound: Some((0.0, 12.8)),
+        beep: 0.5,
+        how: &[],
+    };
 
     /// `robin`, who plays the film.
     struct Player {
@@ -1391,8 +1427,13 @@ mod tests {
         }
 
         async fn ended(&self) -> Value {
+            self.about().await["ended"].clone()
+        }
+
+        /// What `getPlayback` says.
+        async fn about(&self) -> Value {
             let what = format!("GET /v1/me/playback/{}", self.id);
-            self.server.ask(&self.robin, &what, Value::Null).await.body["ended"].clone()
+            self.server.ask(&self.robin, &what, Value::Null).await.body
         }
 
         fn folder(&self) -> PathBuf {
@@ -1687,20 +1728,22 @@ mod tests {
             // Those at the edge can be cut in two.
             let (from, to) = self.clip.sound.unwrap_or_default();
             let (from, to) = (from.max(start), to.min(end));
-            let expected: Vec<i32> = (0..10_000)
-                .filter(|second| (from + 0.1..to - 0.1).contains(&f64::from(*second)))
+            let expected: Vec<f64> = (0..10_000)
+                .map(|second| f64::from(second) + self.clip.beep)
+                .filter(|time| (from + 0.1..to - 0.1).contains(time))
                 .collect();
             let most = 0.02 + self.apart.min(1.0) / rate;
-            for second in &expected {
-                let is_it = |beep: &&f64| (**beep - f64::from(*second)).abs() < most;
+            for time in &expected {
+                let is_it = |beep: &&f64| (**beep - time).abs() < most;
                 assert!(
                     seen.beeps.iter().any(|beep| is_it(&beep)),
-                    "{name}: no beep at {second}: {:?}",
+                    "{name}: no beep at {time}: {:?}",
                     seen.beeps
                 );
             }
             let is_extra = |beep: &&f64| {
-                (from + 0.1..to - 0.1).contains(*beep) && (**beep - beep.round()).abs() > most
+                let is_at_its_time = expected.iter().any(|time| (**beep - time).abs() <= most);
+                (from + 0.1..to - 0.1).contains(*beep) && !is_at_its_time
             };
             assert_eq!(seen.beeps.iter().find(is_extra), None, "{name}");
         }
@@ -1800,7 +1843,21 @@ mod tests {
         // Or FFmpeg moves it back to the start.
         let as_it_is = [&with_sound[..], &["-copyts"]].concat();
         late.clip.how = &as_it_is;
+        let how = [
+            &X264[..],
+            &["-g", "48", "-sc_threshold", "0", "-c:a", "ac3"],
+        ]
+        .concat();
+        let last_sound = Check {
+            clip: Clip {
+                how: &how,
+                ..LAST_SOUND
+            },
+            way: "sound",
+            ..Check::default()
+        };
         tokio::join!(mp4.run(), copied.run(), short.run(), silent.run());
+        last_sound.run().await;
         tokio::join!(held.run(), long_held.run(), ends.run(), late.run());
     }
 
@@ -1933,7 +1990,14 @@ mod tests {
         };
 
         tokio::join!(hevc.run(), old.run(), vp9.run(), av1.run());
-        tokio::join!(short.run(), ends.run());
+        let last_sound = Check {
+            clip: Clip {
+                how: &how,
+                ..LAST_SOUND
+            },
+            ..Check::default()
+        };
+        tokio::join!(short.run(), ends.run(), last_sound.run());
     }
 
     #[tokio::test]
@@ -2280,6 +2344,17 @@ mod tests {
         ));
         player.part(91).await;
         assert_eq!(player.programs().len(), 1);
+        // One request hears that its part is ready, and before it opens that, another one goes far away.
+        let ready = conversions.part(&player.id, 91, conversions.new_request());
+        let Part::Ready(path) = ready.await else {
+            panic!("it was there a moment ago");
+        };
+        player.part(20).await;
+        assert!(!path.exists());
+        let (app, request) = (player.server.app.clone(), Request::new(Body::empty()));
+        let sent = playback::send_part(app, [0; 32], 0, path, request).await;
+        let status = sent.unwrap_or_else(IntoResponse::into_response).status();
+        assert_eq!(status, 503, "the player asks again");
     }
 
     #[tokio::test]
@@ -2316,6 +2391,11 @@ mod tests {
                     until(async || player.is_gone()).await;
                     // And long before the time after which it would end without anyone asking for it.
                     assert!(server.app.clock.now() - start < UNUSED / 2);
+                    // The film was cut off, so getting the access back doesn't start it again.
+                    let library = json!({"libraries": [player.library]});
+                    server.change(&player.admin, &player.account, library).await;
+                    assert_eq!(player.status(100).await, 404);
+                    assert_eq!(player.ended().await, "access_lost");
                 }
                 "unused" => server.app.clock.move_on(Duration::from_secs(90)),
                 _ => {
@@ -2481,11 +2561,15 @@ mod tests {
             Conversions::start(app, film("start")),
             Err(Refusal::TooMany)
         );
-        assert_eq!(Conversions::go_on(app, film("fourth")), Ok(()));
+        // One that stays, because the server looks for the playback session of every other all the time.
+        let one = app.conversions.find(&player.id).unwrap();
+        app.conversions.open().all.insert("fourth".to_owned(), one);
         assert_eq!(
-            Conversions::go_on(app, film("fifth")),
+            Conversions::go_on(app, film("fifth")).await,
             Err(Refusal::TooMany)
         );
+        app.conversions.open().all.remove("fourth");
+        assert_eq!(Conversions::go_on(app, film("fifth")).await, Ok(()));
 
         // Too old, and with a new pass.
         clock.move_on(Duration::from_secs(24 * 3600));
@@ -2510,6 +2594,116 @@ mod tests {
             (refused.status, &refused.body["error"]),
             (409, &json!("disk_full"))
         );
+    }
+
+    #[tokio::test]
+    async fn going_on_after_a_pause_can_be_refused_for_now_and_not_for_good() {
+        let folder = tempfile::tempdir().unwrap();
+        let player = Player::new(&long_film(folder.path())).await;
+        let app = player.server.app.clone();
+        let refused = async |player: &Player| {
+            let (status, _, body) = get(&player.server, &player.address_of(100)).await;
+            let part: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let about = player.about().await;
+            assert_eq!(about["ended"], Value::Null);
+            assert_eq!(
+                part["error"], about["refused"],
+                "the page hears what the player did"
+            );
+            (status, about["refused"].clone())
+        };
+        let set_full = |is_full| app.conversions.is_disk_full.store(is_full, SeqCst);
+
+        // Nothing is in the way of what is converted already.
+        set_full(true);
+        assert_eq!(player.about().await["refused"], Value::Null);
+        app.conversions.end(&player.id).await;
+        assert_eq!(refused(&player).await, (409, json!("disk_full")));
+        assert!(player.is_gone(), "nothing was started");
+        set_full(false);
+        assert_eq!(player.about().await["refused"], Value::Null);
+        player.part(100).await;
+
+        // Four others go on: twice as many as the limit.
+        let one = app.conversions.find(&player.id).unwrap();
+        app.conversions.end(&player.id).await;
+        for other in ["1", "2", "3", "4"] {
+            app.conversions
+                .open()
+                .all
+                .insert(other.to_owned(), one.clone());
+        }
+        assert_eq!(refused(&player).await, (409, json!("too_many_conversions")));
+        app.conversions.open().all.remove("4");
+        player.part(100).await;
+        assert_eq!(player.about().await["refused"], Value::Null);
+    }
+
+    /// This person may not see everything that can be at the place where the film was when they began.
+    #[tokio::test]
+    async fn a_jump_never_leads_to_another_film_at_the_old_place() {
+        let mut player = Player::with_nothing(TestServer::with_ffmpeg().await).await;
+        let folder = player.server.folder_of(&player.library).await;
+        let how = [
+            &X264[..],
+            &["-g", "10", "-sc_threshold", "0", "-c:a", "aac"],
+        ]
+        .concat();
+        let mine = Clip {
+            name: "Mine (1999).mkv",
+            size: "64x36",
+            rate: "10",
+            seconds: 200.0,
+            how: &how,
+            ..Clip::default()
+        };
+        // The number on each of its pictures is another one.
+        let other = Clip {
+            name: "Other (2001).mkv",
+            video: "negate",
+            ..mine.clone()
+        };
+        let (mine, other) = (mine.make(&folder).await, other.make(&folder).await);
+        let app = player.server.app.clone();
+        let look = async || scan::look_through_all(app.clone()).await.unwrap();
+        look().await;
+        let title = "SELECT title_id FROM files WHERE path = ?";
+        let title: String = sqlx::query_scalar(title)
+            .bind(mine.to_str())
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        player.play(&title).await;
+        // So that what is asked for next is made by an FFmpeg that starts then.
+        player.part(45).await;
+        let first_number = async |part| see(&player.part(part).await).await.pictures[0].1;
+
+        fs::create_dir(folder.join("Moved")).unwrap();
+        fs::rename(&mine, folder.join("Moved/Mine (1999).mkv")).unwrap();
+        look().await;
+        fs::rename(&other, &mine).unwrap();
+        assert_eq!(
+            first_number(1).await,
+            40,
+            "the film that they play, where it is now"
+        );
+
+        // The same after its file got something else in it.
+        let clip = Clip {
+            name: "longer.mkv",
+            size: "64x36",
+            rate: "10",
+            seconds: 210.0,
+            video: "negate",
+            how: &how,
+            ..Clip::default()
+        };
+        let longer = clip.make(folder.parent().unwrap()).await;
+        fs::rename(longer, folder.join("Moved/Mine (1999).mkv")).unwrap();
+        look().await;
+        player.part(40).await;
+        let length = *player.cuts().await.last().unwrap();
+        assert!(length > 209.0, "{length}");
     }
 
     #[tokio::test]
