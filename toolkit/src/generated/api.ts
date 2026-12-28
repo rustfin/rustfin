@@ -1959,10 +1959,14 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  *
  * **Subtitles.** Those with the ID `3` are at `/s/{pass}/subtitles/3.vtt`, with the pass from `address`, for every
  * `kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a place
- * in milliseconds it begins there. The times always count from the start of the film. Of a film's own file it sends
- * the next 5 minutes at once, and the rest at 10 times the speed of the film. Ask for one at a time: a second request
- * with the same pass cuts off the answer to the first. An answer that is cut off, with an error of the connection and
- * not its end, isn't whole: ask again from the last line you have. A 404 can also mean that the server can't read
+ * in milliseconds it begins there. The times are those of the film's file or playlist, whatever `from` is. Of a film's
+ * own file it sends the next 5 minutes at once, and the rest at up to 10 times the speed of the film. But after
+ * minutes without a line, the next one comes only about 5 minutes before a film at normal speed gets there. While
+ * there is no line, an empty one comes every few seconds, which doesn't keep the pass or the profile in use.
+ *
+ * Ask for one at a time: a second request with the same pass cuts off the answer to the first. An answer that is cut
+ * off, with an error of the connection and not its end, isn't whole: ask again from where the person is by then, and
+ * not from the last line you have, or the next one can come too late. A 404 can also mean that the server can't read
  * these subtitles, and a 503 that it sends too many right now. `subtitle` is the one to show at first: one in the
  * person's language, a full one before one for the hard of hearing. When there is none, a forced one in the language
  * of the sound. A forced one is never picked because of the person's language.

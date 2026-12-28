@@ -18,7 +18,7 @@ use axum::{
 };
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
-use futures_util::stream;
+use futures_util::{TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqliteConnection};
@@ -56,10 +56,11 @@ pub const LARGEST: u64 = 10 * 1024 * 1024;
 const AT_ONCE: usize = 16;
 /// How long someone waits for one of them. Then the app has to ask again.
 const LONGEST_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
-/// One is ended after this. A film of 10 hours takes that long.
-const LONGEST_RUN: Duration = Duration::from_secs(60 * 60);
-/// How long a file beside a film may take until its first line.
-const LONGEST_START: Duration = Duration::from_secs(15);
+/// One is ended after the length of the film and this. It takes that long when the film has hardly any lines: FFmpeg
+/// waits as long as the film goes on without one.
+const MORE_TIME: Duration = Duration::from_secs(60 * 60);
+/// How long a file beside a film may take until its first line, and ffprobe to say when the film begins.
+const LONGEST_START: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 15 });
 const MEMORY: u64 = 256 * 1024 * 1024;
 /// Of one line that FFmpeg writes, with all its styles. A longer one is left out: it is a drawing or no subtitle.
 const LONGEST_LINE: u64 = 16 * 1024;
@@ -69,7 +70,7 @@ const MOST_SENT: usize = 20 * 1024 * 1024;
 /// sooner, in milliseconds.
 const SOONER: i64 = 30_000;
 /// After so long without a line an empty one is sent: some films have ten minutes between two. It keeps a proxy from
-/// ending the answer, and shows whether the pass still works.
+/// ending the answer, and then the server looks whether the pass still works.
 const SIGN_OF_LIFE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 
 /// Subtitles that can be shown.
@@ -212,14 +213,16 @@ pub async fn send(
     let is_beside = track.is_none();
     let (command, later) = match track {
         Some(track) => from_film(&app, &file, track.index, way, from).await?,
-        None => (from_beside(&app, &file, id).await?, 0),
+        None => from_beside(&app, &file, id, way).await?,
     };
     let turn = app.subtitles.turn(pass).await;
     let turn = turn.ok_or_else(|| Failure::from(ErrorCode::ServiceUnavailable))?;
+    let length = file.duration_ms.and_then(|length| length.try_into().ok());
     let read = Reading {
         from,
         later,
         is_beside,
+        longest: Duration::from_millis(length.unwrap_or_default()) + MORE_TIME,
     };
     let mut lines = read.start(command, turn).map_err(|error| {
         tracing::error!(%error, "can't start FFmpeg for subtitles");
@@ -234,10 +237,9 @@ pub async fn send(
             _ => return Err(not_there()),
         }
     }
-    let body = Body::from_stream(as_they_come(head, lines));
-    Ok(answer(playback::while_it_works(
-        app, pass, checked_at, body,
-    )))
+    let lines = Body::from_stream(as_they_come(head, lines));
+    let lines = playback::while_it_works(app.clone(), pass, checked_at, lines);
+    Ok(answer(with_signs_of_life(app, pass, lines)))
 }
 
 fn not_there() -> Failure {
@@ -253,6 +255,13 @@ fn answer(body: Body) -> Response {
     (headers, body).into_response()
 }
 
+async fn open(app: &App, file: &TitleFile) -> Result<File, Failure> {
+    titles::open_again(app, file).await?.map_err(|error| {
+        tracing::warn!(%error, title = file.title_id, "can't open the file of a title for its subtitles");
+        not_there()
+    })
+}
+
 /// Reads one track out of a film, from a little before `from`. Also how much to add to the times it says, which have to
 /// count from where the player does.
 async fn from_film(
@@ -262,10 +271,7 @@ async fn from_film(
     way: Way,
     from: i64,
 ) -> Result<(Command, i64), Failure> {
-    let film = titles::open_again(app, file).await?.map_err(|error| {
-        tracing::warn!(%error, title = file.title_id, "can't open the file of a title for its subtitles");
-        not_there()
-    })?;
+    let film = open(app, file).await?;
     let start = (from - SOONER).max(0);
     let place = format!("{}.{:03}", start / 1000, start % 1000);
     // Reading as fast as it can would keep the disk busy with a film that maybe nobody watches to the end.
@@ -285,8 +291,14 @@ async fn from_film(
     Ok((command, if is_as_it_is { 0 } else { start }))
 }
 
-/// Reads a file beside a film, all of it. Its times count from the start of the film, whatever those in the film do.
-async fn from_beside(app: &App, file: &TitleFile, id: &str) -> Result<Command, Failure> {
+/// Reads a file beside a film, all of it, and says what to add to its times. They count from where the film begins, as
+/// ordinary players take them. That is 0 for a converted film, but not always by the times in the film's own file.
+async fn from_beside(
+    app: &App,
+    file: &TitleFile,
+    id: &str,
+    way: Way,
+) -> Result<(Command, i64), Failure> {
     let found: Option<(String, String)> = sqlx::query_as(
         "SELECT s.path, f.folder FROM subtitle_files s JOIN files f ON f.id = s.file_id
          WHERE s.id = ? AND s.file_id = ?",
@@ -313,7 +325,24 @@ async fn from_beside(app: &App, file: &TitleFile, id: &str) -> Result<Command, F
         None => return Err(not_there()),
     };
     let command = app.ffmpeg.read_subtitles(text, MEMORY);
-    command.map_err(|_| not_there())
+    let command = command.map_err(|_| not_there())?;
+    if way != Way::AsIs {
+        return Ok((command, 0));
+    }
+    let start = timeout(LONGEST_START, start_of(app, open(app, file).await?)).await;
+    // Nearly every film begins at 0.
+    Ok((command, start.ok().flatten().unwrap_or_default()))
+}
+
+/// When a film begins by the times in its file, in milliseconds. None: ffprobe doesn't say.
+async fn start_of(app: &App, film: File) -> Option<i64> {
+    let command = app.ffmpeg.command(Program::Ffprobe, film, MEMORY, &[]);
+    let mut command = command.ok()?;
+    command.args(["-v", "quiet", "-of", "csv=p=0"]);
+    command.args(["-show_entries", "format=start_time"]);
+    let said = command.stdout(Stdio::piped()).output().await.ok()?;
+    let start: f64 = str::from_utf8(&said.stdout).ok()?.trim().parse().ok()?;
+    Some((start * 1000.0).round() as i64)
 }
 
 /// What is in a file with text, whatever encoding it is in. FFmpeg only takes UTF-8.
@@ -362,6 +391,8 @@ struct Reading {
     later: i64,
     /// Without any line it is no file with subtitles then.
     is_beside: bool,
+    /// Then it is ended.
+    longest: Duration,
 }
 
 impl Reading {
@@ -390,7 +421,7 @@ impl Reading {
         // Not inside the answer: that stands still while a player reads nothing, and then nobody would end FFmpeg.
         tokio::spawn(async move {
             select! {
-                is_whole = timeout(LONGEST_RUN, self.read(&mut ffmpeg, &send)) => {
+                is_whole = timeout(self.longest, self.read(&mut ffmpeg, &send)) => {
                     if is_whole == Ok(true) {
                         let _ = send.send(Piece::End).await;
                     }
@@ -458,14 +489,36 @@ fn as_they_come(
         if let Some(head) = head {
             return Ok(Some((head, (None, lines))));
         }
-        let line = match timeout(SIGN_OF_LIFE, lines.recv()).await {
-            Ok(Some(Piece::Line(line))) => line,
-            Ok(Some(Piece::End)) => return Ok(None),
-            Ok(None) => return Err(io::Error::other("the subtitles were cut off")),
-            Err(_) => "\n".to_owned(),
-        };
-        Ok(Some((line, (None, lines))))
+        match lines.recv().await {
+            Some(Piece::Line(line)) => Ok(Some((line, (None, lines)))),
+            Some(Piece::End) => Ok(None),
+            None => Err(io::Error::other("the subtitles were cut off")),
+        }
     })
+}
+
+/// Sends an empty line whenever none has come for a while. That is no use of the pass, as a line is: a film that is
+/// paused, with its page still open, would keep the pass and the person's profile open.
+fn with_signs_of_life(app: App, pass: TokenHash, lines: Body) -> Body {
+    let lines = lines.into_data_stream();
+    Body::from_stream(stream::try_unfold(lines, move |mut lines| {
+        let app = app.clone();
+        async move {
+            if let Ok(line) = timeout(SIGN_OF_LIFE, lines.try_next()).await {
+                let line = line.map_err(io::Error::other)?;
+                return Ok(line.map(|line| (line, lines)));
+            }
+            let id = sqlx::query_scalar("SELECT id FROM playbacks WHERE pass_hash = ?");
+            let id = id.bind(&pass[..]).fetch_optional(&app.db).await;
+            let id: Option<String> = id.map_err(io::Error::other)?;
+            match id {
+                Some(id) if playback::still_works(&app, &id).await => {
+                    Ok(Some(("\n".into(), lines)))
+                }
+                _ => Err(io::Error::other("the pass has ended")),
+            }
+        }
+    }))
 }
 
 /// What is shown at once, from when to when, in milliseconds.
@@ -486,8 +539,9 @@ impl Line {
             .strip_prefix("Dialogue: ")?
             .splitn(10, ',')
             .skip(1);
-        let start = time(fields.next()?)? + later;
-        let end = time(fields.next()?)? + later;
+        // A film's file can say anything about when it begins.
+        let mut time = || Some(time(fields.next()?)?.saturating_add(later).max(0));
+        let (start, end) = (time()?, time()?);
         let text = words(fields.nth(6)?);
         (start < end && !text.is_empty()).then_some(Self { start, end, text })
     }
@@ -648,6 +702,13 @@ mod tests {
             line("Dialogue: 0,1:59:01.23,2:00:03.00,Default,,0,0,0,,a, b\r\n").as_deref(),
             Some("02:00:01.230 --> 02:01:03.000\na, b\n\n")
         );
+        // The player begins at 0.
+        let line_before = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,a";
+        assert_eq!(
+            Line::read(line_before, -1500).unwrap().as_vtt(),
+            "00:00:00.000 --> 00:00:00.500\na\n\n"
+        );
+        assert_eq!(Line::read(line_before, -5000), None);
         for none in [
             "Style: Default,Arial,16",
             "Dialogue: 0,0:00:00.-27,0:00:01.00,Default,,0,0,0,,before",
@@ -772,18 +833,21 @@ mod tests {
         );
         // The way it is played, what comes before each input, and how the file is made.
         #[rustfmt::skip]
-        let films: [(&str, &str, &[&str], &[&str]); 6] = [
+        let films: [(&str, &str, &[&str], &[&str]); 7] = [
             ("Plain (2001).mp4", "as_is", &[], &["-c:s", "mov_text"]),
-            // With a list of edits that says so.
+            // With a list of edits that says so. The subtitles in the first begin at 0, and so that film does. The
+            // second begins with its picture.
             ("Edited (2002).mp4", "as_is", &["-itsoffset", "0.7"], &["-c:s", "mov_text"]),
-            // Nothing in it begins at 0, and players show it as its times say.
+            ("Silent (2007).mp4", "as_is", &["-itsoffset", "0.7"], &["-sn"]),
+            // Nothing in it begins at 0, and players show it as its times say. It begins later than `SOONER`, or a
+            // jump that lands too late by as much would still find the line.
             ("Pieces (2003).mp4", "as_is", &[], &[
-                "-c:s", "mov_text", "-output_ts_offset", "7", "-avoid_negative_ts", "disabled",
+                "-c:s", "mov_text", "-output_ts_offset", "40", "-avoid_negative_ts", "disabled",
                 "-movflags", "frag_discont+frag_keyframe+empty_moov",
             ]),
             ("Late (2004).mkv", "sound", &[], &["-c:s", "srt", "-output_ts_offset", "0.7"]),
             ("Styled (2005).mkv", "sound", &[], &["-c:s", "ass"]),
-            // This kind of file begins at 1.4 seconds by itself. Its lines are beside it.
+            // This kind of file begins at 1.4 seconds by itself. It has lines only beside it.
             ("Beside (2006).ts", "both", &[], &["-sn"]),
         ];
         for (name, _, before, how) in films {
@@ -800,12 +864,15 @@ mod tests {
             let path = path(name);
             args.push(&path);
             run_ffmpeg(&args);
+            // The same lines beside each film that begins with its picture.
+            if !name.starts_with("Edited") {
+                fs::write(Path::new(&path).with_extension("en.srt"), srt).unwrap();
+            }
         }
-        fs::write(path("Beside (2006).en.srt"), srt).unwrap();
         home.look().await;
         let titles = home.server.ask(&home.admin, "GET /v1/titles", Value::Null);
         let titles = titles.await.body["titles"].clone();
-        for (name, way, ..) in films {
+        for (name, way, _, how) in films {
             let title = titles.as_array().unwrap().iter();
             let mut title = title.filter(|title| name.starts_with(title["name"].as_str().unwrap()));
             let started = home
@@ -828,25 +895,30 @@ mod tests {
                 flashes(&film).into_iter().map(|time| time - 1400).collect()
             };
             assert_eq!(white.len(), 2, "{name}: {white:?}");
-            let address = address(&started, started["subtitles"][0]["id"].as_str().unwrap());
-            let fits = |line: &(i64, i64, String), at: i64, words: &str| {
-                assert!(
-                    (line.0 - at).abs() < 50,
-                    "{name}: {line:?}, and not at {at}"
-                );
-                assert_eq!(line.2, words, "{name}");
-            };
-            let all = home.lines(&address).await;
-            assert_eq!(all.len(), 3, "{name}: {all:?}");
-            fits(&all[0], white[0], "one");
-            fits(&all[1], white[1], "two");
-            // From the middle of one, which is still shown there.
-            let from = white[1] + 500;
-            let lines = home.lines(&format!("{address}?from={from}")).await;
-            assert_eq!(lines.len(), 2, "{name}: {lines:?}");
-            fits(&lines[0], white[1], "two");
-            let lines = home.lines(&format!("{address}?from=3600000")).await;
-            assert_eq!(lines, [], "{name}");
+            let subtitles = started["subtitles"].as_array().unwrap();
+            let is_one = name.starts_with("Edited") || how.contains(&"-sn");
+            assert_eq!(subtitles.len(), if is_one { 1 } else { 2 }, "{name}");
+            for id in subtitles.iter().map(|is| is["id"].as_str().unwrap()) {
+                let address = address(&started, id);
+                let fits = |line: &(i64, i64, String), at: i64, words: &str| {
+                    assert!(
+                        (line.0 - at).abs() < 50,
+                        "{name}, {id}: {line:?}, and not at {at}"
+                    );
+                    assert_eq!(line.2, words, "{name}, {id}");
+                };
+                let all = home.lines(&address).await;
+                assert_eq!(all.len(), 3, "{name}, {id}: {all:?}");
+                fits(&all[0], white[0], "one");
+                fits(&all[1], white[1], "two");
+                // From the middle of one, which is still shown there.
+                let from = white[1] + 500;
+                let lines = home.lines(&format!("{address}?from={from}")).await;
+                assert_eq!(lines.len(), 2, "{name}, {id}: {lines:?}");
+                fits(&lines[0], white[1], "two");
+                let lines = home.lines(&format!("{address}?from=3600000")).await;
+                assert_eq!(lines, [], "{name}, {id}");
+            }
             let stop = format!("DELETE /v1/me/playback/{}", started["id"].as_str().unwrap());
             home.server.ask(&home.admin, &stop, Value::Null).await;
         }
@@ -1007,6 +1079,9 @@ mod tests {
 
     type Answer = BodyDataStream;
 
+    /// More than any film has.
+    const MANY_LINES: &str = "exec awk 'BEGIN { for (;;) printf \"Dialogue: 0,0:00:03.00,0:00:04.00,D,,0,0,0,,%d\\n\", n++ }'";
+
     impl Slow {
         async fn new() -> Self {
             let mut server = TestServer::new().await;
@@ -1065,12 +1140,13 @@ mod tests {
         }
     }
 
-    /// Whether it came to its end, and what was in it.
+    /// Whether it came to its end, and what was in it without the signs of life: a slow machine gets more of those.
     async fn rest(mut answer: Answer) -> (bool, String) {
         let read = async {
             let mut read = String::new();
             loop {
                 match answer.try_next().await {
+                    Ok(Some(piece)) if piece == "\n" => {}
                     Ok(Some(piece)) => read += str::from_utf8(&piece).unwrap(),
                     Ok(None) => return (true, read),
                     Err(_) => return (false, read),
@@ -1110,12 +1186,58 @@ mod tests {
         let stop = format!("DELETE /v1/me/playback/{id}");
         let stopped = slow.home.server.ask(&slow.home.admin, &stop, Value::Null);
         assert_eq!(stopped.await.status, 204);
-        slow.home.server.app.clock.move_on(Duration::from_secs(5));
-        let (is_whole, read) = rest(second).await;
-        assert!(!is_whole && read.trim().is_empty(), "{read}");
+        assert_eq!(rest(second).await, (false, String::new()));
         slow.last(false).await;
         assert_eq!(slow.home.get(&slow.address).await.0, 404);
         assert!(slow.home.server.app.subtitles.of_passes().is_empty());
+    }
+
+    /// It never waits for a line, so only the lines themselves can end it.
+    #[tokio::test]
+    async fn lines_stop_when_the_film_is_stopped() {
+        let slow = Slow::new().await;
+        slow.then(MANY_LINES);
+        let answer = slow.read().await;
+        let id = slow.started["id"].as_str().unwrap();
+        let stop = format!("DELETE /v1/me/playback/{id}");
+        let stopped = slow.home.server.ask(&slow.home.admin, &stop, Value::Null);
+        assert_eq!(stopped.await.status, 204);
+        slow.home.server.app.clock.move_on(Duration::from_secs(5));
+        assert_eq!(rest(answer).await, (false, String::new()));
+        slow.last(false).await;
+    }
+
+    /// A film without a line for hours, which is paused with its page still open.
+    #[tokio::test]
+    async fn a_sign_of_life_is_no_use_of_the_pass() {
+        let slow = Slow::new().await;
+        let mut answer = slow.read().await;
+        let hour = Duration::from_secs(60 * 60);
+        slow.home.server.app.clock.move_on(hour);
+        assert_eq!(answer.try_next().await.unwrap().unwrap(), "\n");
+        slow.home.server.app.clock.move_on(hour);
+        assert_eq!(rest(answer).await, (false, String::new()));
+        slow.last(false).await;
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_ends_when_it_takes_far_longer_than_the_film() {
+        let slow = Slow::new().await;
+        let mut answer = slow.read().await;
+        let wait = async |time| {
+            tokio::time::pause();
+            tokio::time::advance(time).await;
+            tokio::time::resume();
+        };
+        let film = Duration::from_millis(Film::default().duration_ms.unwrap() as u64);
+        wait(film).await;
+        for _ in 0..2 {
+            assert_eq!(answer.try_next().await.unwrap().unwrap(), "\n");
+        }
+        slow.last(true).await;
+        wait(MORE_TIME).await;
+        assert_eq!(rest(answer).await, (false, String::new()));
+        slow.last(false).await;
     }
 
     #[tokio::test]
@@ -1124,20 +1246,21 @@ mod tests {
         let line = |words: &str| {
             format!("echo 'Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{words}'\n")
         };
-        slow.then(&line("two"));
+        // With signs of life in between.
+        slow.then(&format!("sleep 0.3\n{}", line("two")));
         let two = "00:00:03.000 --> 00:00:04.000\ntwo\n\n";
         assert_eq!(rest(slow.read().await).await, (true, two.to_owned()));
         slow.then(&(line("two") + "exit 1"));
         assert_eq!(rest(slow.read().await).await, (false, two.to_owned()));
 
-        // One line without an end, and more lines than any film has.
+        // One line without an end, and too many lines.
         let long = "head -c 100000 /dev/zero | tr '\\0' x; echo\n";
         slow.then(
             &(format!("printf 'Dialogue: 0,0:00:03.00,0:00:04.00,D,,0,0,0,,'; {long}")
                 + &line("two")),
         );
         assert_eq!(rest(slow.read().await).await, (true, two.to_owned()));
-        slow.then("exec awk 'BEGIN { for (;;) printf \"Dialogue: 0,0:00:03.00,0:00:04.00,D,,0,0,0,,%d\\n\", n++ }'");
+        slow.then(MANY_LINES);
         let (is_whole, read) = rest(slow.read().await).await;
         assert!(is_whole && (MOST_SENT - 200..MOST_SENT).contains(&read.len()));
         slow.last(false).await;
