@@ -417,8 +417,7 @@ async fn film(
     let length = file.duration_ms.unwrap_or_default().saturating_mul(1000);
     let length = length.clamp(0, LONGEST_FILM);
     let tracks = file.tracks();
-    // Another version of the file can have other numbers.
-    let sound = sound.and_then(|sound| tracks.numbered(sound).or(tracks.sound()));
+    let sound = tracks.heard(sound);
     let sound_length = match sound {
         Some(sound) => keyframes::sound_length(app, &file, sound.index, length).await?,
         None => length,
@@ -625,10 +624,9 @@ impl PlaybackPass {
             has_pictures,
         } = subtitles::of(db, playback.file_id.as_deref(), &tracks).await?;
         let wanted = pick::language(db, &playback.person_id, pick::SUBTITLE_LANGUAGE).await?;
-        let mut heard = sounds.iter();
-        let heard = heard.find(|sound| Some(sound.index) == playback.sound);
-        let heard = heard.and_then(|sound| sound.language.as_deref());
-        let subtitle = pick::subtitle(&subtitles, wanted.as_deref(), heard);
+        let heard = tracks.heard(playback.sound);
+        let language = heard.and_then(Audio::language);
+        let subtitle = pick::subtitle(&subtitles, wanted.as_deref(), language.as_deref());
         let subtitle = subtitle.map(|subtitle| subtitle.id.clone());
         let kind = Kind::of(playback.way);
         let name = match kind {
@@ -646,7 +644,7 @@ impl PlaybackPass {
             reasons: playback.reasons,
             start_ms: playback.position_ms.unwrap_or_default(),
             sounds,
-            sound: playback.sound,
+            sound: heard.map(|sound| sound.index),
             subtitles,
             subtitle,
             has_picture_subtitles: has_pictures,
@@ -752,10 +750,11 @@ async fn is_converting(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bo
 ///
 /// **Carrying on.** Begin at `start_ms`, and send with `savePosition` where the person is.
 ///
-/// **Sound.** Without `sound`, the server picks one: the first in the person's language that is no commentary, and of
-/// those one that the file itself prefers. When there is none in that language, the one that the file prefers, or else
-/// the first, but a commentary only when there is nothing else. A server without FFmpeg can only play the first sound of
-/// a film, so it picks as if the person had no language when theirs is another.
+/// **Sound.** Without `sound`, the server picks one: the first in the person's language, and of those one that the
+/// file itself prefers. When there is none in that language, the one that the file prefers, or else the first. A
+/// commentary, or a description for people who can't see, only when there is nothing else: the file marks it so, or its
+/// title says it in English. A server without FFmpeg can only play the first sound of a film, and only when the file
+/// prefers no other. So it picks as if the person had no language when theirs is another.
 ///
 /// To change the sound while the film plays, start another playback session with the `sound` that was picked, go on in
 /// it at your own place and not at `start_ms`, and then stop the first. For that moment the server may convert more
@@ -2150,6 +2149,14 @@ mod tests {
             ]),
             json!([[], null, false])
         );
+        // Another version of the file doesn't have the sound that they heard. Then it is the main one.
+        let pass = start(json!({})).await.body;
+        home.sql("UPDATE files SET tracks = json_remove(tracks, '$.audio[0]')")
+            .await;
+        home.wait(2 * HOURS);
+        let what = format!("POST /v1/me/playback/{}/pass", pass["id"].as_str().unwrap());
+        let renewed = server.ask_tv(&home.tv, &what, Value::Null).await.body;
+        assert_eq!((&pass["sound"], &renewed["sound"]), (&json!(1), &json!(2)));
     }
 
     /// As the part that converts will start one.

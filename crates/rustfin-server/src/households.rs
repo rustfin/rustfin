@@ -963,6 +963,8 @@ mod tests {
         let mut elsewhere = home.server.tv("cabin").await;
         assert_ne!(other, home.household);
         assert_eq!(home.open(&mut elsewhere, "sam", pin("9999")).await.0, 404);
+        // Or seconds of the wait are over before the server says how long it is.
+        home.server.app.clock.stop();
         for n in 0..5 {
             let device = if n % 2 == 0 { &mut tv } else { &mut tablet };
             assert_eq!(

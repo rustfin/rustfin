@@ -195,7 +195,7 @@ pub async fn sound_length(
                 return Ok(film_length);
             }
         };
-        if !is_main(&file, sound) {
+        if !file.tracks().is_main(sound) {
             let lengths = &app.conversions.sound_lengths;
             let mut lengths = lengths.lock().expect("no panic while locked");
             lengths.insert((file.id.clone(), file.version(), sound), found);
@@ -213,19 +213,13 @@ pub async fn sound_length(
     .await
 }
 
-fn is_main(file: &TitleFile, sound: u32) -> bool {
-    file.tracks()
-        .sound()
-        .is_some_and(|main| main.index == sound)
-}
-
 async fn known_sound_length(
     app: &App,
     file: &TitleFile,
     sound: u32,
     film_length: i64,
 ) -> sqlx::Result<Option<i64>> {
-    if !is_main(file, sound) {
+    if !file.tracks().is_main(sound) {
         let lengths = &app.conversions.sound_lengths;
         let lengths = lengths.lock().expect("no panic while locked");
         return Ok(lengths
@@ -255,11 +249,7 @@ async fn find_sound_length(app: &App, film: &File, sound: u32, length: i64) -> i
         let place = format!("{}%{}", seconds(from), seconds(to));
         Ok(look(place).await?.1.map(|last| last - start))
     };
-    // Up to two, because a piece of sound can be a second long.
-    let is_there_first = last(0, SECOND)
-        .await?
-        .is_some_and(|last| last <= 2 * SECOND);
-    let whole = if is_there_first {
+    let whole = if last(0, SECOND).await?.is_some() {
         length
     } else {
         length - ROUNDING
@@ -916,6 +906,35 @@ mod tests {
             assert_eq!(reasons.last().unwrap()["code"], "keyframes", "{name}");
             // Nobody looks again the next time.
             assert!(kept(&server).await.unwrap().0.is_empty(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_sound_of_a_film_has_its_own_length() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("film.mkv");
+        let how = "-f lavfi -i testsrc2=s=64x36:r=10:d=12 -f lavfi -i sine=d=9 -f lavfi -i sine=d=3 -f lavfi -i \
+             sine=d=6 -map 0 -map 1 -map 2 -map 3 -c:v libx264 -c:a aac";
+        let mut args: Vec<&str> = how.split_whitespace().collect();
+        args.push(path.to_str().unwrap());
+        run_ffmpeg(&args);
+        let server = TestServer::with_ffmpeg().await;
+        let library = server.add_library(&server.admin().await, "Films").await;
+        let (bytes, about) = (fs::read(&path).unwrap(), look_into(&path).await);
+        server.add_film(&library, "film", None, &bytes, about).await;
+        let mut db = server.app.db.acquire().await.unwrap();
+        let file = titles::files_of(&mut db, &["film"])
+            .await
+            .unwrap()
+            .remove(0);
+        drop(db);
+        // First they are found, and then known. The first sound is the main one.
+        for _ in 0..2 {
+            for (sound, ends) in [(2, 3), (3, 6), (1, 9)] {
+                let length = sound_length(&server.app, &file, sound, 12 * SECOND);
+                let apart = length.await.unwrap() - ends * SECOND;
+                assert!(apart.abs() < SECOND / 10, "{sound}: {apart}");
+            }
         }
     }
 

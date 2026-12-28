@@ -1654,6 +1654,8 @@ mod tests {
         clip: Clip<'a>,
         /// The number of the sound that they pick. None: whatever the server picks.
         picks: Option<usize>,
+        /// How many channels are left of it. None: nobody looks.
+        channels: Option<u32>,
         way: &'a str,
         size: (u64, u64),
         /// How far the number on a picture can be from its time, in pictures of the film. For those without a
@@ -1694,6 +1696,12 @@ mod tests {
             let mut whole = Vec::new();
             for part in 0..parts {
                 whole.push(player.part(part).await);
+            }
+            if let Some(channels) = self.channels {
+                let path = folder.path().join("part.ts");
+                fs::write(&path, &whole[0]).unwrap();
+                let sound = &look_into(&path).await.tracks.audio[0];
+                assert_eq!(sound.channels, channels, "{name}");
             }
             // The ones in the middle of a long film are like the others.
             let looks = (0..parts).filter(|part| *part < 2 || part + 3 > parts);
@@ -1795,6 +1803,7 @@ mod tests {
             Self {
                 clip: Clip::default(),
                 picks: None,
+                channels: None,
                 way: "both",
                 size: (320, 180),
                 apart: 0.0,
@@ -2084,6 +2093,8 @@ mod tests {
             let check = Check {
                 clip,
                 picks: Some(2),
+                // Converting would leave two.
+                channels: (*name == "whole.mkv").then_some(6),
                 way,
                 ..Check::default()
             };
@@ -2104,10 +2115,8 @@ mod tests {
             how: &how.split_whitespace().collect::<Vec<_>>(),
             ..Clip::default()
         };
-        let mut film = look_into(&clip.make(folder.path()).await).await;
+        let film = look_into(&clip.make(folder.path()).await).await;
         let bytes = fs::read(folder.path().join("film.mp4")).unwrap();
-        // An MP4 has no place for this mark.
-        film.tracks.audio[3].is_commentary = true;
         let mut player = Player::with_nothing(TestServer::with_ffmpeg().await).await;
         let add = player
             .server
@@ -2125,15 +2134,15 @@ mod tests {
             let reasons = reasons.map(|is| is["message"].as_str().unwrap().to_owned());
             reasons.collect::<Vec<_>>().join(" ")
         };
-        let not_first =
-            "Browsers only play the first sound track of a file, and another one is picked.";
+        let several = "The file has more than one sound track, and not every browser would play the right one.";
         let dolby = "Not every browser plays Dolby Digital sound, which the picked track has.";
         for (language, sound, way, reason) in [
-            (Value::Null, 1, "as_is", ""),
-            (json!("de"), 2, "sound", not_first),
+            // Chromium would play the fourth by itself, which the file prefers.
+            (Value::Null, 1, "sound", several),
+            (json!("de"), 2, "sound", several),
             (json!("fr"), 3, "sound", dolby),
-            (json!("en"), 1, "as_is", ""),
-            (json!("es"), 1, "as_is", ""),
+            (json!("en"), 1, "sound", several),
+            (json!("es"), 1, "sound", several),
         ] {
             speaks(&player, language).await;
             player.play("film").await;
@@ -2147,11 +2156,13 @@ mod tests {
         }
         // What they pick counts more, also the commentary.
         speaks(&player, json!("de")).await;
-        for (sound, way) in [(1, "as_is"), (4, "sound"), (2, "sound")] {
+        for sound in [1, 4, 2] {
             player.pick(sound).await;
-            assert_eq!(player.started["way"], way);
+            assert_eq!(player.started["way"], "sound");
         }
 
+        // It goes on for sure, see `two_can_watch_and_a_third_has_to_wait`.
+        player.part(0).await;
         // As many as the server may convert. This one only takes the place of the one before.
         let one = player.server.app.conversions.find(&player.id).unwrap();
         let conversions = player.server.app.conversions.clone();
@@ -2161,6 +2172,18 @@ mod tests {
         is_open("1", one.clone());
         let refused = player.press_play().await;
         assert_eq!(refused.body["error"], "too_many_conversions");
+        // Nor does it take one that this device doesn't convert: another film, or the same one elsewhere.
+        let other = look_into(&folder.path().join("film.mp4")).await;
+        let add = player
+            .server
+            .add_film(&player.library, "other", None, &bytes, other);
+        add.await;
+        let elsewhere = player.server.sign_in("robin", testing::PASSWORD).await;
+        for (token, title) in [(&player.robin, "other"), (&elsewhere, "film")] {
+            let ask = json!({"title_id": title, "sound": 2});
+            let refused = player.server.ask(token, "POST /v1/me/playback", ask).await;
+            assert_eq!(refused.body["error"], "too_many_conversions", "{title}");
+        }
         player.pick(3).await;
         // But never more than twice as many.
         for id in ["2", "3"] {
@@ -2663,7 +2686,7 @@ mod tests {
             fs::create_dir(&place).unwrap();
             let real = ffmpeg();
             let script = format!(
-                "#!/bin/sh\ncd '{}'\ncase \"$*\" in *segment_list*)\n[ -e hangs ] && exec /bin/sleep 1000\n\
+                "#!/bin/sh\ncd '{}'\ncase \"$*\" in *segment_list*)\n[ -e hangs ] && printf 1 >>hangs && exec /bin/sleep 1000\n\
                  [ -e 'makes nothing' ] && exit 0\n\
                  [ -e 'is cut off' ] && {{ echo '100.ts,400.000000,401.000000'; exit 1; }}\nesac\nexec '{}' \"$@\"\n",
                 place.display(),
@@ -2675,14 +2698,17 @@ mod tests {
             let mut server = TestServer::with_ffmpeg().await;
             server.use_ffmpeg(place.join("ffmpeg")).await;
             let player = Player::on(server, &film).await;
-            until(async || player.is_waiting()).await;
+            player.part(0).await;
             fs::write(place.join(how), "").unwrap();
             let time = async {
-                until(async || {
-                    player.server.app.clock.move_on(Duration::from_secs(5));
-                    player.ended().await != Value::Null
-                })
-                .await;
+                // It gets two starts, and only one that hangs needs the time to go on. Not a moment more: the pass
+                // ends too, after 2 hours.
+                for starts in 1..=2 {
+                    if how == "hangs" {
+                        until(async || fs::read(place.join(how)).unwrap().len() == starts).await;
+                        player.server.app.clock.move_on(Duration::from_secs(60));
+                    }
+                }
             };
             let (status, ()) = tokio::join!(player.status(100), time);
             assert_eq!(status, 404, "{how}");
@@ -2698,17 +2724,18 @@ mod tests {
         let first = player.started.clone();
         let second = player.press_play().await;
         assert_eq!(second.status, 201);
+        // Each has its own place in the film. And both go on for sure: a new one ends when it looks for its playback
+        // session before that is saved, and the first request for a part starts it again.
+        player.watch(second.body.clone());
+        player.part(100).await;
+        player.watch(first.clone());
+        player.part(50).await;
         let refused = player.press_play().await;
         assert_eq!(
             (refused.status, &refused.body["error"]),
             (409, &json!("too_many_conversions"))
         );
-        // Each has its own place in the film.
-        player.watch(second.body.clone());
-        player.part(100).await;
-        player.watch(first.clone());
-        player.part(50).await;
-        assert_eq!(player.programs().len(), 2);
+        until(async || player.programs().len() == 2).await;
 
         // The first pauses for long, and someone else takes the place. Then it goes on all the same.
         let clock = player.server.app.clock.clone();
@@ -2718,10 +2745,18 @@ mod tests {
         clock.move_on(Duration::from_secs(40));
         until(async || player.programs().len() == 1).await;
         // Its place is free once its files are gone too.
-        until(async || player.press_play().await.status == 201).await;
+        let mut third = Value::Null;
+        until(async || {
+            let answer = player.press_play().await;
+            third = answer.body;
+            answer.status == 201
+        })
+        .await;
+        player.watch(third);
+        player.part(0).await;
         player.watch(first);
         player.part(51).await;
-        assert_eq!(player.programs().len(), 3);
+        until(async || player.programs().len() == 3).await;
 
         // But not without end: at most twice as many. These only wait for a first request.
         let mut db = player.server.app.db.acquire().await.unwrap();
