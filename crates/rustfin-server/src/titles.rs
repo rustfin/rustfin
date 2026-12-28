@@ -607,8 +607,9 @@ async fn one(
     let names = || files.iter().map(name).collect();
     let longest = files.iter().filter_map(|file| file.duration_ms).max();
     let progress = progress::find(&mut db, &by.account.id, &title.id).await?;
+    let has_ffmpeg = app.ffmpeg.is_found();
     Ok(Json(TitleDetails {
-        can_play: can_play(files.iter(), app.ffmpeg.is_found()),
+        can_play: can_play(files.iter(), has_ffmpeg),
         file_names: by.account.is_admin().then(names),
         poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
         backdrop: address(&title.id, Picture::Backdrop, title.backdrop.as_ref()),
@@ -621,7 +622,7 @@ async fn one(
         age_rating: title.age_rating,
         runtime_ms: title.runtime_ms.or(longest),
         r#match: title.is_match,
-        progress,
+        progress: progress.map(|is| is.in_file(length(files, has_ffmpeg))),
     }))
 }
 

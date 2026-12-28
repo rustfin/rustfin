@@ -1,8 +1,7 @@
 // Tells the server where someone is in a film: one report at a time, and after it only the last one that came meanwhile.
-import { background, type PlaybackPass } from "@rustfin/toolkit";
+import type { PlaybackPass } from "@rustfin/toolkit";
 import { refusalOf } from "../problem.ts";
-import { ask } from "../session.svelte.ts";
-import { started } from "./started.svelte.ts";
+import { ask, progressChanged } from "../session.svelte.ts";
 
 /** The server takes nothing nearer to the last place than this many milliseconds for another one. */
 const STEP = 1_000;
@@ -50,8 +49,6 @@ export class Places {
     const problem = await refusalOf(() =>
       ask((client) => client.stopPlayback(this.#id, place, { keepalive: true })),
     );
-    if (problem) return;
-    started.saved += 1;
-    void started.load(background);
+    if (!problem) progressChanged();
   }
 }

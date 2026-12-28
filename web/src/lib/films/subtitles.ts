@@ -75,7 +75,8 @@ export class Subtitles {
   jumped() {
     const at = this.#video.currentTime;
     if (!this.#isOpen || this.#chosen === null) return;
-    if (at < this.#from - 1 || at > this.#to + 1) this.#show(at);
+    // A browser can be a little beside the place that it was sent to.
+    if (at < this.#from - 0.1 || at > this.#to + 1) this.#show(at);
   }
 
   close() {

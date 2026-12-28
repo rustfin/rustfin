@@ -284,11 +284,13 @@ pub fn subtitles(
     files.iter().map(find).collect()
 }
 
-/// What is behind the name of a video in that of a file, big or small letters. None: it is another name.
+/// What is behind the name of a video in that of a file, with big or small letters, and dots or spaces. None: it is
+/// another name.
 fn behind<'a>(file: &'a str, video: &str) -> Option<&'a str> {
+    let same = |sign: char| if sign == '.' { ' ' } else { sign }.to_lowercase();
     let mut signs = file.chars();
     for sign in video.chars() {
-        if !signs.next()?.to_lowercase().eq(sign.to_lowercase()) {
+        if !same(signs.next()?).eq(same(sign)) {
             return None;
         }
     }
@@ -845,6 +847,7 @@ mod tests {
         // The longest name counts, and both when only the endings are different.
         ("Film.Two.en.srt", &["Film.mkv", "Film.Two.mkv"], &[1], "en"),
         ("Film (2010) - 2160p.en.srt", &["Film (2010).mkv", "Film (2010) - 2160p.mkv"], &[1], "en"),
+        ("Film.Two.en.srt", &["Film.mkv", "Film Two.mkv"], &[1], "en"),
         ("Film (2010).en.srt", &["Film (2010).mkv", "Film (2010) - 2160p.mkv"], &[0], "en"),
         ("Film.en.srt", &["Film.avi", "Film.mkv", "Other.mkv"], &[0, 1], "en"),
         ("Heat (1995) CD2.srt", &["Heat (1995) CD1.avi", "Heat (1995) CD2.avi"], &[1], ""),

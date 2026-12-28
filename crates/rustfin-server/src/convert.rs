@@ -654,11 +654,6 @@ impl Conversions {
         self.most * if is_change { 2 } else { 1 }
     }
 
-    /// Whether the film of this playback session is converted right now.
-    pub fn is_open(&self, playback: &str) -> bool {
-        self.open().all.contains_key(playback)
-    }
-
     /// Whether this playback session gets the next parts when it asks for them now.
     pub async fn may_go_on(app: &App, playback: &str) -> Result<(), Refusal> {
         Self::has_place(app, 2 * app.conversions.most, Some(playback)).await
@@ -2157,12 +2152,19 @@ mod tests {
         let sounds = player.started["sounds"].as_array().unwrap().iter();
         let commentaries: Vec<bool> = sounds.map(is_commentary).collect();
         assert_eq!(commentaries, [false, false, false, true]);
-        // What they pick counts more, also the commentary.
+        // What they pick counts more, also the commentary, and also with a new pass.
         speaks(&player, json!("de")).await;
-        for sound in [1, 4, 2] {
+        for sound in [1, 4] {
             player.pick(sound).await;
             assert_eq!(player.started["way"], "sound");
         }
+        let day = Duration::from_secs(24 * 60 * 60);
+        player.server.app.clock.move_on(day);
+        let what = format!("POST /v1/me/playback/{}/pass", player.id);
+        let renewed = player.server.ask(&player.robin, &what, Value::Null).await;
+        assert_eq!(renewed.body["sound"], 4);
+        player.watch(renewed.body);
+        player.pick(2).await;
 
         // It goes on for sure, see `two_can_watch_and_a_third_has_to_wait`.
         player.part(0).await;
@@ -2187,6 +2189,9 @@ mod tests {
             let refused = player.server.ask(token, "POST /v1/me/playback", ask).await;
             assert_eq!(refused.body["error"], "too_many_conversions", "{title}");
         }
+        // Also when theirs has ended by itself, in a pause.
+        conversions.end(&player.id).await;
+        is_open("2", one.clone());
         player.pick(3).await;
         // But never more than twice as many.
         for id in ["2", "3"] {

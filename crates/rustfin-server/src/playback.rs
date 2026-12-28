@@ -51,6 +51,8 @@ const SILENCE: i64 = 2 * HOUR;
 const LONGEST: i64 = 24 * HOUR;
 /// How often a long answer looks again whether its pass still works.
 const CHECK_EVERY: i64 = 5 * SECOND;
+/// What a player sends as it closes comes so soon after its last report. While it plays, the next one takes longer.
+const TOGETHER: i64 = 5 * SECOND;
 /// How long after its last use an app can still read why a playback session ended.
 const KEPT_FOR: i64 = 7 * DAY;
 /// How long a player waits for a part of a film. After that it asks again.
@@ -694,17 +696,18 @@ fn with_sound(
     Ok((sound.map(|sound| sound.index), way, reasons))
 }
 
-/// Whether this device and person have the title converted right now.
+/// Whether this device and person have the title open already, converted. Its conversion itself ends in a pause.
 async fn is_converting(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bool> {
-    let theirs: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM playbacks WHERE session_id = ? AND person_id = ? AND title_id = ? AND ended IS NULL",
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM playbacks WHERE session_id = ? AND person_id = ? AND title_id = ?
+             AND ended IS NULL AND way <> 'as_is' AND used_at > ?)",
     )
     .bind(&by.session.id)
     .bind(&by.account.id)
     .bind(title)
-    .fetch_all(&app.db)
-    .await?;
-    Ok(theirs.iter().any(|id| app.conversions.is_open(id)))
+    .bind(app.clock.now() - SILENCE)
+    .fetch_one(&app.db)
+    .await
 }
 
 /// Start playing a title: makes a playback session, and an address with a video pass in it.
@@ -956,18 +959,18 @@ async fn mine(
     }))
 }
 
-/// Saves how far someone is in a film, if that place counts.
+/// Saves how far someone is in a film, if that place counts. Returns whether it did.
 async fn save_place(
     db: &mut SqliteConnection,
     playback: &Playback,
     position: u32,
     now: i64,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     // One that comes late, or for a film they may not see any more.
     if let Err(ended) = playback.look(db, now).await?
         && ended.is_final()
     {
-        return Ok(());
+        return Ok(false);
     }
     let length: Option<Option<i64>> =
         sqlx::query_scalar("SELECT duration_ms FROM files WHERE id = ?")
@@ -983,23 +986,31 @@ async fn save_place(
     let is_too_early =
         playback.reported_at.is_none() && last > 0 && !progress::is_started(position, length);
     if is_same || is_too_early {
-        return Ok(());
+        return Ok(false);
     }
+    let (person, title) = (&playback.person_id, &playback.title_id);
+    // A phone that slept while someone went on elsewhere can still have a place to send, and another one as it closes.
+    // If they do go on here, the next ones count.
+    let since = playback.reported_at.unwrap_or(playback.started_at);
+    let saved = progress::find(db, person, title).await?;
+    let is_old = saved.is_some_and(|saved| saved.changed_at > since);
+    // As if this one had come in a moment: until then no other counts.
+    let reported_at = if is_old {
+        now + TOGETHER
+    } else {
+        now.max(since)
+    };
     sqlx::query("UPDATE playbacks SET position_ms = ?, reported_at = ? WHERE id = ?")
         .bind(position)
-        .bind(now)
+        .bind(reported_at)
         .bind(&playback.id)
         .execute(&mut *db)
         .await?;
-    let (person, title) = (&playback.person_id, &playback.title_id);
-    // A phone that slept while someone went on elsewhere can still have a place to send. If they do go on here, the
-    // next one counts.
-    let since = playback.reported_at.unwrap_or(playback.started_at);
-    let saved = progress::find(db, person, title).await?;
-    if saved.is_some_and(|saved| saved.changed_at > since) {
-        return Ok(());
+    if is_old || since > now {
+        return Ok(false);
     }
-    progress::save(db, person, title, position, length, now).await
+    progress::save(db, person, title, position, length, now).await?;
+    Ok(true)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -1018,7 +1029,7 @@ struct NewPosition {
 /// - Only a place that is at least a second from the last one of this playback session counts, or from its `start_ms`.
 ///   So a film that was left paused doesn't take the place of what was watched on another device since.
 /// - When the person went on with the film elsewhere since the last report, or marked it, the next one doesn't count
-///   either. The one after it does: then they are watching here.
+///   either, nor any in the 5 seconds after it. Later ones do: then they are watching here.
 /// - Until the player is at `start_ms`, a place in the first minute doesn't count.
 /// - In the first minute, or the first twentieth of a film under 20 minutes, the film isn't started: nothing is saved.
 ///   But for someone who was further on in it, it begins at the start the next time. One that is watched stays so.
@@ -1053,8 +1064,11 @@ async fn save_position(
     let mut db = db::change(&app.db).await?;
     by.again(&mut db, now).await?;
     let playback = find_mine(&mut db, &id, &by.account).await?;
-    save_place(&mut db, &playback, new.position_ms, now).await?;
+    let is_saved = save_place(&mut db, &playback, new.position_ms, now).await?;
     db.commit().await?;
+    if is_saved {
+        app.live.progress_changed(&playback.person_id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1091,11 +1105,15 @@ async fn stop_mine(
     let mut db = db::change(&app.db).await?;
     by.again(&mut db, now).await?;
     let playback = find_mine(&mut db, &id, &by.account).await?;
-    if let Some(position) = last.position_ms {
-        save_place(&mut db, &playback, position, now).await?;
-    }
+    let is_saved = match last.position_ms {
+        Some(position) => save_place(&mut db, &playback, position, now).await?,
+        None => false,
+    };
     stop(&mut db, &id, Ending::Stopped).await?;
     db.commit().await?;
+    if is_saved {
+        app.live.progress_changed(&playback.person_id);
+    }
     // Now and not at its next look, so that the same person can start another film at once.
     app.conversions.end(&id).await;
     Ok(StatusCode::NO_CONTENT)

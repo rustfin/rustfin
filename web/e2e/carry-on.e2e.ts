@@ -36,6 +36,16 @@ import {
 } from "./server.ts";
 
 const link = (page: Page, name: string | RegExp) => page.getByRole("link", { name });
+/**
+ * The player's bar goes away by itself while a film plays. How soon that is for a test depends on the machine, and
+ * nothing under it can be pressed then.
+ */
+const wake = (page: Page) => page.evaluate(() => dispatchEvent(new PointerEvent("pointermove")));
+/** With what leads back from the player. */
+async function leave(page: Page) {
+  await wake(page);
+  await link(page, "Back").click();
+}
 const row = (page: Page) => page.getByRole("region", { name: "Continue watching" });
 const wall = (page: Page) => page.locator("main > ul");
 const video = (page: Page) => page.locator("video");
@@ -113,7 +123,7 @@ test("someone carries on where they stopped, on another device, from the row or 
   await jump(other, 40);
   await expect.poll(() => now(other)).toBeGreaterThan(40.1);
   // Back to the wall, where it has the focus.
-  await link(other, "Back").click();
+  await leave(other);
   await expect(other).toHaveURL("/");
   await expect(row(other).getByRole("link", { name: /Harbour/ })).toBeFocused();
   await expect.poll(async () => (await progressOf(app, id))?.position_ms).toBeGreaterThanOrEqual(40_000);
@@ -130,7 +140,7 @@ test("someone carries on where they stopped, on another device, from the row or 
   await other.reload();
   await canPlay(other);
   expect(await now(other)).toBeGreaterThanOrEqual(20);
-  await link(other, "Back").click();
+  await leave(other);
   await expect(link(other, /^Carry on at 0:2\d$/)).toBeFocused();
   await other.close();
 
@@ -139,7 +149,7 @@ test("someone carries on where they stopped, on another device, from the row or 
   await canPlay(page);
   await jump(page, 59);
   await expect.poll(async () => (await progressOf(app, id))?.is_watched).toBe(true);
-  await link(page, "Back").click();
+  await leave(page);
   await expect(link(page, "Play")).toBeVisible();
   await expect(page.getByText("Watched", { exact: true })).toBeVisible();
   await link(page, "All films").click();
@@ -160,7 +170,7 @@ test("the server hears one place at a time, none twice, and none before the play
   await page.goto(`/play/${id}`);
   await expect(page.getByText("Starting…")).toBeVisible();
   await expect.poll(async () => (await app.listPlayback()).data).toHaveLength(1);
-  await link(page, "Back").click();
+  await leave(page);
   await expect.poll(() => told.stops).toEqual([null]);
   film();
   await page.unroute("**/s/*/video");
@@ -215,7 +225,7 @@ test("the server hears one place at a time, none twice, and none before the play
   await expect.poll(() => told.places.length).toBeGreaterThan(count + 2);
   await pause(page);
   const at = Math.round((await now(page)) * 1000);
-  await link(page, "Back").click();
+  await leave(page);
   await expect.poll(() => told.stops).toHaveLength(2);
   expect(Math.abs(Number(told.stops[1]) - at)).toBeLessThanOrEqual(1);
   expect(told.stops[1]).toMatch(/^\d+$/);
@@ -264,7 +274,7 @@ test("back from any film in the row its tile has the focus, also when it goes to
     await canPlay(page);
     await jump(page, 30);
     await expect.poll(() => now(page)).toBeGreaterThan(30.1);
-    await link(page, "Back").click();
+    await leave(page);
     await expect(tiles.first()).toContainText(name);
     await expect(tiles.first()).toBeFocused();
   }
@@ -273,9 +283,17 @@ test("back from any film in the row its tile has the focus, also when it goes to
   await canPlay(page);
   await jump(page, 59);
   await expect(video(page)).toHaveJSProperty("ended", true);
-  await link(page, "Back").click();
+  await leave(page);
   await expect(tiles).toHaveCount(3);
   await expect(tiles.first()).toBeFocused();
+  // One at the other end of the row, whose film never began.
+  await page.setViewportSize(PHONE);
+  await hold(page, "**/s/*/video");
+  await tiles.last().click();
+  await expect(page.getByText("Starting…")).toBeVisible();
+  await leave(page);
+  await expect(tiles.last()).toBeFocused();
+  await expect(tiles.last()).toBeInViewport({ ratio: 0.9 });
 });
 
 test("the last place counts on the wall and on the film's page, also when it is saved after they show", async ({
@@ -305,7 +323,7 @@ test("the last place counts on the wall and on the film's page, also when it is 
   await jump(page, 30);
   await canPlay(page);
   const known = page.waitForResponse(`**/v1/titles/${ids["Film 20"]}`);
-  await link(page, "Back").click();
+  await leave(page);
   await known;
   await expect(link(page, "Play")).toBeVisible();
   const empty = page.waitForResponse("**/v1/me/continue");
@@ -326,7 +344,7 @@ test("the last place counts on the wall and on the film's page, also when it is 
   await jump(page, 45);
   await canPlay(page);
   const old = page.waitForResponse(`**/v1/titles/${ids["Film 20"]}`);
-  await link(page, "Back").click();
+  await leave(page);
   await old;
   await expect(link(page, /^Carry on at 0:3\d$/)).toBeVisible();
   await expect.poll(() => free.length).toBe(2);
@@ -412,18 +430,12 @@ test("the row doesn't move the wall: not when it comes late, nor when it comes o
   await page.evaluate(() => scrollTo(0, 1_500));
   await middle.evaluate((node) => scrollBy(0, node.getBoundingClientRect().top - 300));
   await expect.poll(async () => Math.abs((await top()) - 300)).toBeLessThanOrEqual(1);
-  // That a library goes says that something changed.
-  const change = async () => {
-    const added = await own.addLibrary(app, "Other");
-    const { id } = added.data as { id: string };
-    expect((await app.removeLibrary(id)).status).toBe(204);
-  };
+  // Another device says so, and this one hears of it.
   for (const is_watched of [true, false]) {
     // Each move is of whole pixels in some browsers.
     const before = await top();
     if (is_watched) await app.setWatched(ids["Film 07"]!, { is_watched });
     else await watch(app, ids["Film 07"]!, 40_000);
-    await change();
     await expect(row(page)).toHaveCount(is_watched ? 0 : 1, { timeout: 15_000 });
     await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
   }
@@ -568,7 +580,10 @@ const shown = (page: Page) =>
   });
 
 const panel = (page: Page) => page.getByRole("group", { name: "Sound and subtitles", exact: true });
-const openPanel = (page: Page) => button(page, "Sound and subtitles").click();
+async function openPanel(page: Page) {
+  await wake(page);
+  await button(page, "Sound and subtitles").click();
+}
 const choice = (page: Page, list: string, name: string | RegExp) =>
   panel(page).getByRole("group", { name: list }).getByRole("radio", { name });
 
@@ -807,7 +822,11 @@ test("a picked sound plays, also when the film starts again after an admin stopp
   await app.stopAnyPlayback(playback!.id);
   await jump(page, 80);
   await expect(problem(page)).toHaveText("An admin stopped this film.", { timeout: 30_000 });
+  // The first try goes wrong, which is no reason to forget the sound.
+  await page.route("**/v1/me/playback", (route) => route.abort(), { times: 1 });
   await button(page, "Go on from here").click();
+  await expect(problem(page)).toContainText("The server doesn't answer.");
+  await button(page, "Try again").click();
   await expect.poll(() => now(page), { timeout: 30_000 }).toBeGreaterThan(80.5);
   expect(heard).toEqual([1, 2, 2]);
   const title_id = ids["Harbour"]!;
@@ -815,6 +834,7 @@ test("a picked sound plays, also when the film starts again after an admin stopp
     { title_id, from_start: true },
     { title_id, sound: 2 },
     // The beginning was only asked for once.
+    { title_id, from_start: false, sound: 2 },
     { title_id, from_start: false, sound: 2 },
   ]);
 });
@@ -1033,7 +1053,7 @@ test("another sound goes on from the same place, and a refused one leaves the ol
   // It is saved when someone leaves right after.
   await jump(page, 45);
   await expect.poll(() => now(page)).toBeGreaterThan(45);
-  await link(page, "Back").click();
+  await leave(page);
   await expect(title(page)).toHaveText("Harbour");
   await expect
     .poll(async () => (await progressOf(app, ids["Harbour"]!))?.position_ms)

@@ -57,9 +57,9 @@
     play.focus({ preventScroll: true });
   });
   // The player's last place can come after the answer that is shown here.
-  const { saved } = started;
+  const before = session.progressVersion;
   $effect(() => {
-    if (started.saved !== saved) untrack(() => void film.load(background));
+    if (session.progressVersion !== before) untrack(() => void film.load(background));
   });
 
   let refusal = $state("");

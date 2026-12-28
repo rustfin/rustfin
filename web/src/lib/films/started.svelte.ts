@@ -6,8 +6,6 @@ import { ask, forgetWithThem } from "../session.svelte.ts";
 class Started {
   /** The last one watched is the first. None: nobody knows yet. */
   titles = $state.raw<StartedTitle[]>();
-  /** Goes up when a place was saved of a film that someone has left. */
-  saved = $state(0);
   #turn = 0;
   #answered = 0;
   #loading: Promise<void> | undefined;

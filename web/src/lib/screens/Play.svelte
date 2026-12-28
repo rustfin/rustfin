@@ -14,7 +14,7 @@
   import { wall } from "../films/wall.svelte.ts";
   import { isTv } from "../layout.ts";
   import { refusalOf } from "../problem.ts";
-  import { ask, Loaded } from "../session.svelte.ts";
+  import { ask, Loaded, session } from "../session.svelte.ts";
 
   const id = page.params.id!;
   const why = $props.id();
@@ -179,8 +179,8 @@
       await open(pass);
     });
     if (!problem || mine !== turn) return;
-    // The next try goes without the sound that was heard: the film may have another file by now.
-    playback = undefined;
+    // The film has another file by now, without the sound that was heard.
+    if (problem.code === "unprocessable_entity") playback = undefined;
     if (HOPELESS.includes(problem.code)) await stop(problem.message);
     else await stop(problem.message, m.try_again(), start);
   }
@@ -275,12 +275,14 @@
   }
 
   const keep = (name: "sound" | "subtitle", language: string | null) => {
-    // Without it the choice still counts for this film.
-    keeping = keeping.then(() =>
-      refusalOf(() =>
+    const whose = session.me?.account?.id;
+    keeping = keeping.then(() => {
+      if (session.me?.account?.id !== whose) return;
+      // Without it the choice still counts for this film.
+      return refusalOf(() =>
         ask((client) => client.changeMySettings({ [`playback.${name}_language`]: language })),
-      ),
-    );
+      );
+    });
   };
 
   async function chooseSound(index: number) {

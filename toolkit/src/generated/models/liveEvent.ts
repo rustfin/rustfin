@@ -19,4 +19,6 @@ export type LiveEvent = {
   type: 'titles_changed';
 } | {
   type: 'libraries_changed';
+} | {
+  type: 'progress_changed';
 };

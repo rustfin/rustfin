@@ -2034,7 +2034,7 @@ const renewPass = (id: string, options?: CallOptions) =>
  * - Only a place that is at least a second from the last one of this playback session counts, or from its `start_ms`.
  *   So a film that was left paused doesn't take the place of what was watched on another device since.
  * - When the person went on with the film elsewhere since the last report, or marked it, the next one doesn't count
- *   either. The one after it does: then they are watching here.
+ *   either, nor any in the 5 seconds after it. Later ones do: then they are watching here.
  * - Until the player is at `start_ms`, a place in the first minute doesn't count.
  * - In the first minute, or the first twentieth of a film under 20 minutes, the film isn't started: nothing is saved.
  *   But for someone who was further on in it, it begins at the start the next time. One that is watched stays so.

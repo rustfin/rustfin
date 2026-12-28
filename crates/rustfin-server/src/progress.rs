@@ -60,6 +60,16 @@ pub struct Progress {
     pub changed_at: i64,
 }
 
+impl Progress {
+    /// As it is in a file of this length: another one can be shorter than the one the place is from.
+    pub fn in_file(mut self, length: Option<i64>) -> Self {
+        if !matches!(Place::new(self.position_ms, length), Place::At(_)) {
+            self.position_ms = 0;
+        }
+        self
+    }
+}
+
 pub async fn find(
     db: &mut SqliteConnection,
     person: &str,
@@ -82,12 +92,7 @@ pub async fn start_at(
     length: Option<i64>,
 ) -> sqlx::Result<i64> {
     let saved = find(db, person, title).await?;
-    // Another file can be shorter than the one the place is from.
-    let place = saved.map(|saved| Place::new(saved.position_ms, length));
-    Ok(match place {
-        Some(Place::At(position)) => position,
-        _ => 0,
-    })
+    Ok(saved.map_or(0, |saved| saved.in_file(length).position_ms))
 }
 
 /// Saves where a person is in a film of this length.
@@ -206,10 +211,15 @@ async fn started(
         };
         let files = titles::files_of(&mut db, &[&title.id]).await?;
         let title = Listed::new(title, &files, has_ffmpeg);
+        let duration_ms = titles::length(files, has_ffmpeg);
+        let progress = progress.in_file(duration_ms);
+        if progress.position_ms == 0 {
+            continue;
+        }
         started.push(StartedTitle {
             title,
             position_ms: progress.position_ms,
-            duration_ms: titles::length(files, has_ffmpeg),
+            duration_ms,
             changed_at: progress.changed_at,
         });
     }
@@ -253,6 +263,7 @@ async fn set_watched(
     let title = title.ok_or_else(titles::no_title)?;
     write(&mut db, &person, &title.id, 0, new.is_watched, now).await?;
     db.commit().await?;
+    app.live.progress_changed(&person);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -412,6 +423,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_place_behind_the_end_of_a_shorter_file_is_none() {
+        let room = Room::new().await;
+        let (tv, _) = room.start(&room.tv, json!({})).await;
+        room.report(&room.tv, &tv, 80 * MIN).await;
+        for (minutes, place) in [(70, 0), (90, 80 * MIN)] {
+            sqlx::query("UPDATE files SET duration_ms = ?")
+                .bind(minutes * MIN)
+                .execute(&room.server.app.db)
+                .await
+                .unwrap();
+            assert_eq!(room.progress(&room.tv).await, Some((place, false)));
+            assert_eq!(room.row(&room.tv).await.len(), usize::from(place > 0));
+            assert_eq!(room.start(&room.tv, json!({})).await.1, place);
+        }
+    }
+
+    #[tokio::test]
     async fn a_film_that_was_left_paused_takes_no_newer_place() {
         let room = Room::new().await;
         let (phone, _) = room.start(&room.phone, json!({})).await;
@@ -458,6 +486,13 @@ mod tests {
         room.report(&room.phone, &phone, 20 * MIN + 15_000).await;
         let expected = Some((20 * MIN + 15_000, false));
         assert_eq!(room.progress(&room.tv).await, expected);
+        // Two that come together, the second from its player that closes.
+        let (closed, _) = room.start(&room.phone, json!({})).await;
+        let (tv, _) = room.start(&room.tv, json!({})).await;
+        room.report(&room.tv, &tv, 61 * MIN).await;
+        room.report(&room.phone, &closed, 20 * MIN + 5_000).await;
+        room.stop(&room.phone, &closed, 20 * MIN + 9_000).await;
+        assert_eq!(room.progress(&room.tv).await, Some((61 * MIN, false)));
     }
 
     #[tokio::test]

@@ -56,6 +56,13 @@ pub enum LiveEvent {
     TitlesChanged,
     /// A library, its folders or a look through it changed. At most once a second.
     LibrariesChanged,
+    /// Where you are in a film changed, on this device or another: load `listStarted` again. Only comes to you.
+    #[serde(rename_all = "snake_case")]
+    ProgressChanged {
+        #[serde(skip)]
+        #[schema(ignore)]
+        person: String,
+    },
 }
 
 /// What every stream listens to.
@@ -89,21 +96,31 @@ impl Live {
         self.send_soon(&self.libraries, LiveEvent::LibrariesChanged);
     }
 
+    /// Call it after the change is saved. A player reports only every few seconds.
+    pub fn progress_changed(&self, person: &str) {
+        let person = person.to_owned();
+        self.send(LiveEvent::ProgressChanged { person });
+    }
+
+    fn send(&self, event: LiveEvent) {
+        let events = self.events.lock().expect("no panic while locked");
+        if let Some(events) = &*events {
+            // An error says that nobody listens.
+            let _ = events.send(event);
+        }
+    }
+
     /// Every change in the next second goes with the same event.
     fn send_soon(&self, is_waiting: &Arc<AtomicBool>, event: LiveEvent) {
         if is_waiting.swap(true, SeqCst) {
             return;
         }
-        let (events, is_waiting) = (self.events.clone(), is_waiting.clone());
+        let (live, is_waiting) = (self.clone(), is_waiting.clone());
         tokio::spawn(async move {
             tokio::time::sleep(LOOK_EVERY).await;
             // First: a change from now on needs an event of its own.
             is_waiting.store(false, SeqCst);
-            let events = events.lock().expect("no panic while locked");
-            if let Some(events) = &*events {
-                // An error says that nobody listens.
-                let _ = events.send(event);
-            }
+            live.send(event);
         });
     }
 
@@ -216,6 +233,11 @@ impl Listener {
                 },
                 Ok(()) = self.look_again.changed() => None,
             };
+            if let Some(LiveEvent::ProgressChanged { person }) = &event
+                && *person != self.by.account.id
+            {
+                continue;
+            }
             // Also before each event: nothing goes to someone who was signed out a moment ago.
             // Without an answer from the database, nobody is allowed.
             if !self.is_still_allowed().await.unwrap_or(false) {
@@ -456,6 +478,41 @@ mod tests {
         assert_eq!(server.watching(&mut tv).await, "");
     }
 
+    #[tokio::test]
+    async fn a_place_in_a_film_is_news_only_for_whoever_watches() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let library = server.add_library(&admin, "Films").await;
+        server.add_title(&library, "film", None, b"film").await;
+        let sam = server.add(&admin, "sam", "regular").await;
+        let rights = json!({"libraries": [library]});
+        server.change(&admin, &sam, rights).await;
+        let phone = server.sign_in("sam", PASSWORD).await;
+        let tv = server.sign_in("sam", PASSWORD).await;
+        let mut on_tv = connect(&server, &tv).await;
+        let mut elsewhere = connect(&server, &admin).await;
+        let new = json!({"title_id": "film"});
+        let started = server.ask(&phone, "POST /v1/me/playback", new).await;
+        let id = started.body["id"].as_str().unwrap();
+        let place = |minutes: u32| json!({"position_ms": minutes * 60_000});
+        let report = format!("PUT /v1/me/playback/{id}/position");
+        let stop = format!("DELETE /v1/me/playback/{id}?position_ms=1800000");
+        let mark = "PUT /v1/titles/film/watched";
+        for (what, body) in [
+            (&*report, place(20)),
+            (&stop, Value::Null),
+            (mark, json!({"is_watched": true})),
+        ] {
+            let answer = server.ask(&phone, what, body).await;
+            assert_eq!(answer.status, 204, "{what}");
+            let event = next(&mut on_tv).await.unwrap();
+            assert_eq!(event, "data: {\"type\":\"progress_changed\"}\n\n");
+        }
+        // Whatever comes next is the first thing they hear.
+        send(&server, LiveEvent::Reload);
+        assert!(next(&mut elsewhere).await.unwrap().contains("reload"));
+    }
+
     #[test]
     fn events_are_as_described() {
         let mut schema: serde_json::Value = serde_json::from_str(crate::api::openapi()).unwrap();
@@ -464,6 +521,9 @@ mod tests {
             LiveEvent::Reload,
             LiveEvent::TitlesChanged,
             LiveEvent::LibrariesChanged,
+            LiveEvent::ProgressChanged {
+                person: "sam".into(),
+            },
         ];
         let described = &schema["components"]["schemas"]["LiveEvent"]["oneOf"];
         assert_eq!(described.as_array().unwrap().len(), events.len());
@@ -472,6 +532,7 @@ mod tests {
         for event in events {
             let event = serde_json::to_value(event).unwrap();
             assert!(schema.is_valid(&event), "{event}");
+            assert!(!event.to_string().contains("sam"));
         }
         assert!(!schema.is_valid(&serde_json::json!({"type": "hello"})));
     }

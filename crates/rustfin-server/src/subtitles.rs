@@ -1,7 +1,7 @@
 //! The subtitles of a film: which ones there are, reading them with FFmpeg, and sending them as WebVTT.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, Read, Seek, Write},
     os::fd::FromRawFd,
@@ -440,29 +440,40 @@ impl Reading {
             return false;
         };
         let mut said = BufReader::new(said);
-        let (mut sent, mut before) = (0, None);
+        let (mut sent, mut has_lines) = (0, false);
+        // Those that begin with the last one.
+        let mut together: HashSet<Line> = HashSet::new();
         while let Some(line) = next_line(&mut said).await {
             let Some(line) = Line::read(&line, self.later) else {
                 continue;
             };
-            // Two layers of the same words, one of them for the shadow.
-            if before.as_ref() == Some(&line) {
+            has_lines = true;
+            if line.end <= self.from {
                 continue;
             }
-            if line.end > self.from {
-                let text = line.as_vtt();
-                sent += text.len();
-                if sent > MOST_SENT {
-                    return true;
-                }
-                if send.send(Piece::Line(text)).await.is_err() {
-                    return false;
-                }
+            if together
+                .iter()
+                .next()
+                .is_some_and(|is| is.start != line.start)
+            {
+                together.clear();
             }
-            before = Some(line);
+            // Two layers of the same words, one of them for the shadow.
+            if together.contains(&line) {
+                continue;
+            }
+            let text = line.as_vtt();
+            sent += text.len();
+            if sent > MOST_SENT {
+                return true;
+            }
+            if send.send(Piece::Line(text)).await.is_err() {
+                return false;
+            }
+            together.insert(line);
         }
         let is_well = ffmpeg.wait().await.is_ok_and(|how| how.success());
-        is_well && !(self.is_beside && before.is_none())
+        is_well && (has_lines || !self.is_beside)
     }
 }
 
@@ -522,7 +533,7 @@ fn with_signs_of_life(app: App, pass: TokenHash, lines: Body) -> Body {
 }
 
 /// What is shown at once, from when to when, in milliseconds.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Eq, Hash, PartialEq)]
 struct Line {
     start: i64,
     end: i64,
@@ -980,6 +991,7 @@ mod tests {
         let ass = "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
             Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
             Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 9 9{\\p0}Sign\n\
+            Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Over it\n\
             Dialogue: 1,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\bord3}Sign\n";
         for (name, bytes) in [
             ("little.srt", marked(u16::to_le_bytes)),
@@ -1033,11 +1045,12 @@ mod tests {
             ("big", russian),
             ("vtt", "Hi <i>you </i>&lt;3"),
             ("other", "Hi <i>you </i>&lt;3"),
-            ("ass", "Sign"),
         ] {
             let expected = [(1000, 2000, words.to_owned())];
             assert_eq!(home.lines(&find(name)).await, expected, "{name}");
         }
+        let layers = ["Sign", "Over it"].map(|words| (1000, 2000, words.to_owned()));
+        assert_eq!(home.lines(&find("ass")).await, layers);
         for name in ["list", "empty", "odd", "words", "link", "grown", "gone"] {
             let (status, body) = home.get(&find(name)).await;
             let body = String::from_utf8_lossy(&body).into_owned();

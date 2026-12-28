@@ -43,7 +43,7 @@
   // Also when someone comes back from a film.
   let options: typeof background | undefined;
   $effect(() => {
-    void session.titlesVersion;
+    void [session.titlesVersion, session.progressVersion];
     if (!me) return;
     untrack(() => void started.load(options));
     options = background;
@@ -194,8 +194,12 @@
     if (opened) focus(`[href="${CSS.escape(opened)}"]`);
   });
 
-  const focus = (which: string) =>
-    document.querySelector<HTMLElement>(`main li ${which}`)?.focus({ preventScroll: true });
+  function focus(which: string) {
+    const tile = document.querySelector<HTMLElement>(`main li ${which}`);
+    tile?.focus({ preventScroll: true });
+    // The row above the wall is at its start again.
+    if (tile?.closest("section")) tile.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 
   // A tile that moves in the row loses the focus: on the way back from a film, its tile goes to the front.
   $effect.pre(() => {
