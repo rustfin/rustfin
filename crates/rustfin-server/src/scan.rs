@@ -2082,10 +2082,9 @@ mod tests {
         assert_eq!(home.list(IDS).await, ids);
         let mut news = home.server.app.live.subscribe().unwrap();
         let mut is_told = async || {
-            while !matches!(
-                news.recv().await.unwrap(),
-                crate::live::LiveEvent::TitlesChanged
-            ) {}
+            let is_it = |event| matches!(event, crate::live::LiveEvent::TitlesChanged);
+            let told = async { while !is_it(news.recv().await.unwrap()) {} };
+            timeout(Duration::from_secs(60), told).await.unwrap();
         };
         is_told().await;
         home.add("Heat (1995).de.forced.ASS", b"two, but longer");

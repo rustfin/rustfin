@@ -82,8 +82,8 @@ docker build -t rustfin docker
   | `src/api_keys.rs` | API keys |
   | `src/libraries.rs` | Libraries and their folders, and choosing a folder on the server |
   | `src/titles.rs` | Who may see a title, their list, page and pictures, and opening their files |
-  | `src/scan.rs` | Looking through the libraries for films: what is new, changed, moved and gone |
-  | `src/names.rs` | What the names of a file and its folder say about a film |
+  | `src/scan.rs` | Looking through the libraries for films and the subtitles beside them: what is new, changed, moved and gone |
+  | `src/names.rs` | What the names of a file and its folder say about a film, which film a subtitle file belongs to, and what its name says |
   | `src/probe.rs` | Asking ffprobe what is in a video file, and `files.tracks`, which holds it |
   | `src/languages.rs` | One way to write each language, whatever a film or the name of a file calls it |
   | `src/pictures.rs` | Keeping the pictures of titles, taking one from a film that has none, and removing those of titles that are gone |
@@ -95,7 +95,7 @@ docker build -t rustfin docker
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
   | `src/progress.rs` | Where someone is in a film: which places count, the films they started, marking one as watched |
-  | `src/subtitles.rs` | Which subtitles a film has, and their address |
+  | `src/subtitles.rs` | Which subtitles a film has, reading them with FFmpeg, and sending them as WebVTT |
   | `src/pick.rs` | Which sound and subtitles a film starts with when nobody asked for one |
   | `src/abilities.rs` | What a signed-in device can play, as it says itself |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
@@ -224,6 +224,10 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - **Where someone is in a film** is saved for the person and the title, never for the file. `Place` in `progress.rs` says what a place means, and `save_place` in `playback.rs` which ones count: only one that is another than the last that this playback session reported (`playbacks.position_ms`, at first where it began), and none after the session is over for good. Otherwise a film that was left paused would take the place of what was watched elsewhere since.
 - `playbacks.sound` is the stream that is heard. For now it is always `Tracks::sound`, and `sound_for` in `playback.rs` refuses another one.
 - **A language** goes out and into the database only as `languages::read` writes it. It takes what is in a film, the name of a file and what an app saved.
+- **Subtitles** go out as FFmpeg reads them, from 30 seconds before the place to the end: nobody waits for a whole film, and nothing is kept. One FFmpeg for each request, and one for each pass: a newer request ends the older one. It also ends when nobody reads the answer, when the pass ends and after an hour. While a film has no lines the answer gets an empty one every 5 seconds, because `while_it_works` only looks at the pass when something goes out.
+- FFmpeg writes them as ASS, and `words` in `subtitles.rs` makes WebVTT of that. FFmpeg's own WebVTT has the drawings of ASS in it as text. Whatever is in the file, only words, line breaks and `<b>`, `<i>` and `<u>` go out.
+- **The times of the lines have to be those of the player.** For `as_is` that is what the file says (`-copyts`), as Chromium and WebKit do it. Firefox begins every file at 0, so there the lines are late in the rare MP4 in which nothing begins at 0. A converted film always begins at 0, and then FFmpeg counts the same way by itself, but from the place it jumped to. A file beside the film counts from the start of the film. The test `the_lines_come_with_their_picture_however_the_film_begins_and_is_played` compares each with a flash in the picture: add a clip there for a new kind of film.
+- An answer that ends without an error is whole. Everything else cuts it off, so that the app asks again. A file beside a film without a single line is a 404.
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
 - `playbacks` keeps the file, the way and the reasons it started with, and a new pass goes on with them. A pass opens only the kind of address its way has: `/video` for `as_is`, `/index.m3u8` and its parts for the others.
 - Tests that aren't about finding films add them with `TestServer::add_title` and `add_film`.
@@ -257,7 +261,8 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Everything that waits for a disk in a look, or to take a picture, goes through `ask_disk`, with a time limit. A read that hangs can't be ended, so nothing more is started for that folder until it answers. Begin the work inside what you hand over, never before: each one that hangs keeps a thread.
 - A folder is opened first and then read through what is open (`read_folder`), if it really is at its path. Since the folder around it was read, someone can have put a link there.
 - An admin can remove a library or a folder during a look: `save_seen` looks again whether the folder is still there, in the same write.
-- `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first. Its patterns know no upper case but A to Z.
+- `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first, and one to name subtitles in `SUBTITLES`. Its patterns know no upper case but A to Z.
+- Subtitles beside a film are in `subtitle_files`, one line for each video they belong to. `save_beside` in `scan.rs` compares them for every video that is where it was, without looking into it, and for each one that is saved. The rules for doubt count for them too: what is in a folder that is offline or couldn't be read stays. `languages::read` takes thousands of codes with three letters, and many are words: so in a file's name only those in `LONG_CODES` count, and those that also have one with two.
 - **Which files are one title is said once, in `group` in `scan.rs`**, and the rule is its comment. It works with what `names.rs` read, which is kept with each file, because that depends on the files beside it too. Call it after any file came, went, returned or got another name (`name_file`), and after `forget`. A look leaves it out when no file changed (`GROUPED`), so a change that is made elsewhere and not grouped can stay wrong until one does or the server starts again. Never put a file in a title yourself: only `merge` in `tmdb.rs` does, for two titles that TMDb says are one film.
 - `files.known_key` and `known_id` say which film the information of its title is about. As long as they are what its name says, all of it stays. Otherwise it can be about another film, and an age rating of another film must not stay: `group` takes everything away and asks again. So when you change what may stay, let `films_are_the_same_whatever_happened_before` in `tmdb.rs` run with many more seeds.
 
@@ -277,7 +282,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 
 ## FFmpeg
 
-- **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file.
+- **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file. A file with subtitles goes through `Ffmpeg::read_subtitles`, which allows only the formats of those: a film may never be a text file, and what is beside it may be nothing else. Give it UTF-8, as `as_utf8` makes it.
 - It has no environment, a process group of its own, a low priority and a limit on memory, and is killed when it is dropped. You limit the time, and how much of its outputs is read. Never log these: they can have names from inside the film.
 - Each thread counts 2 MiB for its stack and more for its pictures, and FFmpeg takes one for each processor. So set `-threads` for the film and for the result, and `-filter_threads`. Measured with a 4K 10-bit HEVC film: ffprobe needs less than 64 MiB, and converting it from HDR to 1080p with 4 threads takes 0.9 GiB. A conversion may take 512 MiB and 256 MiB for each thread.
 - HDR and other wide colors become normal ones with `normal_colors`.

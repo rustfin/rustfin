@@ -141,12 +141,12 @@ impl Default for Runs {
     }
 }
 
-/// A place for one FFmpeg. It is free again when this is dropped.
+/// A place for one FFmpeg. It is free again when this is dropped, also while it still waits for one.
 struct Turn {
     runs: Arc<Runs>,
     pass: TokenHash,
     is_over: Arc<Notify>,
-    _place: OwnedSemaphorePermit,
+    place: Option<OwnedSemaphorePermit>,
 }
 
 impl Runs {
@@ -157,34 +157,33 @@ impl Runs {
         if let Some(before) = before {
             before.notify_one();
         }
-        let place = timeout(LONGEST_WAIT, self.places.clone().acquire_owned()).await;
-        let Ok(Ok(place)) = place else {
-            self.leave(&pass, &is_over);
-            return None;
-        };
-        Some(Turn {
+        let mut turn = Turn {
             runs: self.clone(),
             pass,
             is_over,
-            _place: place,
-        })
+            place: None,
+        };
+        let place = timeout(LONGEST_WAIT, self.places.clone().acquire_owned()).await;
+        turn.place = Some(place.ok()?.ok()?);
+        Some(turn)
     }
 
     fn of_passes(&self) -> std::sync::MutexGuard<'_, HashMap<TokenHash, Arc<Notify>>> {
         self.of_passes.lock().expect("no panic while locked")
     }
-
-    fn leave(&self, pass: &TokenHash, is_over: &Arc<Notify>) {
-        let mut all = self.of_passes();
-        if all.get(pass).is_some_and(|now| Arc::ptr_eq(now, is_over)) {
-            all.remove(pass);
-        }
-    }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.runs.leave(&self.pass, &self.is_over);
+        let mut all = self.runs.of_passes();
+        // Unless another has taken its place.
+        if all
+            .get(&self.pass)
+            .is_some_and(|now| Arc::ptr_eq(now, &self.is_over))
+        {
+            all.remove(&self.pass);
+        }
+        self.place = None;
     }
 }
 
@@ -436,9 +435,8 @@ impl Reading {
     }
 }
 
-/// None: there are no more. One that is too long is left out.
+/// None: there are no more. Of one that is too long only the end comes, which is no line of ASS.
 async fn next_line(said: &mut BufReader<ChildStdout>) -> Option<String> {
-    let mut is_rest = false;
     loop {
         let mut line = Vec::new();
         let mut part = said.take(LONGEST_LINE);
@@ -446,11 +444,9 @@ async fn next_line(said: &mut BufReader<ChildStdout>) -> Option<String> {
         if line.is_empty() {
             return None;
         }
-        let is_end = line.ends_with(b"\n");
-        if is_end && !is_rest {
+        if line.ends_with(b"\n") {
             return Some(String::from_utf8_lossy(&line).into_owned());
         }
-        is_rest = !is_end;
     }
 }
 
@@ -894,8 +890,20 @@ mod tests {
         };
         let secret = home.server.media().join("secret.srt");
         fs::write(&secret, srt("secret")).unwrap();
-        let film = home.server.media().join("film.mkv");
-        run_ffmpeg(&["-i", secret.to_str().unwrap(), film.to_str().unwrap()]);
+        // Without the list of formats, FFmpeg opens the film that this one names.
+        let film = home.server.media().join("film.mp4");
+        #[rustfmt::skip]
+        run_ffmpeg(&[
+            "-i", secret.to_str().unwrap(), "-c:s", "mov_text", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+            film.to_str().unwrap(),
+        ]);
+        let list = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"
+                profiles="urn:mpeg:dash:profile:isoff-main:2011"><Period><AdaptationSet contentType="text">
+                <Representation id="0" bandwidth="1"><BaseURL>file:{}</BaseURL></Representation>
+                </AdaptationSet></Period></MPD>"#,
+            film.display()
+        );
         let vtt = "WEBVTT\n\nSTYLE\n::cue { color: red }\n\n00:01.000 --> 00:02.000 line:0\n<v Alex>Hi <i>you</i> &lt;3\n";
         let ass = "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
             Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
@@ -908,8 +916,8 @@ mod tests {
             // Its ending is wrong.
             ("other.srt", vtt.into()),
             ("ass.ass", ass.into()),
-            // A film with the same lines in it.
-            ("film.srt", fs::read(&film).unwrap()),
+            ("list.srt", list.into()),
+            ("empty.vtt", b"WEBVTT\n\n".to_vec()),
             (
                 "odd.srt",
                 (0..5000_u32).map(|n| (n * n / 7) as u8).collect(),
@@ -958,7 +966,7 @@ mod tests {
             let expected = [(1000, 2000, words.to_owned())];
             assert_eq!(home.lines(&find(name)).await, expected, "{name}");
         }
-        for name in ["film", "odd", "words", "link", "grown", "gone"] {
+        for name in ["list", "empty", "odd", "words", "link", "grown", "gone"] {
             let (status, body) = home.get(&find(name)).await;
             let body = String::from_utf8_lossy(&body).into_owned();
             assert_eq!(
@@ -1138,6 +1146,7 @@ mod tests {
         let places = slow.home.server.app.subtitles.places.clone();
         let taken = places.acquire_many(AT_ONCE as u32).await.unwrap();
         assert_eq!(slow.home.get(&slow.address).await.0, 503);
+        assert!(slow.home.server.app.subtitles.of_passes().is_empty());
         drop(taken);
         slow.then("");
         assert_eq!(slow.home.get(&slow.address).await.0, 200);
