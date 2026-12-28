@@ -672,6 +672,8 @@ mod tests {
     #[tokio::test]
     async fn wrong_passwords_wait_the_same_with_and_without_an_account() {
         let server = TestServer::new().await;
+        // Or a slow machine is through a part of the wait already.
+        server.app.clock.stop();
         let admin = server.admin().await;
         server.add(&admin, "sam", "regular").await;
         let wrong =
