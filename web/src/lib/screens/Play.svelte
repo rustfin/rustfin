@@ -1,30 +1,58 @@
-<!-- A film while it plays, over the whole window, with the browser's own controls. -->
+<!-- A film or an episode while it plays, over the whole window, with the browser's own controls. The next episode plays in
+the same player. -->
 <script lang="ts">
-  import { background, type PlaybackEnding, type PlaybackPass } from "@rustfin/toolkit";
+  import {
+    background,
+    type PlaybackEnding,
+    type PlaybackPass,
+    type TitleInList,
+  } from "@rustfin/toolkit";
   import { onMount, tick, untrack } from "svelte";
   import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
   import { goBack } from "../films/back.ts";
+  import Next, { type Coming } from "../films/Next.svelte";
   import { Places } from "../films/place.ts";
   import { isApple, Player } from "../films/player.ts";
+  import { started } from "../films/started.svelte.ts";
   import { Subtitles } from "../films/subtitles.ts";
   import Tracks from "../films/Tracks.svelte";
   import { inOrder } from "../films/tracks.ts";
   import { wall } from "../films/wall.svelte.ts";
+  import { fullNameOf } from "../films/words.ts";
   import { isTv } from "../layout.ts";
   import { refusalOf } from "../problem.ts";
   import { ask, Loaded, session } from "../session.svelte.ts";
 
-  const id = page.params.id!;
+  /** An episode after which it asks whether someone is still there, when nobody touched anything since the first. */
+  const MOST_IN_A_ROW = 4;
+  /** In milliseconds. */
+  const PAUSE_BEFORE_NEXT = 10_000;
+
+  /** `title`: what the list or the episode before knew about it. */
+  let playing = $state.raw<{ id: string; title?: TitleInList | undefined }>({
+    id: page.params.id!,
+  });
   const why = $props.id();
   const choices = `${why}-choices`;
-  const film = new Loaded((options) => ask((client) => client.getTitle(id, options)));
-  let name = $derived(
-    (film.data ?? (film.problem ? undefined : wall.find(id)))?.name ?? m.films_title(),
+  const film = new Loaded((options) => ask((client) => client.getTitle(untrack(() => playing.id), options)),
   );
+  let shown = $derived.by(() => {
+    if (film.data || film.problem) return film.data;
+    const { id, title } = playing;
+    return title ?? wall.find(id) ?? started.find(id)?.title;
+  });
+  let name = $derived(shown ? fullNameOf(shown) : m.films_title());
+  let kind = $derived<"film" | "episode">(shown?.in_series ? "episode" : "film");
+  let next = $derived(film.data?.next);
 
-  let video: HTMLVideoElement;
+  let screen: HTMLElement;
+  let video: HTMLVideoElement & {
+    /** On an iPhone: its own player covers the page. */
+    webkitDisplayingFullscreen?: boolean;
+    webkitExitFullscreen?: () => void;
+  };
   let player: Player;
   let subtitles: Subtitles;
   let playback = $state.raw<PlaybackPass>();
@@ -66,6 +94,18 @@
         playback.subtitles.length > 0 ||
         playback.has_picture_subtitles),
   );
+  /** What goes on between this episode and the next one. */
+  let coming = $state.raw<Coming>();
+  let countdown: ReturnType<typeof setInterval> | undefined;
+  /** An iPhone's own player is over the page, so nobody would see what the page asks. */
+  let isCoveredByPlayer = $state(false);
+  /** How many episodes have ended since someone touched something. */
+  let inARow = 0;
+  /** This one began after another, and not with a press on this page. */
+  let isNext = false;
+  /** Where the pointer was. */
+  let pointer = "";
+
   /** One after the other, so that the last one stays. */
   let keeping = Promise.resolve<unknown>(undefined);
 
@@ -73,39 +113,75 @@
   const HOPELESS = ["not_found", "file_broken", "ffmpeg_missing"];
 
   onMount(() => {
-    player = new Player(video, (code) => void (code ? notNow(code) : goOn()));
+    player = new Player(
+      video,
+      (code) => void (code ? notNow(code) : goOn()),
+      () => isNext && (coming = { is: "blocked" }),
+    );
     subtitles = new Subtitles(video, showSubtitles, () => void refused());
     void start();
     wake();
     return () => {
       clearTimeout(sleep);
+      clearInterval(countdown);
       end();
       subtitles.close();
       player.close();
     };
   });
 
+  // Another address, without this page doing it.
+  $effect(() => {
+    const { id } = page.params;
+    if (!id || !page.route.id?.endsWith("/play/[id]") || id === untrack(() => playing.id)) return;
+    untrack(() => {
+      end();
+      turnTo(id);
+      isNext = false;
+      void start();
+    });
+  });
+
   /**
-   * The film's page or the wall is one step back. Another one after this page would start the film again for whoever
-   * goes back from there.
+   * The page of the film or the series, or the wall, is one step back. Another one after this page would start the film
+   * again for whoever goes back from there.
    */
   let before = $state<string>();
   afterNavigate((come) => {
     const from = come.from?.url.pathname;
     // Only its own address got shorter: see below.
     if (from === page.url.pathname) return;
+    // The next episode took the place of the one before.
+    if (come.type === "goto" && from?.startsWith("/play/")) return;
     const isBackwards = come.type === "popstate" && come.delta < 0;
-    before = [`/film/${id}`, "/"].find((path) => path === from && !isBackwards);
+    const isIt = from === `/film/${playing.id}` || from === "/" || from?.startsWith("/series/");
+    before = isIt && !isBackwards ? from : undefined;
     // Asked for once: whoever loads the page again goes on where they are.
     if (fromStart) void goto(page.url.pathname, { replace: true, reset: false });
   });
 
   const leave = (event: MouseEvent) => before && goBack(event);
+  let above = $derived(
+    shown?.in_series
+      ? `/series/${shown.in_series.series_id}?episode=${encodeURIComponent(playing.id)}`
+      : `/film/${playing.id}`,
+  );
 
   function wake() {
     isAwake = true;
     clearTimeout(sleep);
     sleep = setTimeout(() => (isAwake = false), 3_000);
+  }
+
+  /** Someone is there. */
+  function touched(event?: PointerEvent) {
+    if (event?.type === "pointermove") {
+      // Browsers also tell of one when only the page under it changes.
+      const place = `${event.screenX} ${event.screenY}`;
+      if (place === pointer) return;
+      pointer = place;
+    }
+    inARow = 0;
   }
 
   // They may not see it any more. The browser can have the rest of a small film already, and would go on.
@@ -126,6 +202,21 @@
     playback = nextSound = undefined;
   }
 
+  /** Nothing about the film before counts any more, also not what was asked about it. */
+  function turnTo(id: string, title?: TitleInList) {
+    turn += 1;
+    isAsking = isThere = wasThere = isChosen = fromStart = false;
+    playback = at = nextSound = stopped = undefined;
+    subtitle = null;
+    trackProblem = "";
+    savedAt = triedAt = 0;
+    dismiss();
+    subtitles.forget();
+    playing = { id, title };
+    film.forget();
+    void film.load();
+  }
+
   /** What nobody waits for any more. */
   const giveBack = (pass: PlaybackPass) => void new Places(pass).stop();
 
@@ -140,6 +231,7 @@
 
   /** Shows this in place of the film. */
   async function stop(message: string, button?: string, again?: () => unknown) {
+    dismiss();
     isReady = isThere = false;
     subtitles.close();
     player.close();
@@ -157,7 +249,7 @@
     try {
       if (await player.open(pass, at ?? 0, wasPaused)) return;
       end();
-      await stop(m.play_old_browser());
+      await stop(m.play_old_browser({ kind }));
     } catch {
       end();
       // A browser can remember that a script didn't come, and after an update it has another address.
@@ -171,7 +263,11 @@
     const problem = await refusalOf(async () => {
       const sound = playback?.sound;
       const pass = await ask((client) =>
-        client.startPlayback({ title_id: id, from_start: fromStart, ...(sound != null && { sound }) }),
+        client.startPlayback({
+          title_id: playing.id,
+          from_start: fromStart,
+          ...(sound != null && { sound }),
+        }),
       );
       if (mine !== turn) return giveBack(pass);
       fromStart = false;
@@ -190,7 +286,7 @@
     if (!playback || isAsking) return;
     isAsking = true;
     const mine = turn;
-    const { id, kind } = playback;
+    const { id, kind: way } = playback;
     const wasPaused = !stopped && player.isPaused;
     const problem = await refusalOf(async () => {
       const { ended, refused } = await ask((client) => client.getPlayback(id));
@@ -204,7 +300,7 @@
       if (refused) return notNow(refused);
       // It works as far as the server knows, so once without a word: the connection was away for a moment.
       if (Date.now() - triedAt < 30_000) {
-        const isUnclear = kind === "hls" && !player.hearsWhy;
+        const isUnclear = way === "hls" && !player.hearsWhy;
         return stop(isUnclear ? m.play_failed_unclear() : m.play_failed(), m.try_again(), tryAgain);
       }
       triedAt = Date.now();
@@ -220,7 +316,7 @@
 
   /** The server can't convert the next part right now. The pass still works. */
   const notNow = (code: string) =>
-    stop(code === "disk_full" ? m.play_disk_full() : m.play_too_many(), m.try_again(), tryAgain);
+    stop(code === "disk_full" ? m.play_disk_full({ kind }) : m.play_too_many(), m.try_again(), tryAgain);
 
   function tryAgain() {
     triedAt = 0;
@@ -228,13 +324,100 @@
   }
 
   function over(ended?: PlaybackEnding) {
-    if (ended === "access_lost") return stop(m.play_access_lost());
-    if (ended === "film_gone") return stop(m.play_film_gone(), m.try_again(), tryAgain);
-    if (ended === "disk_full") return stop(m.play_disk_full(), m.try_again(), start);
+    if (ended === "access_lost") return stop(m.play_access_lost({ kind }));
+    if (ended === "film_gone")
+      return stop(m.play_film_gone({ kind }), m.try_again(), tryAgain);
+    if (ended === "disk_full") return stop(m.play_disk_full({ kind }), m.try_again(), start);
     if (ended === "conversion_failed")
-      return stop(m.play_conversion_failed(), m.try_again(), start);
-    const message = ended === "stopped_by_admin" ? m.play_stopped_by_admin() : m.play_over();
+      return stop(m.play_conversion_failed({ kind }), m.try_again(), start);
+    const message =
+      ended === "stopped_by_admin" ? m.play_stopped_by_admin({ kind }) : m.play_over({ kind });
     return stop(message, m.play_start_again(), start);
+  }
+
+  function atEnd() {
+    void save();
+    if (!next) return;
+    inARow += 1;
+    if (inARow < MOST_IN_A_ROW) return count();
+    leaveOwnPlayer();
+    coming = { is: "asking" };
+  }
+
+  function count() {
+    const ends = performance.now() + PAUSE_BEFORE_NEXT;
+    const look = () => {
+      isCoveredByPlayer = !!video.webkitDisplayingFullscreen && !document.fullscreenElement;
+      const left = Math.ceil((ends - performance.now()) / 1000);
+      if (left <= 0) return void playNext();
+      if (coming?.is !== "counting" || coming.left !== left) coming = { is: "counting", left };
+    };
+    clearInterval(countdown);
+    countdown = setInterval(look, 200);
+    look();
+  }
+
+  /** So that what the page asks can be seen. */
+  function leaveOwnPlayer() {
+    isCoveredByPlayer = false;
+    if (video.webkitDisplayingFullscreen && !document.fullscreenElement)
+      video.webkitExitFullscreen?.();
+  }
+
+  function dismiss() {
+    clearInterval(countdown);
+    coming = undefined;
+  }
+
+  /**
+   * Goes on with the next episode. In the same player, and without a page in between: only then does an iPhone play it
+   * without a press, and stay in its full screen.
+   */
+  async function playNext() {
+    clearInterval(countdown);
+    const title = next;
+    if (!title || coming?.is === "starting") return;
+    const mine = turn;
+    coming = { is: "starting" };
+    const isWanted = () => mine === turn && coming?.is === "starting";
+    const problem = await refusalOf(async () => {
+      // First: which episode is next goes by the last one that was seen. And the server picks the sound and the
+      // subtitles of the next one by what was chosen in this one.
+      await Promise.all([save(), keeping]);
+      if (!isWanted()) return;
+      const pass = await ask((client) => client.startPlayback({ title_id: title.id }));
+      if (!isWanted()) return giveBack(pass);
+      remember();
+      if (playback) void places.stop(wasThere ? at : undefined);
+      turnTo(title.id, title);
+      isNext = true;
+      void goto(`/play/${encodeURIComponent(title.id)}`, { replace: true, reset: false });
+      take(pass);
+      await open(pass);
+    });
+    if (!problem || !isWanted()) return;
+    leaveOwnPlayer();
+    coming = { is: "failed", message: problem.message };
+  }
+
+  /** The button of the panel. */
+  function goOnNow() {
+    touched();
+    if (coming?.is !== "blocked") return void playNext();
+    dismiss();
+    void video.play().catch(() => {});
+  }
+
+  function stay() {
+    touched();
+    dismiss();
+    focusFilm();
+  }
+
+  /** Someone uses the player's own buttons, which the page doesn't hear of in any other way. */
+  function used() {
+    touched();
+    if (coming && coming.is !== "starting" && coming.is !== "blocked") dismiss();
   }
 
   /** From here on the keys are for the film, unless someone is at a button already. */
@@ -300,7 +483,7 @@
       // First: the new playback session doesn't count what is saved elsewhere after it began.
       await save();
       if (!isWanted()) return;
-      const pass = await ask((client) => client.startPlayback({ title_id: id, sound: index }));
+      const pass = await ask((client) => client.startPlayback({ title_id: playing.id, sound: index }));
       if (!isWanted()) return giveBack(pass);
       remember();
       const wasPaused = !stopped && player.isPaused;
@@ -350,8 +533,8 @@
 
   function switchFullscreen() {
     if (document.fullscreenElement) void document.exitFullscreen();
-    // Not every browser has it, and one can refuse.
-    else void video.requestFullscreen?.().catch(() => {});
+    // With what comes between two episodes. Not every browser has it, and one can refuse.
+    else void (kind === "episode" ? screen : video).requestFullscreen?.().catch(() => {});
   }
 
   /**
@@ -415,9 +598,18 @@
 
 <svelte:head><title>{name} - {m.app_name()}</title></svelte:head>
 <svelte:window
-  onpointermove={wake}
-  onpointerdown={wake}
-  onkeydowncapture={wake}
+  onpointermove={(event) => {
+    wake();
+    touched(event);
+  }}
+  onpointerdown={(event) => {
+    wake();
+    touched(event);
+  }}
+  onkeydowncapture={() => {
+    wake();
+    touched();
+  }}
   onpagehide={() => end()}
   onpageshow={({ persisted }) => {
     if (!persisted) return;
@@ -427,7 +619,7 @@
   }}
 />
 
-<main class={{ isAsleep: !isAwake && !isPaused && !stopped, isApple }}>
+<main class={{ isAsleep: !isAwake && !isPaused && !stopped, isApple }} bind:this={screen}>
   <h1 class="unseen">{name}</h1>
   <!-- When it can't play, the way back is with what is said about that. -->
   <div
@@ -441,11 +633,17 @@
     ontogglecapture={cover}
   >
     {@render back()}
+    <!-- The heading says it too. -->
+    {#if kind === "episode"}<p class="which" aria-hidden="true">{name}</p>{/if}
+    {#if next && playback}
+      <button class="quiet" type="button" onclick={() => void playNext()}>{m.next_button()}</button>
+    {/if}
     {#if playback && hasChoice}
       <button class="quiet" type="button" popovertarget={choices}>{m.play_tracks()}</button>
       <div class="opened" id={choices} popover="auto" role="group" aria-label={m.play_tracks()}>
         <Tracks
           {playback}
+          {kind}
           sound={nextSound ?? playback.sound}
           isChanging={nextSound !== undefined}
           {subtitle}
@@ -461,7 +659,7 @@
     {#if playback?.reasons.length}
       <button class="quiet" type="button" popovertarget={why}>{m.play_why()}</button>
       <div class="opened why" id={why} popover="auto">
-        <p>{m.play_why_text()}</p>
+        <p>{m.play_why_text({ kind })}</p>
         <ul>
           {#each playback.reasons as { message }, i (i)}<li>{message}</li>{/each}
         </ul>
@@ -481,13 +679,21 @@
       onloadedmetadata={ready}
       onloadeddata={() => subtitles.start(at ?? 0)}
       ontimeupdate={follow}
-      onseeking={remember}
+      onseeking={() => {
+        if (isThere) used();
+        remember();
+      }}
       onseeked={jumped}
-      onended={() => void save()}
+      onended={atEnd}
       onemptied={() => (isReady = isThere = false)}
-      onplay={() => (isPaused = false)}
+      onplay={() => {
+        isPaused = false;
+        // It goes on after a press on the player's own button.
+        if (coming && coming.is !== "starting") dismiss();
+      }}
       onpause={() => {
         isPaused = true;
+        if (!video.ended) touched();
         void save();
       }}
       onerror={() => void goOn()}
@@ -509,10 +715,19 @@
       </div>
     {/if}
   </div>
+  {#if next || coming}
+    <Next
+      coming={isCoveredByPlayer ? undefined : coming}
+      episode={coming?.is === "blocked" ? shown : next}
+      onnow={goOnNow}
+      onstay={stay}
+      {back}
+    />
+  {/if}
 </main>
 
 {#snippet back()}
-  <a class="quiet" href={before ?? `/film/${id}`} data-sveltekit-replacestate onclick={leave}>{m.play_back()}</a>
+  <a class="quiet" href={before ?? above} data-sveltekit-replacestate onclick={leave}>{m.play_back()}</a>
 {/snippet}
 
 <style>
@@ -540,10 +755,35 @@
     margin-right: auto;
   }
 
+  /* Beside the way back, and not below it: the end of a long name matters least. */
+  .which {
+    flex: 1 1 10rem;
+    max-width: max-content;
+    padding: 0.75rem var(--rf-space-m);
+    margin-right: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--rf-backdrop);
+    border-radius: var(--rf-radius-button);
+  }
+
+  .bar:has(.which) a.quiet {
+    margin-right: 0;
+  }
+
   .isApple .bar {
     justify-content: center;
 
     a.quiet {
+      margin-right: 0;
+    }
+
+    /* On a line of its own, out of the way of those buttons. */
+    .which {
+      flex: 0 1 auto;
+      order: 1;
+      max-width: 100%;
       margin-right: 0;
     }
   }

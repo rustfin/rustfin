@@ -13,7 +13,7 @@
 
   type Props = {
     library: LibraryDetails;
-    /** The server can ask TMDb about its films. Without a key the part about that says what to do. */
+    /** The server can ask TMDb about what is in it. Without a key the part about that says what to do. */
     hasKey: boolean | undefined;
     onchanged: () => Promise<unknown>;
     /** It is gone, and so is what had the focus. */
@@ -30,12 +30,18 @@
   let emptying = $state<string>();
 
   let isConfirmed = $derived(library.folders.some(({ state }) => state !== "not_confirmed"));
-  /** Not while films still come, which the server hasn't asked about yet. */
+  let { kind } = $derived(library);
+  let count = $derived(kind === "series" ? library.series : library.films);
+  /** Not while more still comes, which the server hasn't asked about yet. */
   let unmatched = $derived(hasKey && !library.looking ? library.unmatched : 0);
   // Nothing about what isn't known yet: a number there would only be a 0.
   let facts = $derived(
     [
-      (library.looked_at || library.films > 0) && m.library_films({ count: library.films }),
+      ...(library.looked_at || count
+        ? kind === "series"
+          ? [m.library_series({ count }), m.library_episodes({ count: library.episodes })]
+          : [m.library_films({ count })]
+        : []),
       library.looked_at
         ? m.library_looked({ time: moment(library.looked_at) })
         : !library.looking && isConfirmed && m.library_not_looked(),
@@ -46,7 +52,7 @@
 
   const ABOUT: Record<LibraryFolder["state"], (count: number) => string> = {
     ready: (count) => (library.looked_at || count ? m.folder_ready({ count }) : ""),
-    offline: () => m.folder_offline(),
+    offline: () => m.folder_offline({ kind }),
     not_confirmed: () => m.folder_not_confirmed(),
   };
 
@@ -114,7 +120,7 @@
   <ul class="facts">
     {#each facts as fact (fact)}<li>{fact}</li>{/each}
   </ul>
-  {#if unmatched}<p class="hint">{m.library_unmatched_help()}</p>{/if}
+  {#if unmatched}<p class="hint">{m.library_unmatched_help({ kind })}</p>{/if}
   {#if library.looking}
     <div>
       <p class="hint">{m.library_looking(library.looking)}</p>
@@ -172,7 +178,7 @@
   title={m.library_remove_title({ name: library.name })}
   onclose={() => (isLeaving = false)}
 >
-  <p>{m.library_remove_text()}</p>
+  <p>{m.library_remove_text({ kind })}</p>
   {@render answers(m.library_remove(), remove, () => (isLeaving = false))}
 </Dialog>
 
@@ -181,7 +187,7 @@
   title={m.folder_empty_title()}
   onclose={() => (emptying = undefined)}
 >
-  <p>{m.folder_empty_text({ path: emptying! })}</p>
+  <p>{m.folder_empty_text({ path: emptying!, kind })}</p>
   {@render answers(m.folder_empty(), () => empty(emptying!), () => (emptying = undefined))}
 </Dialog>
 

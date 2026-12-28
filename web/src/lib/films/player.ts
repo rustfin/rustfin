@@ -26,6 +26,7 @@ function codeIn(answer: unknown) {
 export class Player {
   readonly #video: HTMLVideoElement;
   readonly #onfailure: (code?: string) => void;
+  readonly #onblocked: () => void;
   #hls: Hls | undefined;
   #turn = 0;
   /** It plays as soon as it can. */
@@ -33,11 +34,13 @@ export class Player {
 
   /**
    * `onfailure` hears when it can't go on. With the server's code when that says what is in the way now, while
-   * the pass still works. The browser's own player only has its `error`.
+   * the pass still works. The browser's own player only has its `error`. `onblocked` hears that the browser wants
+   * a press before it plays.
    */
-  constructor(video: HTMLVideoElement, onfailure: (code?: string) => void) {
+  constructor(video: HTMLVideoElement, onfailure: (code?: string) => void, onblocked: () => void) {
     this.#video = video;
     this.#onfailure = onfailure;
+    this.#onblocked = onblocked;
   }
 
   /** Someone paused it, and not only that it hasn't started yet. */
@@ -52,14 +55,19 @@ export class Player {
 
   /** Plays what this pass opens, from this second on. False: this browser can't. Throws when its script didn't come. */
   async open({ kind, address }: PlaybackPass, at: number, isPaused = false) {
-    this.close();
+    const isByItself = kind === "file" || playsHls(this.#video);
+    // What is there stays until this takes its place: without anything an iPhone would leave its full screen.
+    if (isByItself) this.#letGo();
+    else this.close();
     const turn = this.#turn;
     this.#willPlay = !isPaused;
-    if (kind === "file" || playsHls(this.#video)) {
+    if (isByItself) {
       // At once would be too early for Safari: it only knows its length after this.
-      this.#video.addEventListener("loadedmetadata", () => at && (this.#video.currentTime = at), {
-        once: true,
-      });
+      this.#video.addEventListener(
+        "loadedmetadata",
+        () => at && turn === this.#turn && (this.#video.currentTime = at),
+        { once: true },
+      );
       this.#video.src = address;
       // At once, because an iPhone loads nothing more before that.
       this.#play();
@@ -110,16 +118,21 @@ export class Player {
   }
 
   #play() {
-    // A browser may want a press first. Its own button is there for that.
-    if (this.#willPlay) this.#video.play().catch(() => {});
+    // The browser's own button is there for a press.
+    if (this.#willPlay)
+      this.#video.play().catch(({ name }) => name === "NotAllowedError" && this.#onblocked());
     this.#willPlay = false;
   }
 
-  close() {
+  #letGo() {
     // Also what is still loading.
     this.#turn += 1;
     this.#hls?.destroy();
     this.#hls = undefined;
+  }
+
+  close() {
+    this.#letGo();
     // Or it would go on loading.
     if (this.#video.hasAttribute("src")) {
       this.#video.removeAttribute("src");
