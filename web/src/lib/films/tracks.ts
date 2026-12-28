@@ -18,13 +18,40 @@ function nameOf(language: string) {
 
 function describe(track: Sound | Subtitle) {
   const language = track.language ? nameOf(track.language) : m.tracks_unknown();
-  // Many files call them only by their language.
-  const title = track.title?.toLowerCase() === language.toLowerCase() ? undefined : track.title;
-  const kinds =
+  const title = track.title?.toLowerCase() ?? "";
+  // Each in our words, and then as files call it.
+  const kinds = (
     "channels" in track
-      ? [track.is_commentary && m.tracks_commentary(), channels(track.channels)]
-      : [track.is_forced && m.tracks_forced(), track.is_for_deaf && m.tracks_for_deaf()];
-  return { language, about: [title, ...kinds].filter(Boolean).join(" · ") };
+      ? [track.is_commentary && [m.tracks_commentary(), "commentary"], [channels(track.channels)]]
+      : [
+          track.is_forced && [m.tracks_forced(), "forced"],
+          track.is_for_deaf && [m.tracks_for_deaf(), "sdh", "cc"],
+        ]
+  ).filter((kind) => !!kind);
+  // Many titles say nothing more than that, such as "Stereo" or "English (SDH)".
+  const rest = [language, ...kinds.flat()].reduce(
+    (rest, known) => rest.replaceAll(known.toLowerCase(), ""),
+    title,
+  );
+  const saysMore = /[\p{L}\p{N}]/u.test(rest);
+  const ours = kinds.map(([words]) => words!);
+  const about = saysMore
+    ? [track.title, ...ours.filter((words) => !title.includes(words.toLowerCase()))]
+    : ours;
+  return { language, about: about.join(" · ") };
+}
+
+/** A film can have dozens: those in the language of the page come first, and the others by their name. */
+export function inOrder(subtitles: Subtitle[]) {
+  const { lang } = document.documentElement;
+  const { compare } = new Intl.Collator(lang);
+  const rank = ({ language }: Subtitle) => {
+    if (!language) return 3;
+    if (language === lang) return 0;
+    return language.split("-")[0] === lang.split("-")[0] ? 1 : 2;
+  };
+  const name = ({ language }: Subtitle) => (language ? nameOf(language) : "");
+  return [...subtitles].sort((a, b) => rank(a) - rank(b) || compare(name(a), name(b)));
 }
 
 /**

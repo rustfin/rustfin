@@ -10,6 +10,7 @@
   import { isApple, Player } from "../films/player.ts";
   import { Subtitles } from "../films/subtitles.ts";
   import Tracks from "../films/Tracks.svelte";
+  import { inOrder } from "../films/tracks.ts";
   import { wall } from "../films/wall.svelte.ts";
   import { isTv } from "../layout.ts";
   import { refusalOf } from "../problem.ts";
@@ -149,10 +150,10 @@
   }
 
   async function open(pass: PlaybackPass, wasPaused = false) {
-    playback = pass;
+    playback = { ...pass, subtitles: inOrder(pass.subtitles) };
     isReady = isThere = false;
     stopped = undefined;
-    subtitles.open(pass, subtitle);
+    subtitles.open(playback, subtitle);
     try {
       if (await player.open(pass, at ?? 0, wasPaused)) return;
       end();

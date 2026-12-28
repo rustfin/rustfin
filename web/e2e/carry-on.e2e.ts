@@ -590,6 +590,9 @@ test("subtitles come in pieces, follow a jump and a broken connection, and no li
   await page.goto(`/play/${ids["Harbour"]}`);
   await canPlay(page);
   await pause(page);
+  // However long that took.
+  await jump(page, 0);
+  await canPlay(page);
   expect(await askedLines(page)).toEqual([]);
   await openPanel(page);
   await expect(panel(page).locator("label")).toHaveText([
@@ -843,7 +846,7 @@ test("the next film has the languages that someone picked in this one", async ({
   await expect.poll(() => now(page)).toBeGreaterThan(before + 1);
 });
 
-test("sounds and subtitles that read the same get numbers, and a language with no name is no problem", async ({
+test("sounds and subtitles are in order and say each thing once, and those that read the same get numbers", async ({
   page,
   own,
 }) => {
@@ -856,12 +859,19 @@ test("sounds and subtitles that read the same get numbers, and a language with n
       { ...sound, index: 1 },
       { ...sound, index: 2 },
       { ...sound, index: 3, channels: 6 },
+      { ...sound, index: 9, title: "Stereo" },
+      { ...sound, index: 10, title: "AC-3 5.1 (Surround)", channels: 6 },
     ],
     subtitles: [
+      { ...subtitle, id: "11", language: null, title: "Signs" },
+      { ...subtitle, id: "12", language: "es", title: "Latin America" },
+      { ...subtitle, id: "13", language: "de" },
+      { ...subtitle, id: "14", language: "en-GB" },
       { ...subtitle, id: "4" },
       { ...subtitle, id: "5", title: "English" },
       { ...subtitle, id: "6", is_forced: true },
       { ...subtitle, id: "7", is_forced: true },
+      { ...subtitle, id: "15", title: "English (SDH)", is_for_deaf: true },
       // The browser throws for this one.
       { ...subtitle, id: "8", language: "e" },
     ],
@@ -873,17 +883,35 @@ test("sounds and subtitles that read the same get numbers, and a language with n
     "English stereo",
     "English 2 stereo",
     "English 5.1",
+    "English 3 stereo",
+    "English AC-3 5.1 (Surround)",
     "Off",
     "English",
     "English 2",
     "English forced",
     "English 2 forced",
+    "English for the hard of hearing",
+    "British English",
     "e",
+    "German",
+    "Spanish Latin America",
+    "Unknown language Signs",
   ]);
   const inMenu = await video(page).evaluate((node: HTMLVideoElement) =>
     [...node.textTracks].map(({ label }) => label),
   );
-  expect(inMenu).toEqual(["English", "English 2", "English · forced", "English 2 · forced", "e"]);
+  expect(inMenu).toEqual([
+    "English",
+    "English 2",
+    "English · forced",
+    "English 2 · forced",
+    "English · for the hard of hearing",
+    "British English",
+    "e",
+    "German",
+    "Spanish · Latin America",
+    "Unknown language · Signs",
+  ]);
 });
 
 test.describe("with fingers too", () => {
@@ -930,7 +958,7 @@ test("another sound goes on from the same place, and a refused one leaves the ol
   own,
 }, { outputDir }) => {
   test.slow();
-  own.settings["RUSTFIN_PLAYBACK__CONVERSIONS"] = "1";
+  own.settings["RUSTFIN_PLAYBACK__CONVERSIONS"] = "2";
   await own.startAgain();
   const app = await begin(own, page);
   const films = [withChoices(outputDir), withChoices(outputDir, "Meadow")];
@@ -949,12 +977,16 @@ test("another sound goes on from the same place, and a refused one leaves the ol
   await expect(choice(page, "Sound", /5\.1/)).toBeChecked();
   await choice(page, "Subtitles", /German/).click();
 
-  // Someone else has the only place.
-  const other = await app.startPlayback({ title_id: ids["Meadow"]!, sound: 2 });
-  if (other.status !== 201) throw new Error(other.data.error);
+  // Another device has all the other places, also those that are only there to change the sound.
+  const others: string[] = [];
+  for (const sound of [1, 2, 3]) {
+    const other = await app.startPlayback({ title_id: ids["Meadow"]!, sound });
+    if (other.status !== 201) throw new Error(other.data.error);
+    others.push(other.data.id);
+  }
   await choice(page, "Sound", /German/).click();
   await expect(problem(page)).toContainText("the server is converting as many as it can at once");
-  expect((await app.stopPlayback(other.data.id, {})).status).toBe(204);
+  for (const other of others) expect((await app.stopPlayback(other, {})).status).toBe(204);
   await expect(choice(page, "Sound", /5\.1/)).toBeChecked();
   expect(await playing()).toEqual([first]);
   await expect(video(page)).toBeVisible();
@@ -1084,9 +1116,10 @@ for (const [size, layout] of [
       await page.keyboard.press("ArrowDown");
       await expect(choice(page, "Sound", /5\.1/)).toBeFocused();
       // The film with the other sound doesn't take the focus.
+      const src = await video(page).getAttribute("src");
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
-      await expect(button(page, "Why is it converted?")).toBeVisible();
+      await expect(video(page)).not.toHaveAttribute("src", src!);
       await canPlay(page);
       await expect(choice(page, "Sound", /German/)).toBeFocused();
       for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowDown");

@@ -87,9 +87,9 @@ export const linesUpTo = (seconds: number, word = "Second") =>
   }).join("\n");
 
 /**
- * A film that every browser gets as it is, unless someone picks its second or third sound. English with six channels,
- * German, and a commentary in English. Then subtitles, with `linesUpTo`: English, English for the hard of hearing, and
- * German forced ones.
+ * A film that is only converted because it has more than one sound: English with six channels, German, and a
+ * commentary in English. Then subtitles, with `linesUpTo`: English, English for the hard of hearing, and German forced
+ * ones.
  */
 export function filmWithChoices(folder: string, seconds: number) {
   mkdirSync(folder, { recursive: true });
