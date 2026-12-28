@@ -20,6 +20,9 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(set_watched))
 }
 
+/// How many films the row "Continue watching" has.
+const MOST_STARTED: usize = 20;
+
 /// What a place in a film means.
 #[derive(Debug, PartialEq)]
 enum Place {
@@ -198,7 +201,7 @@ async fn started(
     let mut db = app.db.begin().await?;
     let titles: Vec<Title> = sqlx::query_as(select_titles!(
         "AND t.id IN (SELECT title_id FROM progress WHERE account_id = ?1 AND position_ms > 0 AND NOT is_watched)
-         ORDER BY (SELECT changed_at FROM progress WHERE (account_id, title_id) = (?1, t.id)) DESC, t.id LIMIT 20"
+         ORDER BY (SELECT changed_at FROM progress WHERE (account_id, title_id) = (?1, t.id)) DESC, t.id"
     ))
     .bind(person)
     .fetch_all(&mut *db)
@@ -206,6 +209,9 @@ async fn started(
     let has_ffmpeg = app.ffmpeg.is_found();
     let mut started = Vec::new();
     for title in titles {
+        if started.len() == MOST_STARTED {
+            break;
+        }
         let Some(progress) = find(&mut db, person, &title.id).await? else {
             continue;
         };
@@ -493,6 +499,14 @@ mod tests {
         room.report(&room.phone, &closed, 20 * MIN + 5_000).await;
         room.stop(&room.phone, &closed, 20 * MIN + 9_000).await;
         assert_eq!(room.progress(&room.tv).await, Some((61 * MIN, false)));
+        // While both go on, it stays with the first.
+        let (phone, _) = room.start(&room.phone, json!({})).await;
+        for minute in 70..73 {
+            clock.move_on(Duration::from_secs(10));
+            room.report(&room.tv, &tv, minute * MIN).await;
+            room.report(&room.phone, &phone, (minute - 40) * MIN).await;
+            assert_eq!(room.progress(&room.tv).await, Some((minute * MIN, false)));
+        }
     }
 
     #[tokio::test]

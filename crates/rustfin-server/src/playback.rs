@@ -698,13 +698,14 @@ fn with_sound(
 
 /// Whether this device has a converted film open already, also one in a long pause, whose conversion has ended, or one
 /// that was stopped a moment ago, whose conversion still ends. Whoever goes on to another film or sound, or loads the
-/// page again, comes with the new one before the old one is gone.
-async fn leaves_another(app: &App, by: &SignedIn) -> sqlx::Result<bool> {
+/// page again, comes with the new one before the old one is gone. On a Chromecast only the same film: there can be two.
+async fn leaves_another(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM playbacks WHERE session_id = ? AND way <> 'as_is' AND NOT on_chromecast
+        "SELECT EXISTS (SELECT 1 FROM playbacks WHERE session_id = ? AND way <> 'as_is' AND (NOT on_chromecast OR title_id = ?)
              AND (ended IS NULL AND used_at > ? OR id IN (SELECT value FROM json_each(?))))",
     )
     .bind(&by.session.id)
+    .bind(title)
     .bind(app.clock.now() - SILENCE)
     .bind(types::Json(app.conversions.open_ones()))
     .fetch_one(&app.db)
@@ -815,7 +816,7 @@ async fn start(
     let (id, file_id, duration_ms) = (db::random_id(), file.id.clone(), file.duration_ms);
     let (mut to_convert, mut is_change) = (None, false);
     if way != Way::AsIs {
-        is_change = leaves_another(&app, &by).await?;
+        is_change = leaves_another(&app, &by, &new.title_id).await?;
         Conversions::may_start(&app, is_change)
             .await
             .map_err(refused)?;
@@ -993,22 +994,21 @@ async fn save_place(
     let (person, title) = (&playback.person_id, &playback.title_id);
     // A phone that slept while someone went on elsewhere can still have a place to send, and another one as it closes.
     // If they do go on here, the next ones count.
-    let since = playback.reported_at.unwrap_or(playback.started_at);
-    let saved = progress::find(db, person, title).await?;
-    let is_old = saved.is_some_and(|saved| saved.changed_at > since);
-    // As if this one had come in a moment: until then no other counts.
-    let reported_at = if is_old {
-        now + TOGETHER
-    } else {
-        now.max(since)
-    };
+    let is_old = progress::find(db, person, title)
+        .await?
+        .is_some_and(|saved| {
+            let since = playback.reported_at.unwrap_or(playback.started_at);
+            // The last one didn't count, or what is saved would be from then.
+            let was_old = playback.reported_at.is_some() && saved.changed_at != since;
+            saved.changed_at > since || was_old && now - since < TOGETHER
+        });
     sqlx::query("UPDATE playbacks SET position_ms = ?, reported_at = ? WHERE id = ?")
         .bind(position)
-        .bind(reported_at)
+        .bind(now)
         .bind(&playback.id)
         .execute(&mut *db)
         .await?;
-    if is_old || since > now {
+    if is_old {
         return Ok(false);
     }
     progress::save(db, person, title, position, length, now).await?;

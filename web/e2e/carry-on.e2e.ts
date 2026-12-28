@@ -295,6 +295,25 @@ test("back from any film in the row its tile has the focus, also when it goes to
   await leave(page);
   await expect(tiles.last()).toBeFocused();
   await expect(tiles.last()).toBeInViewport({ ratio: 0.9 });
+  // The same one, whose place comes only after the wall is there, and takes it to the front.
+  await page.unroute("**/s/*/video");
+  const address = (await tiles.last().getAttribute("href"))!;
+  await tiles.last().click();
+  await canPlay(page);
+  await hold(page, "**/position");
+  await jump(page, 40);
+  await expect.poll(() => now(page)).toBeGreaterThan(40.1);
+  let free = () => {};
+  await page.route("**/v1/me/playback/*", async (route) => {
+    if (route.request().method() === "DELETE") await new Promise<void>((go) => (free = go));
+    await route.fallback();
+  });
+  await leave(page);
+  await expect(tiles.last()).toBeFocused();
+  free();
+  await expect(tiles.first()).toHaveAttribute("href", address);
+  await expect(tiles.first()).toBeFocused();
+  await expect(tiles.first()).toBeInViewport({ ratio: 0.9 });
 });
 
 test("the last place counts on the wall and on the film's page, also when it is saved after they show", async ({

@@ -85,14 +85,18 @@ export class Subtitles {
     this.#loading = undefined;
   }
 
-  /** What this track is, or which of ours has the same language. */
+  /** What this track is, or which of ours is the same: that has the number of its stream, or else its language. */
   #idOf(track: TextTrack) {
     const offered = [...this.#offered];
+    const found = offered.find(([, ours]) => ours === track);
+    if (found) return found[0];
+    const ours = [...this.#tracks.values()];
+    const others = [...this.#video.textTracks].filter((track) => !ours.includes(track));
+    const inFile = offered.map(([id]) => id).filter((id) => /^\d{1,4}$/.test(id));
+    if (inFile.length === others.length)
+      return inFile.sort((a, b) => Number(a) - Number(b))[others.indexOf(track)];
     const base = ({ language }: TextTrack) => language.split("-")[0];
-    const found =
-      offered.find(([, ours]) => ours === track) ??
-      offered.find(([, ours]) => base(ours) === base(track));
-    return found?.[0];
+    return offered.find(([, ours]) => base(ours) === base(track))?.[0];
   }
 
   /** Someone may have used the browser's own menu. Our own changes are heard here too. */

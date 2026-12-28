@@ -31,7 +31,7 @@ CREATE TABLE subtitle_files (
 DELETE FROM playbacks;
 ALTER TABLE playbacks ADD COLUMN sound INTEGER;       -- the number of the stream that is heard. None: the film has no sound
 ALTER TABLE playbacks ADD COLUMN position_ms INTEGER; -- the last place that was reported. Before that, where it began
-ALTER TABLE playbacks ADD COLUMN reported_at INTEGER; -- when that was, see `save_place` in `playback.rs`. None: none was yet
+ALTER TABLE playbacks ADD COLUMN reported_at INTEGER; -- when that was. None: none was yet
 
 -- Every file is looked into again: which sound is a commentary, for one, wasn't written down before. And a sound that
 -- begins late has to be converted, which `sound_ms` doesn't say yet.

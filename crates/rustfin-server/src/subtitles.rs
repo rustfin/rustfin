@@ -223,6 +223,7 @@ pub async fn send(
     let (command, later) = select! {
         ready = ready => ready?,
         () = turn.is_over.notified() => return Err(not_now()),
+        () = end_of(&app, pass) => return Err(not_there()),
     };
     let length = file.duration_ms.and_then(|length| length.try_into().ok());
     let read = Reading {
@@ -432,12 +433,13 @@ impl Reading {
         let (send, lines) = mpsc::channel(64);
         // Not inside the answer: that stands still while a player reads nothing, and then nobody would end FFmpeg.
         tokio::spawn(async move {
-            select! {
-                is_whole = timeout(self.longest, self.read(&mut ffmpeg, &send)) => {
-                    if is_whole == Ok(true) {
-                        let _ = send.send(Piece::End).await;
-                    }
+            let all = async {
+                if self.read(&mut ffmpeg, &send).await {
+                    let _ = send.send(Piece::End).await;
                 }
+            };
+            select! {
+                _ = timeout(self.longest, all) => {}
                 () = turn.is_over.notified() => {}
                 () = end_of(&app, turn.pass) => {}
                 // The answer is closed.

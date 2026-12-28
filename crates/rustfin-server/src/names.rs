@@ -225,6 +225,10 @@ const SUBTITLE_FOLDERS: [&str; 3] = ["sub", "subs", "subtitles"];
 /// Codes with three letters that count in the name of a file, beside those of languages that have one with two. There
 /// are thousands, and many are common words.
 const LONG_CODES: [&str; 7] = ["ast", "cmn", "fil", "gsw", "haw", "nds", "yue"];
+/// Countries that people write behind a language. Others are more often a second language, as in "en.fr".
+const COUNTRIES: [&str; 12] = [
+    "at", "au", "br", "ca", "ch", "cn", "gb", "hk", "la", "mx", "tw", "us",
+];
 /// Codes that say how a film was made: Dolby Vision, from a TV or in a cinema.
 const NO_LANGUAGES: [&str; 3] = ["dv", "sd", "ts"];
 /// Which part of a series a film is.
@@ -382,11 +386,7 @@ fn parts_of(name: &str) -> Vec<Cow<'_, str>> {
     let mut parts: Vec<Cow<str>> = Vec::new();
     for part in name.split(is_dot) {
         let is_country = parts.last().is_some_and(|before| {
-            let is = language(&[before]);
-            // "en.hi" is for the hearing impaired.
-            let is_other =
-                is.is_some() && is != language(&[part]) && !is_hi(part) && !is_hi(before);
-            is_other && part.len() == 2 && language(&[before, part]).is_some()
+            COUNTRIES.contains(&&*part.to_ascii_lowercase()) && language(&[before]).is_some()
         });
         match parts.last_mut() {
             Some(before) if is_country => *before = format!("{before}-{part}").into(),
@@ -394,10 +394,6 @@ fn parts_of(name: &str) -> Vec<Cow<'_, str>> {
         }
     }
     parts
-}
-
-fn is_hi(word: &str) -> bool {
-    word.eq_ignore_ascii_case("hi")
 }
 
 /// What was read so far in the name of a file with subtitles.
@@ -431,6 +427,7 @@ impl Words {
             }
             _ => true,
         });
+        let is_hi = |word: &&str| word.eq_ignore_ascii_case("hi");
         let others: Vec<&str> = words.iter().copied().filter(|word| !is_hi(word)).collect();
         if others.is_empty() || language(&others).is_some_and(|is| self.is_language(is)) {
             self.has_hi |= words.len() > others.len();
@@ -887,7 +884,7 @@ mod tests {
         ("Film (2010).Latin America.spa.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
         ("Film (2010).Latin American.spa.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es forced 'Latin American'"),
         ("Film (2010).spa.Latin America.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
-        ("Film (2010).eng.fre.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "fr 'eng'"),
+        ("Film (2010).en.fr.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "fr 'en'"),
         ("Film (2010).pt.br.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "pt-BR"),
         ("Film (2010).zh.TW.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "zh-TW forced"),
         ("Film (2010).es.la.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es-419"),
@@ -936,6 +933,7 @@ mod tests {
         ("Film (2010)/Film.2010.720p.BluRay.x264-GRP.eng.forced.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en forced"),
         ("Film (2010)/Film English.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en"),
         ("It (2017)/It.srt", &["It (2017)/It (2017).mkv"], &[0], ""),
+        ("It (2017)/It.en.srt", &["It (2017)/It (2017).mkv"], &[0], "en"),
         ("It (2017)/It.it.srt", &["It (2017)/It (2017).mkv"], &[0], "it"),
         ("French Connection (1971)/French Connection 1971.srt", &["French Connection (1971)/French Connection (1971).mkv"], &[0], ""),
         ("Film (2010)/Film (2010) English.srt", &["Film (2010)/Film (2010).avi", "Film (2010)/Film.mkv"], &[0], "en"),

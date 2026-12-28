@@ -341,10 +341,15 @@ impl Plan {
                 let is_same = |at: &usize| {
                     let known = &known[*at];
                     seen.insert(*at);
-                    (known.size, known.modified_at) == (found.size, found.modified_at)
-                        // Then it couldn't be read, and maybe it can now.
-                        && known.fingerprint.is_some()
-                        && (known.is_looked_into || !has_ffmpeg)
+                    // None: it couldn't be read, and maybe it can now. Or an update of the server has all of them
+                    // looked into again, but what is known stays until there is FFmpeg to look with.
+                    let has_fingerprint = known.fingerprint.is_some();
+                    let is_done = if has_ffmpeg {
+                        has_fingerprint && known.is_looked_into
+                    } else {
+                        has_fingerprint || known.is_looked_into
+                    };
+                    (known.size, known.modified_at) == (found.size, found.modified_at) && is_done
                 };
                 let Some(at) = at.filter(is_same) else {
                     plan.new.push((found, at));
@@ -2360,6 +2365,19 @@ mod tests {
         home.add("Blob (1958).mp4", &film);
         home.look().await;
         assert_eq!(home.titles().await[1]["can_play"], "yes");
+
+        // An update has every file looked into again. Without FFmpeg that waits, and nothing is forgotten.
+        let known = home.list(tracks).await;
+        home.sql("UPDATE files SET fingerprint = NULL").await;
+        let again = "SELECT CAST(count(*) AS TEXT) FROM files WHERE tracks IS NOT NULL AND fingerprint IS NULL";
+        let none = crate::ffmpeg::Ffmpeg::none().into();
+        let ffmpeg = std::mem::replace(&mut home.server.app.ffmpeg, none);
+        home.look().await;
+        assert_eq!(home.list(again).await, ["4"]);
+        home.server.app.ffmpeg = ffmpeg;
+        home.look().await;
+        assert_eq!(home.list(tracks).await, known);
+        assert_eq!(home.list(again).await, ["0"]);
     }
 
     #[tokio::test]

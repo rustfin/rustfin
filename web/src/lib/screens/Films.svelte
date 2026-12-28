@@ -194,11 +194,17 @@
     if (opened) focus(`[href="${CSS.escape(opened)}"]`);
   });
 
-  function focus(which: string) {
-    const tile = document.querySelector<HTMLElement>(`main li ${which}`);
+  const focus = (which: string) =>
+    reveal(document.querySelector<HTMLElement>(`main li ${which}`));
+
+  function reveal(tile: HTMLElement | null) {
     tile?.focus({ preventScroll: true });
-    // The row above the wall is at its start again.
-    if (tile?.closest("section")) tile.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const list = tile?.closest("section ul");
+    if (!tile || !list) return;
+    // Only the row moves, and not the page.
+    const [at, all] = [tile.getBoundingClientRect(), list.getBoundingClientRect()];
+    if (at.left < all.left || at.right > all.right)
+      list.scrollLeft += at.left - all.left - (all.width - at.width) / 2;
   }
 
   // A tile that moves in the row loses the focus: on the way back from a film, its tile goes to the front.
@@ -207,7 +213,7 @@
     const tile = document.activeElement;
     if (!(tile instanceof HTMLElement) || !tile.matches("main section li a")) return;
     void tick().then(() => {
-      if (tile.isConnected) tile.focus({ preventScroll: true });
+      if (tile.isConnected) reveal(tile);
       // That film was seen to its end.
       else focus("a");
     });
