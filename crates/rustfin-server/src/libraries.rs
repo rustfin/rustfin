@@ -5,6 +5,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use axum::{
@@ -26,7 +27,7 @@ use crate::{
         QueryErrors,
     },
     db, jobs, pictures,
-    scan::{self, Look},
+    scan::{self, Look, ask_disk},
     sessions::{Admin, ConfirmedAdmin, OrKey, SignedIn},
     tmdb,
 };
@@ -34,6 +35,8 @@ use crate::{
 const MOST_FOLDERS: usize = 20;
 /// How many folders one answer of `listServerFolders` has at most.
 const MOST_SHOWN: usize = 1000;
+/// How long someone waits for a disk before the list of folders opens at `/`.
+const LONGEST_LOOK: Duration = Duration::from_secs(3);
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
@@ -525,7 +528,8 @@ async fn empty_folder(
 #[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 struct Where {
-    /// The full path of a folder. Without it: `/`.
+    /// The full path of a folder. Without it: the one around the folder of the newest library, because others are most
+    /// often beside it, or `/` when there is none that can be read right now.
     path: Option<String>,
 }
 
@@ -561,8 +565,14 @@ struct ServerFolder {
 )]
 async fn server_folders(
     _by: ConfirmedAdmin,
+    State(app): State<App>,
     Query(wanted): Query<Where>,
 ) -> Result<Json<ServerFolder>, Failure> {
+    if wanted.path.is_none()
+        && let Some(folder) = beside_the_others(&app).await?
+    {
+        return Ok(Json(folder));
+    }
     let path = PathBuf::from(wanted.path.unwrap_or_else(|| "/".to_owned()));
     if !path.is_absolute() {
         return Err(wrong_input(NOT_FULL));
@@ -573,6 +583,25 @@ async fn server_folders(
         Failure::from(ErrorCode::NotFound)
             .message("There is no such folder on the server, or the server may not see it.")
     })
+}
+
+/// The folder around that of the newest library. None: there is no library, or that can't be read right now.
+async fn beside_the_others(app: &App) -> sqlx::Result<Option<ServerFolder>> {
+    let newest: Option<String> = sqlx::query_scalar(
+        "SELECT f.path FROM library_folders f JOIN libraries l ON l.id = f.library_id
+         WHERE f.confirmed AND f.offline_since IS NULL ORDER BY l.rowid DESC, f.path LIMIT 1",
+    )
+    .fetch_optional(&app.db)
+    .await?;
+    let Some(newest) = newest else {
+        return Ok(None);
+    };
+    let around = Path::new(&newest).parent().map(Path::to_owned);
+    // A disk that went away since must not keep the list from opening.
+    let read = || spawn_blocking(move || read_folder(&around?));
+    let folder = ask_disk(&newest, LONGEST_LOOK, read).await;
+    let folder = folder.and_then(Result::ok).flatten();
+    Ok(folder.filter(|folder| folder.is_readable))
 }
 
 fn read_folder(path: &Path) -> Option<ServerFolder> {
@@ -1114,6 +1143,19 @@ mod tests {
                 "{wrong}"
             );
         }
+        // Beside the newest library, as long as that is there.
+        let begins = async || {
+            let answer = server.ask(&admin, "GET /v1/server-folders", Value::Null);
+            answer.await.body["path"].clone()
+        };
+        server.add_library(&admin, "Films").await;
+        assert_eq!(begins().await, json!(media));
+        let new = json!({"name": "Series", "kind": "series", "folders": [media.join("c/deeper")]});
+        let added = server.ask(&admin, "POST /v1/libraries", new).await;
+        assert_eq!(added.status, 201);
+        assert_eq!(begins().await, json!(media.join("c")));
+        fs::remove_dir_all(media.join("c")).unwrap();
+        assert_eq!(begins().await, "/");
         for n in 0..1001 {
             fs::create_dir(media.join(format!("b/{n:04}"))).unwrap();
         }

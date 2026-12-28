@@ -7,6 +7,9 @@
  */
 
 export type ListServerFoldersParams = {
-  /** The full path of a folder. Without it: `/`. */
+  /**
+   * The full path of a folder. Without it: the one around the folder of the newest library, because others are most
+   * often beside it, or `/` when there is none that can be read right now.
+   */
   path?: string;
 };

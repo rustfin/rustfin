@@ -7131,7 +7131,7 @@
           {
             "name": "path",
             "in": "query",
-            "description": "The full path of a folder. Without it: `/`.",
+            "description": "The full path of a folder. Without it: the one around the folder of the newest library, because others are most\noften beside it, or `/` when there is none that can be read right now.",
             "required": false,
             "schema": {
               "type": "string"
