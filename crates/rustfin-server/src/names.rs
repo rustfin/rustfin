@@ -224,12 +224,15 @@ const SUBTITLE_FOLDERS: [&str; 3] = ["sub", "subs", "subtitles"];
 /// Codes with three letters that count in the name of a file, beside those of languages that have one with two. There
 /// are thousands, and many are common words.
 const LONG_CODES: [&str; 7] = ["ast", "cmn", "fil", "gsw", "haw", "nds", "yue"];
+/// Which part of a series a film is.
+const ROMAN: [&str; 9] = ["II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
 
 /// For each file with subtitles the videos it belongs to, by their place in `videos`, and what its name says. All paths
 /// are without the folder of the library. `videos` are all in there, with what `read` says about each.
 ///
 /// It belongs to the video whose name it has, with more behind it: `Film (2010).en.srt`. When several fit, the longest
-/// name counts. Otherwise to all files of the film that is the only one in the folder, whatever it is called.
+/// name counts. Otherwise to all files of the film that is the only one in the folder, whatever it is called. From a
+/// folder for subtitles that is the folder above, but only when no film is in it: some keep films in one called `Sub`.
 pub fn subtitles(
     files: &[&Path],
     videos: &[(&Path, Option<Name>)],
@@ -240,14 +243,18 @@ pub fn subtitles(
         let folder = path.parent().unwrap_or(Path::new(""));
         inside.entry(folder).or_default().push(at);
     }
+    let videos_in = |folder: &Path| inside.get(folder).map_or(&[][..], Vec::as_slice);
+    let is_film = |at: &usize| videos[*at].1.is_some();
     let find = |file: &&Path| {
         let mut folder = file.parent().unwrap_or(Path::new(""));
         let name = folder.file_name().unwrap_or_default().to_string_lossy();
-        if SUBTITLE_FOLDERS.contains(&&*name.to_lowercase()) {
+        if SUBTITLE_FOLDERS.contains(&&*name.to_lowercase())
+            && !videos_in(folder).iter().any(is_film)
+        {
             folder = folder.parent().unwrap_or(folder);
         }
         let stem = |path: &Path| plain(&path.file_stem().unwrap_or_default().to_string_lossy());
-        let here = inside.get(folder).map_or(&[][..], Vec::as_slice);
+        let here = videos_in(folder);
         let file = stem(file);
         let fits = here.iter().filter_map(|at| {
             let rest = behind(&file, &stem(videos[*at].0))?;
@@ -258,11 +265,10 @@ pub fn subtitles(
         if let Some((least, _, beside)) = fits.iter().min_by_key(|(left, ..)| *left) {
             let same = fits.iter().filter(|(left, ..)| left == least);
             // Nobody sees the subtitles of a trailer.
-            let same = same.filter(|(_, at, _)| videos[*at].1.is_some());
+            let same = same.filter(|(_, at, _)| is_film(at));
             return (same.map(|(_, at, _)| *at).collect(), beside.clone());
         }
-        let films = here.iter().filter(|at| videos[**at].1.is_some());
-        let films: Vec<usize> = films.copied().collect();
+        let films: Vec<usize> = here.iter().copied().filter(is_film).collect();
         let film = |at: usize| {
             let name = videos[at].1.as_ref()?;
             Some((fold(&name.name), name.year, name.part))
@@ -290,12 +296,16 @@ fn behind<'a>(file: &'a str, video: &str) -> Option<&'a str> {
     (!rest.starts_with(char::is_alphanumeric)).then_some(rest)
 }
 
-/// What is behind the name of the video. None: that is only the start of another film's name, such as "Alien 3" or
-/// "Alien.Resurrection.1997" beside "Alien".
+/// What is behind the name of the video. None: that is only the start of another film's name, such as "Alien 3",
+/// "Rocky II" or "Alien.Resurrection.1997" beside "Alien" or "Rocky".
 fn read_rest(rest: &str) -> Option<Beside> {
     let first = rest.split(|c: char| !c.is_alphanumeric());
     let first = first.into_iter().find(|word| !word.is_empty());
-    let is_number = |word: &str| word.bytes().all(|c| c.is_ascii_digit());
+    let is_number = |word: &str| {
+        word.bytes().all(|c| c.is_ascii_digit())
+            // "vi" is most often Vietnamese.
+            || word != "vi" && ROMAN.contains(&&*word.to_ascii_uppercase())
+    };
     if first.is_some_and(is_number) || YEARS.is_match(rest) {
         return None;
     }
@@ -830,6 +840,10 @@ mod tests {
         ("Alien 3.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
         ("Alien.3.en.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
         ("Alien.Resurrection.1997.eng.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
+        ("Rocky II.srt", &["Rocky.mkv", "Other.mkv"], &[], ""),
+        ("rocky.ii.en.srt", &["Rocky.mkv", "Other.mkv"], &[], ""),
+        ("Rocky.VI.srt", &["Rocky.mkv", "Other.mkv"], &[], ""),
+        ("Rocky.vi.srt", &["Rocky.mkv", "Other.mkv"], &[0], "vi"),
         ("Alien Covenant.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
         ("Aliens.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
         ("English.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
@@ -862,6 +876,10 @@ mod tests {
         ("Film (2010)/subtitles/Film (2010).fr.srt", &["Film (2010)/Film (2010).mkv", "Film (2010)/Other.mkv"], &[0], "fr"),
         ("Sub/Film.nl.srt", &["Film.mkv", "Other.mkv"], &[0], "nl"),
         ("Subs/English.srt", &["Film.mkv", "Other.mkv"], &[], ""),
+        ("Subs/Film.en.srt", &["Film.mkv", "Subs/Film-trailer.mkv"], &[0], "en"),
+        // But a folder with that name can also have the films themselves in it.
+        ("Sub/Akira (1988).en.ass", &["Sub/Akira (1988).mkv"], &[0], "en"),
+        ("Sub/Akira (1988).en.ass", &["Akira (1988).mkv", "Sub/Akira (1988).mkv"], &[1], "en"),
         ("Film (2010)/Songs/English.srt", &["Film (2010)/Film (2010).mkv"], &[], ""),
     ];
 
