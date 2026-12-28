@@ -1948,10 +1948,11 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  *
  * **Carrying on.** Begin at `start_ms`, and send with `savePosition` where the person is.
  *
- * **Sound.** Without `sound`, the server picks one: the first in the person's language that is no commentary, and of
- * those one that the file itself prefers. When there is none in that language, the one that the file prefers, or else
- * the first, but a commentary only when there is nothing else. A server without FFmpeg can only play the first sound of
- * a film, so it picks as if the person had no language when theirs is another.
+ * **Sound.** Without `sound`, the server picks one: the first in the person's language, and of those one that the
+ * file itself prefers. When there is none in that language, the one that the file prefers, or else the first. A
+ * commentary, or a description for people who can't see, only when there is nothing else: the file marks it so, or its
+ * title says it in English. A server without FFmpeg can only play the first sound of a film, and only when the file
+ * prefers no other. So it picks as if the person had no language when theirs is another.
  *
  * To change the sound while the film plays, start another playback session with the `sound` that was picked, go on in
  * it at your own place and not at `start_ms`, and then stop the first. For that moment the server may convert more

@@ -4,8 +4,7 @@ use std::time::SystemTime;
 #[cfg(test)]
 use std::{
     sync::{
-        Arc,
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicI64, Ordering::SeqCst},
     },
     time::Duration,

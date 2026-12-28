@@ -28,17 +28,14 @@ pub async fn language(
     Ok(value.and_then(|value| languages::read(value.as_str()?)))
 }
 
-/// The sound for someone who wants to hear this language. A commentary only when there is nothing else.
+/// The sound for someone who wants to hear this language. A commentary, or a description for people who can't see, only
+/// when there is nothing else.
 pub fn sound<'a>(tracks: &'a Tracks, wanted: Option<&str>) -> Option<&'a Audio> {
     // The smallest is the best, and the first of those.
     tracks.audio.iter().min_by_key(|sound| {
-        let fits = wanted.filter(|_| !sound.is_commentary());
+        let fits = wanted.filter(|_| !sound.is_extra());
         let fits = fits.and_then(|wanted| languages::fit(sound.language().as_deref(), wanted));
-        (
-            sound.is_commentary(),
-            fits.unwrap_or(u8::MAX),
-            !sound.is_default,
-        )
+        (sound.is_extra(), fits.unwrap_or(u8::MAX), !sound.is_default)
     })
 }
 
@@ -90,6 +87,11 @@ mod tests {
             (vec!["eng commentary default", "ger"], Some("en"), Some(1)),
             (vec!["eng commentary", "ger"], None, Some(1)),
             (vec!["eng commentary", "eng"], Some("en"), Some(1)),
+            (vec!["eng (AD) default", "eng"], Some("en"), Some(1)),
+            (vec!["eng Audio Description", "ger"], Some("en"), Some(1)),
+            (vec!["eng Descriptive Audio", "ger"], None, Some(1)),
+            // "AD" only as a word.
+            (vec!["eng ADR", "eng"], Some("en"), Some(0)),
             // Unless there is nothing else. Then the language doesn't count.
             (
                 vec!["eng commentary", "ger commentary default"],
@@ -102,7 +104,7 @@ mod tests {
                 Audio {
                     index,
                     language,
-                    title: is("commentary").then(|| "Director's Commentary".to_owned()),
+                    title: text.split_once(' ').map(|(_, title)| title.to_owned()),
                     is_default: is("default"),
                     ..Audio::default()
                 }

@@ -22,7 +22,7 @@ const LONGEST_TEXT: usize = 200;
 const WANTED: &str = "format=format_name,duration\
     :stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,field_order,avg_frame_rate,\
 r_frame_rate,sample_aspect_ratio,color_transfer,color_primaries,color_space,channels\
-    :stream_disposition=default,forced,attached_pic,comment,hearing_impaired\
+    :stream_disposition=default,forced,attached_pic,comment,hearing_impaired,visual_impaired\
     :stream_tags=language,title\
     :stream_side_data=rotation,dv_profile";
 
@@ -120,6 +120,7 @@ struct Disposition {
     attached_pic: u8,
     comment: u8,
     hearing_impaired: u8,
+    visual_impaired: u8,
 }
 
 #[derive(Default, Deserialize)]
@@ -194,6 +195,7 @@ fn read(said: &[u8]) -> Option<Inside> {
                 title,
                 is_default,
                 is_commentary: stream.disposition.comment == 1,
+                is_description: stream.disposition.visual_impaired == 1,
             }),
             "subtitle" if tracks.subtitles.len() < MOST_TRACKS => {
                 tracks.subtitles.push(Subtitles {
@@ -259,6 +261,16 @@ impl Tracks {
         preferred.or(self.audio.first())
     }
 
+    pub fn is_main(&self, index: u32) -> bool {
+        self.sound().is_some_and(|main| main.index == index)
+    }
+
+    /// The one that is heard when a playback session has this number: the main one, if there is no such number since
+    /// the file was replaced by another version.
+    pub fn heard(&self, index: Option<u32>) -> Option<&Audio> {
+        self.numbered(index?).or(self.sound())
+    }
+
     /// The sound with this number in the file.
     pub fn numbered(&self, index: u32) -> Option<&Audio> {
         self.audio.iter().find(|sound| sound.index == index)
@@ -309,6 +321,8 @@ pub struct Audio {
     pub is_default: bool,
     /// The file marks it as one. Its title can say so too: ask `is_commentary()`.
     pub is_commentary: bool,
+    /// The same for one that also says what is to be seen, for people who can't see it: ask `is_extra()`.
+    pub is_description: bool,
 }
 
 impl Audio {
@@ -320,6 +334,21 @@ impl Audio {
     /// People talk about the film in it.
     pub fn is_commentary(&self) -> bool {
         self.is_commentary || says(self.title.as_deref(), "commentary")
+    }
+
+    /// Only for those who ask for it: a commentary, or a description for people who can't see the film.
+    pub fn is_extra(&self) -> bool {
+        let title = self.title.as_deref();
+        let has_ad = |title: &str| {
+            title
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == "AD")
+        };
+        self.is_commentary()
+            || self.is_description
+            || says(title, "audio description")
+            || says(title, "descriptive")
+            || title.is_some_and(has_ad)
     }
 }
 
@@ -426,14 +455,17 @@ mod tests {
             (Some("smpte2084"), Some("bt2020"), Some("bt2020nc")));
         assert!((video.frames_per_second.unwrap() - 23.976).abs() < 0.001);
         run_ffmpeg(&[
-            "-i", &path("film.mp4"), "-map", "0:a", "-map", "0:a:0", "-map", "0:s", "-map", "0:s", "-c:a", "copy", "-c:s", "srt",
+            "-i", &path("film.mp4"), "-map", "0:a", "-map", "0:a:0", "-map", "0:a:0", "-map", "0:s", "-map", "0:s", "-c:a", "copy", "-c:s", "srt",
             "-disposition:a:1", "comment", "-metadata:s:a:2", "title=The Director's COMMENTARY",
+            "-disposition:a:3", "visual_impaired",
             "-disposition:s:1", "hearing_impaired", &path("marks.mkv"),
         ]);
         let marks = look("marks.mkv").await.ok().unwrap().tracks;
         let is_commentary: Vec<_> = marks.audio.iter().map(Audio::is_commentary).collect();
         let is_for_deaf: Vec<_> = marks.subtitles.iter().map(Subtitles::is_for_deaf).collect();
-        assert_eq!((&*is_commentary, &*is_for_deaf), (&[false, true, true][..], &[false, true][..]));
+        assert_eq!((&*is_commentary, &*is_for_deaf), (&[false, true, true, false][..], &[false, true][..]));
+        let is_extra: Vec<_> = marks.audio.iter().map(Audio::is_extra).collect();
+        assert_eq!(is_extra, [false, true, true, true]);
         run_ffmpeg(&["-i", &path("film.mp4"), "-map", "0:a:0", "-c", "copy", &path("sound.m4v")]);
         let sound = look("sound.m4v").await.ok().unwrap().tracks;
         assert_eq!((sound.video.is_none(), sound.audio.len()), (true, 1));
