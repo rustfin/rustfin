@@ -479,7 +479,8 @@ async fn which(folder: &str) -> Option<(u64, u64)> {
     ask_disk(folder, LONGEST_READ, look).await?.ok()?.ok()?
 }
 
-/// The videos, the subtitles and the folders in one folder. It follows no link: what is inside the library is found without.
+/// The videos, the subtitles and the folders in one folder. It follows no link: what is inside the library is found
+/// without.
 fn read_folder(folder: &Path, own: &[PathBuf]) -> Walk {
     let mut found = Walk::default();
     if own.iter().any(|own| folder.starts_with(own)) {
@@ -656,11 +657,12 @@ async fn save_beside(
                 continue;
             }
             has_changed = true;
-            // It keeps its ID when only what is in it is new, for whoever is watching.
+            // It keeps its ID when only what is in it is new, for whoever is watching. An admin can have removed the
+            // library since, and the video with it.
             sqlx::query(
                 "INSERT INTO subtitle_files
                      (id, file_id, path, size, modified_at, language, title, is_forced, is_for_deaf)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM files WHERE id = ?2
                  ON CONFLICT (file_id, path) DO UPDATE SET size = excluded.size,
                      modified_at = excluded.modified_at, language = excluded.language, title = excluded.title,
                      is_forced = excluded.is_forced, is_for_deaf = excluded.is_for_deaf",
@@ -2132,6 +2134,19 @@ mod tests {
                 "Zulu (1964).en.srt | en",
             ]
         );
+
+        // An admin removes the library in the middle of a look.
+        let mut plan = Plan::new(Vec::new(), &[], false);
+        let file = SubtitleFile {
+            path: "film.srt".to_owned(),
+            size: 1,
+            modified_at: 1,
+            says: Beside::default(),
+        };
+        plan.beside.insert("film.mkv".to_owned(), vec![file]);
+        let removed = [("removed".to_owned(), "film.mkv".to_owned())];
+        let mut db = home.server.app.db.acquire().await.unwrap();
+        save_beside(&mut db, &plan, &removed).await.unwrap();
     }
 
     /// A film comes back, and a copy of it is somewhere else now. One of the two would lose its place.

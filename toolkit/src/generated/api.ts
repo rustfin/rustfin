@@ -1955,13 +1955,14 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  * the first.
  *
  * **Subtitles.** Those with the ID `3` are at `/s/{pass}/subtitles/3.vtt`, with the pass from `address`, for every
- * `kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a
- * place in milliseconds it begins there. The times always count from the start of the film. Of a film's own file it
- * sends the next 5 minutes at once, and the rest at 10 times the speed of the film. Ask for one at a time: a second
- * request with the same pass cuts off the answer to the first. An answer that is cut off, with an error of the
- * connection and not its end, isn't whole: ask again from the last line you have. A 404 can also mean that the server
- * can't read these subtitles, and a 503 that it sends too many right now. `subtitle` is the one to show at first: one in the person's language, a full one before one for the hard of hearing. When there is none,
- * a forced one in the language of the sound. A forced one is never picked because of the person's language.
+ * `kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a place
+ * in milliseconds it begins there. The times always count from the start of the film. Of a film's own file it sends
+ * the next 5 minutes at once, and the rest at 10 times the speed of the film. Ask for one at a time: a second request
+ * with the same pass cuts off the answer to the first. An answer that is cut off, with an error of the connection and
+ * not its end, isn't whole: ask again from the last line you have. A 404 can also mean that the server can't read
+ * these subtitles, and a 503 that it sends too many right now. `subtitle` is the one to show at first: one in the
+ * person's language, a full one before one for the hard of hearing. When there is none, a forced one in the language
+ * of the sound. A forced one is never picked because of the person's language.
  *
  * The person's languages are two of their own settings: `playback.sound_language` and
  * `playback.subtitle_language`, each a language such as `en`. When someone picks a sound or subtitles, save its
