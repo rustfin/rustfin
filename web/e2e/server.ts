@@ -60,6 +60,23 @@ export function runFfmpeg(...args: string[]) {
   if (status) throw new Error(`FFmpeg failed: ${stderr}`);
 }
 
+/**
+ * A film that no browser gets as it is: HEVC with AC-3 in an MKV. The picture is eight stripes, white for the
+ * ones of the second it belongs to as a binary number, the lowest on the left.
+ */
+export function filmToConvert(folder: string, seconds: number) {
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, "clock.mkv");
+  const clock = "geq=lum='if(mod(floor(T/pow(2,floor(X/20))),2),235,16)':cb=128:cr=128";
+  runFfmpeg(
+    ...["-f", "lavfi", "-i", `color=s=160x90:r=10:d=${seconds},format=yuv420p,${clock}`],
+    ...["-f", "lavfi", "-i", `sine=d=${seconds}`],
+    ...["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error"],
+    ...["-c:a", "ac3", "-ac", "2", path],
+  );
+  return path;
+}
+
 /** Where the server is for a browser that goes through `Server.proxy()`: on plain http://, and not this machine. */
 export const HOME = "http://192.168.1.2:8420";
 

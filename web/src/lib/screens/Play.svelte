@@ -2,11 +2,14 @@
 <script lang="ts">
   import { background, type PlaybackEnding, type PlaybackPass } from "@rustfin/toolkit";
   import { onMount, tick, untrack } from "svelte";
-  import { afterNavigate } from "$app/navigation";
+  import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
   import { goBack } from "../films/back.ts";
+  import { Places } from "../films/place.ts";
   import { isApple, Player } from "../films/player.ts";
+  import { Subtitles } from "../films/subtitles.ts";
+  import Tracks from "../films/Tracks.svelte";
   import { wall } from "../films/wall.svelte.ts";
   import { isTv } from "../layout.ts";
   import { refusalOf } from "../problem.ts";
@@ -14,6 +17,7 @@
 
   const id = page.params.id!;
   const why = $props.id();
+  const choices = `${why}-choices`;
   const film = new Loaded((options) => ask((client) => client.getTitle(id, options)));
   let name = $derived(
     (film.data ?? (film.problem ? undefined : wall.find(id)))?.name ?? m.films_title(),
@@ -21,7 +25,10 @@
 
   let video: HTMLVideoElement;
   let player: Player;
+  let subtitles: Subtitles;
   let playback = $state.raw<PlaybackPass>();
+  /** Of that playback session. */
+  let places: Places;
   let isReady = $state(false);
   let isPaused = $state(true);
   /** Why it doesn't play, and what the button does about it. */
@@ -34,35 +41,65 @@
   /** Goes up when the playback is let go of. What was asked for before that must not start it again. */
   let turn = 0;
   let isAsking = false;
-  /** The second it was at. A player that failed forgets it. */
-  let at = 0;
+  /** The second it is at, or begins at. A player that failed forgets it. None: where the server says. */
+  let at: number | undefined;
+  /** The player is there, so that what it says counts. Before that it can still say 0. */
+  let isThere = false;
+  /** It was there since this playback session began. */
+  let wasThere = false;
+  /** When the server was told last. */
+  let savedAt = 0;
   let triedAt = 0;
+  let fromStart = page.url.searchParams.get("from") === "start";
+
+  /** The sound that someone chose, until it is heard. */
+  let nextSound = $state<number>();
+  /** The ID of the subtitles that are shown. */
+  let subtitle = $state<string | null>(null);
+  /** Someone chose them in this film, also with another sound. */
+  let isChosen = false;
+  let trackProblem = $state("");
+  let hasChoice = $derived(
+    !!playback &&
+      (playback.sounds.length > 1 ||
+        playback.subtitles.length > 0 ||
+        playback.has_picture_subtitles),
+  );
+  /** One after the other, so that the last one stays. */
+  let keeping = Promise.resolve<unknown>(undefined);
 
   /** Trying again changes nothing about these. */
   const HOPELESS = ["not_found", "file_broken", "ffmpeg_missing"];
 
   onMount(() => {
     player = new Player(video, (code) => void (code ? notNow(code) : goOn()));
+    subtitles = new Subtitles(video, showSubtitles, () => void refused());
     void start();
     wake();
     return () => {
       clearTimeout(sleep);
-      player.close();
       end();
+      subtitles.close();
+      player.close();
     };
   });
 
   /**
-   * The film's page is one step back. Another one after this page would start the film again for whoever goes
-   * back from there.
+   * The film's page or the wall is one step back. Another one after this page would start the film again for whoever
+   * goes back from there.
    */
-  let isFromFilm = false;
+  let before = $state<string>();
   afterNavigate((come) => {
+    const from = come.from?.url.pathname;
+    // Only its own address got shorter: see below.
+    if (from === page.url.pathname) return;
     const isBackwards = come.type === "popstate" && come.delta < 0;
-    isFromFilm = come.from?.url.pathname === `/film/${id}` && !isBackwards;
+    before = [`/film/${id}`, "/"].find((path) => path === from && !isBackwards);
+    // Asked for once: whoever loads the page again goes on where they are.
+    if (fromStart) void goto(page.url.pathname, { replace: true, reset: false });
   });
 
-  const leave = (event: MouseEvent) => isFromFilm && goBack(event);
+  const leave = (event: MouseEvent) => before && goBack(event);
 
   function wake() {
     isAwake = true;
@@ -81,20 +118,29 @@
 
   /** Lets go of the playback session. Also while the tab closes. */
   function end() {
+    remember();
     turn += 1;
-    isAsking = false;
-    if (playback) giveBack(playback);
-    playback = undefined;
+    isAsking = isThere = false;
+    if (playback) void places.stop(wasThere ? at : undefined);
+    playback = nextSound = undefined;
   }
 
-  /** So the server stops converting. */
-  function giveBack({ id }: PlaybackPass) {
-    void refusalOf(() => ask((client) => client.stopPlayback(id, {}, { keepalive: true })));
+  /** What nobody waits for any more. */
+  const giveBack = (pass: PlaybackPass) => void new Places(pass).stop();
+
+  /** Goes on with a new playback session. */
+  function take(pass: PlaybackPass) {
+    places = new Places(pass);
+    wasThere = false;
+    at ??= pass.start_ms / 1000;
+    const isOffered = subtitle === null || pass.subtitles.some(({ id }) => id === subtitle);
+    if (!isChosen || !isOffered) subtitle = pass.subtitle ?? null;
   }
 
   /** Shows this in place of the film. */
   async function stop(message: string, button?: string, again?: () => unknown) {
-    isReady = false;
+    isReady = isThere = false;
+    subtitles.close();
     player.close();
     if (document.fullscreenElement) void document.exitFullscreen();
     stopped = { message, ...(button && again && { button, again }) };
@@ -104,10 +150,11 @@
 
   async function open(pass: PlaybackPass, wasPaused = false) {
     playback = pass;
-    isReady = false;
+    isReady = isThere = false;
     stopped = undefined;
+    subtitles.open(pass, subtitle);
     try {
-      if (await player.open(pass, at, wasPaused)) return;
+      if (await player.open(pass, at ?? 0, wasPaused)) return;
       end();
       await stop(m.play_old_browser());
     } catch {
@@ -121,11 +168,18 @@
     stopped = undefined;
     const mine = turn;
     const problem = await refusalOf(async () => {
-      const pass = await ask((client) => client.startPlayback({ title_id: id }));
+      const sound = playback?.sound;
+      const pass = await ask((client) =>
+        client.startPlayback({ title_id: id, from_start: fromStart, ...(sound != null && { sound }) }),
+      );
       if (mine !== turn) return giveBack(pass);
+      fromStart = false;
+      take(pass);
       await open(pass);
     });
     if (!problem || mine !== turn) return;
+    // The next try goes without the sound that was heard: the film may have another file by now.
+    playback = undefined;
     if (HOPELESS.includes(problem.code)) await stop(problem.message);
     else await stop(problem.message, m.try_again(), start);
   }
@@ -186,12 +240,102 @@
   function ready() {
     isReady = true;
     if (!isTv() && document.activeElement !== document.body) return;
+    // They are choosing a sound.
+    if (bar.querySelector(":popover-open")) return;
     // Nobody asked for a frame around the film. The TV layout shows it all the same.
     video.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
   }
 
   function remember() {
-    if (isReady) at = video.currentTime;
+    // A converted film says 0 until its first part is there.
+    if (isReady && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
+      isThere = wasThere = true;
+    if (isThere) at = video.currentTime;
+  }
+
+  /** Tells the server, so that this person can carry on here on any device. */
+  function save() {
+    remember();
+    if (!isThere || !playback) return;
+    savedAt = Date.now();
+    return places.save(at!);
+  }
+
+  function follow() {
+    remember();
+    if (!video.paused && Date.now() - savedAt >= 10_000) void save();
+  }
+
+  function jumped() {
+    void save();
+    subtitles.jumped();
+  }
+
+  const keep = (name: "sound" | "subtitle", language: string | null) => {
+    // Without it the choice still counts for this film.
+    keeping = keeping.then(() =>
+      refusalOf(() =>
+        ask((client) => client.changeMySettings({ [`playback.${name}_language`]: language })),
+      ),
+    );
+  };
+
+  async function chooseSound(index: number) {
+    const old = playback;
+    if (!old) return;
+    const mine = turn;
+    nextSound = index;
+    trackProblem = "";
+    if (index === old.sound) {
+      nextSound = undefined;
+      return;
+    }
+    const isWanted = () => mine === turn && nextSound === index;
+    const problem = await refusalOf(async () => {
+      // First: the new playback session doesn't count what is saved elsewhere after it began.
+      await save();
+      if (!isWanted()) return;
+      const pass = await ask((client) => client.startPlayback({ title_id: id, sound: index }));
+      if (!isWanted()) return giveBack(pass);
+      remember();
+      const wasPaused = !stopped && player.isPaused;
+      void places.stop();
+      // Whatever is asked about the old one doesn't count any more.
+      turn += 1;
+      isAsking = false;
+      nextSound = undefined;
+      take(pass);
+      const language = pass.sounds.find((sound) => sound.index === index)?.language;
+      if (language) keep("sound", language);
+      await open(pass, wasPaused);
+    });
+    if (!problem || !isWanted()) return;
+    nextSound = undefined;
+    trackProblem = problem.message;
+  }
+
+  /** Someone chose them, here or in the browser's own menu. */
+  function showSubtitles(chosen: string | null) {
+    subtitle = chosen;
+    isChosen = true;
+    trackProblem = "";
+    const track = playback?.subtitles.find(({ id }) => id === chosen);
+    // Whoever chose forced ones wants no full ones in the next film. The server shows forced ones by itself.
+    if (!track || track.is_forced) keep("subtitle", null);
+    else if (track.language) keep("subtitle", track.language);
+  }
+
+  /** The server doesn't send the subtitles: its pass has ended, or it can't read them. */
+  async function refused() {
+    if (!playback) return;
+    const [mine, { id }] = [turn, playback];
+    let ended: PlaybackEnding | null | undefined;
+    const problem = await refusalOf(
+      async () => ({ ended } = await ask((client) => client.getPlayback(id))),
+    );
+    if (mine !== turn) return;
+    if (ended || problem?.code === "not_found") return goOn();
+    if (!problem) trackProblem = m.tracks_unreadable();
   }
 
   function flip() {
@@ -240,7 +384,8 @@
   }
 
   function leaveBar(event: KeyboardEvent) {
-    if (!isTv() || event.key !== "ArrowDown") return;
+    // Below a button is also what it opened.
+    if (!isTv() || event.key !== "ArrowDown" || bar.querySelector(":popover-open")) return;
     event.preventDefault();
     event.stopPropagation();
     video.focus();
@@ -253,7 +398,12 @@
   onpointerdown={wake}
   onkeydowncapture={wake}
   onpagehide={() => end()}
-  onpageshow={({ persisted }) => persisted && void start()}
+  onpageshow={({ persisted }) => {
+    if (!persisted) return;
+    // They may have gone on elsewhere since.
+    at = undefined;
+    void start();
+  }}
 />
 
 <main class={{ isAsleep: !isAwake && !isPaused && !stopped, isApple }}>
@@ -268,9 +418,26 @@
     onkeydown={leaveBar}
   >
     {@render back()}
+    {#if playback && hasChoice}
+      <button class="quiet" type="button" popovertarget={choices}>{m.play_tracks()}</button>
+      <div class="opened" id={choices} popover="auto" role="group" aria-label={m.play_tracks()}>
+        <Tracks
+          {playback}
+          sound={nextSound ?? playback.sound}
+          isChanging={nextSound !== undefined}
+          {subtitle}
+          problem={trackProblem}
+          onsound={(index) => void chooseSound(index)}
+          onsubtitle={(chosen) => {
+            showSubtitles(chosen);
+            subtitles.choose(chosen);
+          }}
+        />
+      </div>
+    {/if}
     {#if playback?.reasons.length}
       <button class="quiet" type="button" popovertarget={why}>{m.play_why()}</button>
-      <div class="why" id={why} popover="auto">
+      <div class="opened why" id={why} popover="auto">
         <p>{m.play_why_text()}</p>
         <ul>
           {#each playback.reasons as { message }, i (i)}<li>{message}</li>{/each}
@@ -279,7 +446,7 @@
     {/if}
   </div>
   <div class="screen" role="presentation" onkeydowncapture={press} onkeyupcapture={press}>
-    <!-- svelte-ignore a11y_media_has_caption (subtitles come with the next piece) -->
+    <!-- svelte-ignore a11y_media_has_caption (subtitles.ts adds those that the film has) -->
     <video
       bind:this={video}
       controls
@@ -289,11 +456,17 @@
       onfocus={() => (isAtButton = false)}
       onpointerdown={() => (isAtButton = false)}
       onloadedmetadata={ready}
-      ontimeupdate={remember}
+      onloadeddata={() => subtitles.start(at ?? 0)}
+      ontimeupdate={follow}
       onseeking={remember}
-      onemptied={() => (isReady = false)}
+      onseeked={jumped}
+      onended={() => void save()}
+      onemptied={() => (isReady = isThere = false)}
       onplay={() => (isPaused = false)}
-      onpause={() => (isPaused = true)}
+      onpause={() => {
+        isPaused = true;
+        void save();
+      }}
       onerror={() => void goOn()}
     ></video>
     {#if stopped}
@@ -313,7 +486,7 @@
 </main>
 
 {#snippet back()}
-  <a class="quiet" href="/film/{id}" data-sveltekit-replacestate onclick={leave}>{m.play_back()}</a>
+  <a class="quiet" href={before ?? `/film/${id}`} data-sveltekit-replacestate onclick={leave}>{m.play_back()}</a>
 {/snippet}
 
 <style>
@@ -332,14 +505,21 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--rf-space-s) var(--rf-space-m);
-    justify-content: space-between;
     padding: var(--rf-space-s) var(--rf-edge-x);
     pointer-events: none;
     transition: opacity 0.2s;
   }
 
+  .bar a.quiet {
+    margin-right: auto;
+  }
+
   .isApple .bar {
     justify-content: center;
+
+    a.quiet {
+      margin-right: 0;
+    }
   }
 
   /* Dark behind the words, or they would be lost on a bright film. */
@@ -397,12 +577,15 @@
     pointer-events: none;
   }
 
-  .why {
+  .opened {
     position: fixed;
     inset: calc(var(--rf-target) + 2 * var(--rf-space-s)) var(--rf-edge-x) auto auto;
     width: min(100% - 2 * var(--rf-edge-x), var(--rf-form-width));
+    max-height: calc(100% - var(--rf-target) - 3 * var(--rf-space-s));
     padding: var(--rf-space-m);
     margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     color: inherit;
     pointer-events: auto;
     background: var(--rf-raised);

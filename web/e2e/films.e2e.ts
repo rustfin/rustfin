@@ -21,6 +21,7 @@ import {
   expectAccessible,
   ffmpeg,
   field,
+  filmToConvert,
   hold,
   noteAnswers,
   otherPage,
@@ -39,7 +40,8 @@ import {
 } from "./server.ts";
 
 const link = (page: Page, name: string | RegExp) => page.getByRole("link", { name });
-const films = (page: Page) => page.getByRole("listitem").getByRole("link");
+/** On the wall. The row of films that someone started is above it. */
+const films = (page: Page) => page.locator("main > ul").getByRole("link");
 const menu = (page: Page) => page.getByRole("button", { name: "Menu" });
 const video = (page: Page) => page.locator("video");
 const position = (page: Page) => page.evaluate(() => Math.round(scrollY));
@@ -998,7 +1000,7 @@ test("a film plays as it is, jumps, and is stopped when someone leaves", async (
   const { width, height } = page.viewportSize()!;
   expect(await video(page).boundingBox()).toEqual({ x: 0, y: 0, width, height });
   await back.click();
-  await expect(link(page, "Play")).toBeFocused();
+  await expect(link(page, /^Carry on at 0:4\d$/)).toBeFocused();
   await expect.poll(playing).toEqual([]);
 
   // Going back from there leads to the wall, and starts nothing again.
@@ -1170,23 +1172,6 @@ test("a film that can't start says why, and leads back", async ({ page, own }) =
   await button(page, "Try again").click();
   await canPlay(page);
 });
-
-/**
- * A film that no browser gets as it is: HEVC with AC-3 in an MKV. The picture is eight stripes, white for the
- * ones of the second it belongs to as a binary number, the lowest on the left.
- */
-function filmToConvert(folder: string, seconds: number) {
-  mkdirSync(folder, { recursive: true });
-  const path = join(folder, "clock.mkv");
-  const clock = "geq=lum='if(mod(floor(T/pow(2,floor(X/20))),2),235,16)':cb=128:cr=128";
-  runFfmpeg(
-    ...["-f", "lavfi", "-i", `color=s=160x90:r=10:d=${seconds},format=yuv420p,${clock}`],
-    ...["-f", "lavfi", "-i", `sine=d=${seconds}`],
-    ...["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error"],
-    ...["-c:a", "ac3", "-ac", "2", path],
-  );
-  return path;
-}
 
 /** The second that is in the picture right now, and the one that the player says. */
 const seconds = (page: Page) =>
