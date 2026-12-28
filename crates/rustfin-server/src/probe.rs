@@ -23,7 +23,7 @@ const WANTED: &str = "format=format_name,duration\
     :stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,field_order,avg_frame_rate,\
 r_frame_rate,sample_aspect_ratio,color_transfer,color_primaries,color_space,channels\
     :stream_disposition=default,forced,attached_pic,comment,hearing_impaired,visual_impaired\
-    :stream_tags=language,title\
+    :stream_tags=language,title,name\
     :stream_side_data=rotation,dv_profile";
 
 /// What was found in a file.
@@ -128,6 +128,8 @@ struct Disposition {
 struct Tags {
     language: Option<String>,
     title: Option<String>,
+    /// The title in an MP4.
+    name: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -146,7 +148,7 @@ fn read(said: &[u8]) -> Option<Inside> {
         let is_default = stream.disposition.default == 1;
         let codec = short(stream.codec_name).unwrap_or_else(|| "unknown".to_owned());
         let language = short(stream.tags.language).filter(|language| language != "und");
-        let title = short(stream.tags.title);
+        let title = short(stream.tags.title.or(stream.tags.name));
         // A cover doesn't always say that it is one. Only when there is nothing else, it can be an old camera's film.
         let is_moving = !["mjpeg", "png", "bmp", "gif", "webp"].contains(&&*codec);
         let rank = (is_moving, is_default);
@@ -415,7 +417,7 @@ mod tests {
             "-filter:v:1", "setfield=tff,setsar=64/45", "-c:v:1", "libx264", "-preset", "ultrafast", "-flags:v:1", "+ildct+ilme",
             "-profile:v:1", "main", "-level:v:1", "4.1", "-pix_fmt:v:1", "yuv420p",
             "-c:a:0", "aac", "-ac:a:0", "2", "-c:a:1", "ac3", "-ac:a:1", "6", "-c:s", "mov_text",
-            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=deu",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=deu", "-metadata:s:a:1", "title=Ton",
             "-disposition:a:0", "0", "-disposition:a:1", "default", "-disposition:s:0", "forced", &path("film.mp4"),
         ]);
         let look = async |name: &str| {
@@ -433,7 +435,7 @@ mod tests {
         let audio: Vec<_> = film.tracks.audio.iter()
             .map(|is| (&*is.codec, is.channels, is.language.as_deref(), is.title.as_deref(), is.is_default)).collect();
         assert_eq!(audio, [
-            ("aac", 2, Some("eng"), None, false), ("ac3", 6, Some("deu"), None, true),
+            ("aac", 2, Some("eng"), None, false), ("ac3", 6, Some("deu"), Some("Ton"), true),
         ]);
         let subtitles = &film.tracks.subtitles[0];
         assert_eq!((&*subtitles.codec, subtitles.is_forced), ("mov_text", true));
