@@ -1,7 +1,9 @@
 <!-- The form for a new library, and for the name and folders of one that is there. -->
 <script lang="ts">
-  import type { LibraryDetails } from "@rustfin/toolkit";
+  import type { Library, LibraryDetails, LibraryKind } from "@rustfin/toolkit";
+  import { untrack } from "svelte";
   import { m } from "#messages";
+  import Choice from "../Choice.svelte";
   import Field from "../Field.svelte";
   import Form from "../Form.svelte";
   import { ifStillOpen } from "../form.ts";
@@ -12,20 +14,27 @@
   type Props = {
     /** The one to change. None: a new one. */
     library?: LibraryDetails;
-    /** The name that is there already, to change or keep. */
-    suggested?: string;
+    /** Then a name is there already, to change or keep. */
+    isFirst?: boolean;
     onsaved: () => Promise<unknown>;
-    /** With the name of the library, once that is saved. */
-    close: (saved?: string) => unknown;
+    /** With the library, once that is saved. */
+    close: (saved?: Library) => unknown;
   };
-  let { library, suggested = "", onsaved, close }: Props = $props();
+  let { library, isFirst = false, onsaved, close }: Props = $props();
 
   const id = $props.id();
-  const closeSaved = ifStillOpen((name: string) => close(name));
+  const closeSaved = ifStillOpen((saved: Library) => close(saved));
   // svelte-ignore state_referenced_locally (typing must not be lost when the library is loaded again)
   const nameBefore = library?.name ?? "";
+  const KINDS: Record<LibraryKind, string> = { films: m.films_title(), series: m.films_series() };
+  // Chosen beforehand, because most people begin with these.
+  let kind = $state<LibraryKind>("films");
   // svelte-ignore state_referenced_locally (as above)
-  let name = $state(nameBefore || suggested);
+  let name = $state(isFirst ? KINDS.films : nameBefore);
+  $effect(() => {
+    const suggested = KINDS[kind];
+    if (isFirst && untrack(() => Object.values(KINDS).includes(name))) name = suggested;
+  });
   // Only what was changed here, or saving would take back what another admin does in the meantime.
   let added = $state<string[]>([]);
   let leftOut = $state<string[]>([]);
@@ -65,9 +74,9 @@
     const refusal = await refusalOf(async () => {
       const saved = library
         ? await ask((client) => client.changeLibrary(library.id, changed))
-        : await ask((client) => client.addLibrary({ name, folders, kind: "films" }));
+        : await ask((client) => client.addLibrary({ name, folders, kind }));
       await onsaved();
-      await closeSaved(saved.name);
+      await closeSaved(saved);
     });
     if (!refusal) return;
     // Which of the folders it is about.
@@ -84,6 +93,15 @@
   {send}
   oncancel={() => close()}
 >
+  {#if !library}
+    <Choice
+      name="kind"
+      label={m.library_kind()}
+      hint={m.library_kind_hint()}
+      options={Object.entries(KINDS).map(([value, label]) => ({ value, label }))}
+      bind:value={kind}
+    />
+  {/if}
   <Field name="name" label={m.name()} hint={m.library_name_hint()} autocomplete="off" bind:value={name} />
   <div class="folders" role="group" aria-labelledby={id}>
     <p {id}><strong>{m.library_folders()}</strong></p>

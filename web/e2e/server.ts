@@ -50,6 +50,17 @@ export type Film = {
   backdrop?: string;
 };
 
+/** An episode for `Server.addSeries`. */
+export type Episode = Pick<Film, "seconds" | "file" | "description"> & {
+  /** Its picture. */
+  still?: string;
+};
+
+/** What would come from TMDb about a series. */
+export type AboutSeries = Pick<Film, "year" | "age" | "description" | "poster" | "backdrop"> & {
+  lastYear?: number;
+};
+
 const HAVE_PICTURES = `SELECT count(*) AS count FROM titles
   WHERE library_id = ? AND poster IS NOT NULL AND backdrop IS NOT NULL`;
 
@@ -282,6 +293,84 @@ export class Server {
     return ids;
   }
 
+  /**
+   * Adds a library with these episodes, called as `Comet/Season 1/Comet S01E02 - Its name.mp4`, and returns the IDs:
+   * of an episode by that, of a season by `Comet/Season 1`, and of a series by `Comet`. A video without a number is
+   * one of the "Other videos". `about` is by the name of a series.
+   */
+  // ponytail: the server only looks for films so far. So it looks at the files as if they were some, and what is known
+  // about them is written by hand. Once it finds series, only the pictures and what TMDb would say are left to write.
+  async addSeries(
+    app: Client,
+    library: string,
+    episodes: Record<string, Episode>,
+    about: Record<string, AboutSeries> = {},
+  ) {
+    const folder = this.#newFolder();
+    for (const [name, episode] of Object.entries(episodes)) {
+      const path = join(folder, name);
+      mkdirSync(join(path, ".."), { recursive: true });
+      copyFileSync(episode.file ?? this.#video(episode.seconds ?? 8), path);
+      utimesSync(path, 1_600_000_000, 1_600_000_000);
+    }
+    const added = await app.addLibrary({ name: library, kind: "films", folders: [folder] });
+    if (added.status !== 201) throw new Error(`refused: ${added.data.error}`);
+    const { id } = added.data;
+    // With their pictures, or it would still be at that below.
+    const isDone = `SELECT count(*) AS count FROM files JOIN titles ON titles.id = title_id
+      WHERE files.library_id = ? AND poster IS NOT NULL AND backdrop IS NOT NULL`;
+    await expect
+      .poll(() => this.change((db) => db.query(isDone).get(id)), { timeout: 60_000 })
+      .toEqual({ count: Object.keys(episodes).length });
+
+    const ids: Record<string, string> = {};
+    this.change((db) => {
+      db.run("UPDATE libraries SET kind = 'series' WHERE id = ?", [id]);
+      const add = db.prepare(
+        `INSERT INTO titles (id, library_id, kind, name, series_id, season, episode, last_episode, sort_name,
+           search_name, key, added_at, year, last_year, age_rating, description)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, lower(?4), lower(?4), ?1, 0, ?9, ?10, ?11, ?12)`,
+      );
+      const none = [null, null, null, null];
+      for (const [path, episode] of Object.entries(episodes)) {
+        const [series, file] = [path.split("/")[0]!, path.split("/").at(-1)!.replace(/\.\w+$/, "")];
+        const said = /S(\d+)E(\d+)(?:E(\d+))?(?: - (.+))?$/.exec(file);
+        const [season, first, last] = said
+          ? [Number(said[1]), Number(said[2]), Number(said[3] ?? said[2])]
+          : [null, null, null];
+        const { year = null, lastYear = null, age = null, description = null } = about[series] ?? {};
+        if (!ids[series]) {
+          ids[series] = crypto.randomUUID();
+          const known = [year, lastYear, age, description];
+          add.run(ids[series], id, "series", series, null, null, null, null, ...known);
+        }
+        const part = path.split("/").slice(0, -1).join("/");
+        const key = part === series ? `${series}/${season ?? "Other videos"}` : part;
+        if (!ids[key]) {
+          ids[key] = crypto.randomUUID();
+          add.run(ids[key], id, "season", "", ids[series], season, null, null, ...none);
+        }
+        const name = said ? (said[4] ?? "") : file;
+        ids[path] = crypto.randomUUID();
+        const text = episode.description ?? null;
+        add.run(ids[path], id, "episode", name, ids[series], season, first, last, null, null, null, text);
+        db.run("UPDATE files SET title_id = ? WHERE library_id = ? AND path = ?", [
+          ids[path],
+          id,
+          join(folder, path),
+        ]);
+      }
+      db.run("DELETE FROM titles WHERE library_id = ? AND kind = 'film'", [id]);
+    });
+    for (const [path, { still }] of Object.entries(episodes))
+      if (still) this.#addPicture(ids[path]!, "still", still, [300]);
+    for (const [series, { poster, backdrop }] of Object.entries(about)) {
+      if (poster) this.#addPicture(ids[series]!, "poster", poster, [342, 780]);
+      if (backdrop) this.#addPicture(ids[series]!, "backdrop", backdrop, [1280]);
+    }
+    return ids;
+  }
+
   /** Makes each one once. */
   #video(seconds: number) {
     const path = join(this.#folder, `${seconds}.mp4`);
@@ -294,7 +383,7 @@ export class Server {
     return path;
   }
 
-  #addPicture(id: string, name: "poster" | "backdrop", from: string, widths: number[]) {
+  #addPicture(id: string, name: "poster" | "backdrop" | "still", from: string, widths: number[]) {
     const folder = join(this.#folder, "cache/pictures", id);
     mkdirSync(folder, { recursive: true });
     const shape = name === "poster" ? "3/2" : "9/16";
@@ -518,7 +607,7 @@ export async function reachedByArrows(page: Page) {
 }
 
 /** Holds back every answer from this address until the returned function is called. */
-export async function hold(page: Page, address: string) {
+export async function hold(page: Page, address: string | RegExp) {
   let free = () => {};
   const held = new Promise<void>((resolve) => (free = resolve));
   await page.route(address, async (route) => {

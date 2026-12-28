@@ -6,6 +6,7 @@
 
   type Props = {
     playback: PlaybackPass;
+    kind: "film" | "episode";
     /** What is heard, or will be in a moment. */
     sound: number | null | undefined;
     /** Another sound is on its way. */
@@ -15,7 +16,7 @@
     onsound: (index: number) => void;
     onsubtitle: (id: string | null) => void;
   };
-  let { playback, sound, isChanging, subtitle, problem, onsound, onsubtitle }: Props = $props();
+  let { playback, kind, sound, isChanging, subtitle, problem, onsound, onsubtitle }: Props = $props();
 
   const name = $props.id();
   let sounds = $derived(wordsOf(playback.sounds));
@@ -63,7 +64,7 @@
     {/each}
   </fieldset>
 {:else if playback.has_picture_subtitles}
-  <p>{m.tracks_pictures()}</p>
+  <p>{m.tracks_pictures({ kind })}</p>
 {/if}
 <!-- Always there: a screen reader only reads what appears in a place it knows. -->
 <p class="hint" role="status">{isChanging ? m.tracks_changing() : ""}</p>

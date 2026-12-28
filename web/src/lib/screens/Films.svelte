@@ -1,4 +1,4 @@
-<!-- The start page: the films someone started, the wall of all films, and the field to search it. -->
+<!-- The start page: what someone started, the wall of all films or series, and the field to search it. -->
 <script lang="ts">
   import { background, type LibraryDetails } from "@rustfin/toolkit";
   import { tick, untrack } from "svelte";
@@ -9,17 +9,22 @@
   import { started } from "../films/started.svelte.ts";
   import Tile from "../films/Tile.svelte";
   import { wall } from "../films/wall.svelte.ts";
+  import { WHAT, whatOf } from "../films/words.ts";
   import Frame from "../Frame.svelte";
   import { isTv } from "../layout.ts";
   import AddLibrary from "../libraries/AddLibrary.svelte";
   import Moving from "../Moving.svelte";
   import Notice from "../Notice.svelte";
   import { ask, Loaded, session } from "../session.svelte.ts";
+  import Tabs from "../Tabs.svelte";
   import TopBar from "../TopBar.svelte";
   import TryAgain from "../TryAgain.svelte";
 
   /** The search is in the address, so it is still there on the way back. */
   const asked = () => page.url.searchParams.get("search") ?? "";
+  /** So is which of the two they look at. Whoever has only one of them sees that. */
+  const askedKind = (): "film" | "series" =>
+    page.url.searchParams.get("kind") === "series" ? "series" : "film";
   let text = $state(asked());
   let field = $state<HTMLInputElement>();
   let typing: ReturnType<typeof setTimeout> | undefined;
@@ -50,9 +55,18 @@
   });
 
   $effect(() => {
-    const [search, version] = [asked(), session.titlesVersion];
-    if (me) untrack(() => wall.open(search, version, started.isComing));
+    const [search, kind, version] = [asked(), askedKind(), session.titlesVersion] as const;
+    if (me) untrack(() => wall.open(search, kind, version, started.isComing));
   });
+
+  /** What they have, or will have once the server has looked through the libraries. */
+  let what = $derived.by(() => {
+    if (wall.kinds?.length) return whatOf(wall.kinds);
+    const libraryKinds = libraries.data?.map(({ kind }) => (kind === "series" ? kind : "film"));
+    return whatOf(libraryKinds?.length ? libraryKinds : [askedKind()]);
+  });
+  let hasTabs = $derived(what === "both" && !!wall.kind);
+  let heading = $derived(WHAT[wall.search ? what : whatOf([wall.kind ?? askedKind()])]());
 
   const rowName = $props.id();
   let row = $derived((!asked() && !wall.search && started.titles) || []);
@@ -67,11 +81,11 @@
     const search = text.trim();
     if (search === asked()) return;
     scrollTo(0, 0);
+    const wanted = new URLSearchParams(page.url.search);
+    if (search) wanted.set("search", search);
+    else wanted.delete("search");
     // In place of the one before: nobody wants to go back letter by letter.
-    void goto(search ? `/?search=${encodeURIComponent(search)}` : "/", {
-      replace: true,
-      reset: false,
-    });
+    void goto(wanted.size ? `/?${wanted}` : "/", { replace: true, reset: false });
   }
 
   function submit(event: SubmitEvent) {
@@ -130,7 +144,7 @@
   }
 
   $effect(() => {
-    void [wall.titles, row];
+    void [wall.titles, row, hasTabs];
     untrack(measure);
   });
 
@@ -231,21 +245,21 @@
   let empty = $derived.by(() => {
     if (!isEmpty || wall.problem) return;
     if (wall.search) {
-      return { title: m.films_none(), text: m.films_none_text({ search: wall.search }) };
+      return { title: m.films_none(), text: m.films_none_text({ search: wall.search, what }) };
     }
-    if (me?.role !== "admin") return { title: m.films_nothing(), text: m.films_nothing_text() };
+    if (me?.role !== "admin") return { title: m.films_nothing({ what }), text: m.films_nothing_text() };
     if (!libraries.data) return libraries.problem && { problem: libraries.problem };
-    if (looking) return { title: m.films_looking_title(), text: looking, isMoving: true };
+    if (looking) return { title: m.films_looking_title({ what }), text: looking, isMoving: true };
     if (libraries.data.length) {
-      const text = isLeftOut ? m.films_left_out() : m.films_not_found();
-      return { title: m.films_nothing(), text, link: m.films_go_libraries() };
+      const text = isLeftOut ? m.films_left_out() : m.films_not_found({ what });
+      return { title: m.films_nothing({ what }), text, link: m.films_go_libraries() };
     }
     return { title: m.films_start(), text: m.films_start_text(), isNew: true };
   });
 
   let isAdding = $state(false);
 
-  /** The films come in here. But without a key they have no posters, and the page that asks for one is another. */
+  /** What is in it comes in here. But without a key they have no posters, and the page that asks for one is another. */
   async function added() {
     // A phone moves the page up for its keyboard, and leaves it there.
     scrollTo(0, 0);
@@ -256,15 +270,15 @@
 
 <svelte:window onscroll={scroll} />
 
-<Frame title={m.films_title()} isFull>
+<Frame title={heading} isFull>
   {#snippet bar()}
     <TopBar isSticky note={isLeftOut ? m.libraries_note() : ""}>
       <form role="search" onsubmit={submit}>
         <input
           type="search"
           name="search"
-          placeholder={m.films_search()}
-          aria-label={m.films_search()}
+          placeholder={m.films_search({ what: wall.kinds ? what : "both" })}
+          aria-label={m.films_search({ what: wall.kinds ? what : "both" })}
           autocomplete="off"
           autocapitalize="none"
           spellcheck="false"
@@ -284,7 +298,7 @@
   {#if !me}
     <!-- Nobody is picked, or for the moment it takes to go to the sign-in page. -->
     <div class="empty">
-      <h1>{m.films_title()}</h1>
+      <h1>{heading}</h1>
       {#if session.me?.household}
         <p>{m.account_who_household({ name: session.me.household.name })}</p>
       {/if}
@@ -300,14 +314,14 @@
       {#if empty.isNew}
         <button type="button" onclick={() => (isAdding = true)}>{m.library_add()}</button>
       {/if}
-      {#if wall.search}<a class="quiet" href="/">{m.films_all()}</a>{/if}
+      {#if wall.search}<a class="quiet" href="/">{m.films_all({ what })}</a>{/if}
     </div>
   {:else if wall.problem && wall.titles.length === 0}
     {@render failed(wall.problem.message, () => wall.again())}
   {:else}
-    <h1 class="unseen">{m.films_title()}</h1>
+    <h1 class="unseen">{heading}</h1>
     <p class="unseen" role="status">
-      {wall.search && wall.next === null ? m.films_count({ count: wall.titles.length }) : ""}
+      {wall.search && wall.next === null ? m.films_count({ count: wall.titles.length, what }) : ""}
     </p>
     <!-- Safari takes a list without marks for no list. -->
     {#if row.length}
@@ -315,7 +329,8 @@
         <h2 id={rowName}>{m.films_continue()}</h2>
         <!-- svelte-ignore a11y_no_redundant_roles -->
         <ul class="row" role="list">
-          {#each row as progress, i (progress.title.id)}
+          <!-- A series stays the same tile when its next episode takes the place of the one before. -->
+          {#each row as progress, i (progress.title.in_series?.series_id ?? progress.title.id)}
             <Tile
               title={progress.title}
               {progress}
@@ -325,7 +340,20 @@
           {/each}
         </ul>
       </section>
-      <h2>{m.films_everything()}</h2>
+    {/if}
+    {#if hasTabs}
+      <div class="tabs">
+        <Tabs
+          label={m.films_kinds()}
+          tabs={(["film", "series"] as const).map((kind) => ({
+            name: WHAT[kind](),
+            address: `/?kind=${kind}`,
+            isOpen: wall.kind === kind,
+          }))}
+        />
+      </div>
+    {:else if row.length}
+      <h2>{m.films_everything({ what })}</h2>
     {/if}
     <!-- svelte-ignore a11y_no_redundant_roles -->
     <ul
@@ -363,7 +391,7 @@
 
 {#snippet failed(message: string, again: () => Promise<void>)}
   <div class="empty">
-    <h1>{m.films_problem()}</h1>
+    <h1>{m.films_problem({ what })}</h1>
     <TryAgain {message} {again} />
   </div>
 {/snippet}
@@ -371,6 +399,11 @@
 <style>
   section {
     gap: var(--rf-space-s);
+    margin-top: var(--rf-space-m);
+    overflow-anchor: none;
+  }
+
+  .tabs {
     margin-top: var(--rf-space-m);
     overflow-anchor: none;
   }

@@ -57,7 +57,7 @@
   bind:isOpen={isAdding}
   isFirst={libraries.data?.length === 0}
   onsaved={() => libraries.load()}
-  onadded={(name) => (said = m.library_added({ name }))}
+  onadded={({ name, kind }) => (said = m.library_added({ name, kind }))}
 />
 
 <style>

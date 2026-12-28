@@ -13,6 +13,7 @@ const screens = {
   "outside-check": () => import("./screens/OutsideCheck.svelte"),
   play: () => import("./screens/Play.svelte"),
   restore: () => import("./screens/Restore.svelte"),
+  series: () => import("./screens/Series.svelte"),
   "set-password": () => import("./screens/SetPassword.svelte"),
   "set-up": () => import("./screens/SetUp.svelte"),
   "sign-in": () => import("./screens/SignIn.svelte"),

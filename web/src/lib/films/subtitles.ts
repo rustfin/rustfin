@@ -49,8 +49,19 @@ export class Subtitles {
     );
   }
 
-  #track({ id, is_for_deaf, language }: Subtitle, label: string) {
-    const key = JSON.stringify([id, is_for_deaf, language, label]);
+  /** Another film or episode plays in the same player from now on. Its subtitles can have the same names. */
+  forget() {
+    this.close();
+    for (const track of this.#tracks.values()) {
+      // The lines of one that is off can't be reached.
+      track.mode = "hidden";
+      for (const cue of [...track.cues!]) track.removeCue(cue);
+      track.mode = "disabled";
+    }
+  }
+
+  #track({ is_for_deaf, language }: Subtitle, label: string) {
+    const key = JSON.stringify([is_for_deaf, language, label]);
     let track = this.#tracks.get(key);
     if (!track) {
       track = this.#video.addTextTrack(is_for_deaf ? "captions" : "subtitles", label, language ?? "");
