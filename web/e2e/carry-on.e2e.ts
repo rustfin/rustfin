@@ -168,6 +168,12 @@ test("the server hears one place at a time, none twice, and none before the play
   await link(page, /Carry on/).click();
   await canPlay(page);
   await pause(page);
+  // The one of the pause is over then.
+  const settled = page.waitForResponse(
+    (answer) => answer.url().endsWith("/position") && !!answer.request().postData()?.includes("35000"),
+  );
+  await jump(page, 35);
+  await settled;
   const free = await hold(page, "**/position");
   const first = page.waitForRequest("**/position");
   await jump(page, 40.5);
