@@ -8,7 +8,7 @@
 import type { TmdbProblem } from './tmdbProblem';
 
 /**
- * Whether films get their information from TMDb.
+ * Whether films and series get their information from TMDb.
  */
 export interface Tmdb {
   has_key: boolean;

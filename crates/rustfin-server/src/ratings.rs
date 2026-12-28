@@ -1,4 +1,4 @@
-//! Age ratings: from what each country prints on a film to an age from 0 to 18.
+//! Age ratings: from what each country prints on a film, or shows with a series, to an age from 0 to 18.
 
 /// Where people look when the owner's own country says nothing.
 const ELSEWHERE: &str = "US";
@@ -56,6 +56,34 @@ const SYSTEMS: [(&str, Ages); 17] = [
     ("JP", &[("G", 0), ("PG12", 12), ("R15+", 15), ("R18+", 18)]),
 ];
 
+/// The same for series, which many countries rate in another way. Ages as in TMDb's own list of ratings
+/// (`/3/certification/tv/list`) and <https://en.wikipedia.org/wiki/Television_content_rating_system>, and for the
+/// United States as in <https://en.wikipedia.org/wiki/TV_Parental_Guidelines>. All read on 2026-12-28.
+#[rustfmt::skip]
+const SERIES: [(&str, Ages); 8] = [
+    // TV Parental Guidelines. TV-Y is for all children, and FV only says that the violence is fantasy.
+    ("US", &[("TV-Y", 0), ("TV-G", 0), ("TV-Y7", 7), ("TV-Y7-FV", 7), ("TV-PG", GUIDANCE), ("TV-14", 14), ("TV-MA", 17)]),
+    // Canadian Broadcast Standards Council, and Quebec's with the numbers from 8+ to 16+. C is for children below 8.
+    ("CA", &[("C", 0), ("G", 0), ("C8", 8), ("PG", GUIDANCE), ("14+", 14), ("18+", 18),
+             ("8+", 8), ("13+", 13), ("16+", 16)]),
+    // Australian Classification, and P and C for what is made for children: before school, and from 5 on.
+    ("AU", &[("P", 0), ("C", 5), ("G", 0), ("PG", GUIDANCE), ("M", 15), ("MA 15+", 15), ("AV 15+", 15),
+             ("R 18+", 18), ("X 18+", 18)]),
+    // Broadcasting Standards Authority
+    ("NZ", &[("G", 0), ("PG", GUIDANCE), ("M", 16), ("16", 16), ("18", 18)]),
+    // Arcom
+    ("FR", &[("10", 10), ("12", 12), ("16", 16), ("18", 18)]),
+    // Comisión Nacional de los Mercados y la Competencia. ERI is made for children, and 10 and 13 are from before 2015.
+    ("ES", &[("ERI", 0), ("TP", 0), ("7", 7), ("10", 10), ("12", 12), ("13", 13), ("16", 16), ("18", 18)]),
+    // As for films. BA, for children with an adult, says no age.
+    ("IT", &[("T", 0), ("VM12", 12), ("VM14", 14), ("VM18", 18)]),
+    // Mediemyndigheten: "from 7 years"
+    ("SE", &[("Btl", 0), ("Från 7 år", 7), ("Från 11 år", 11), ("Från 15 år", 15)]),
+];
+
+/// Countries with the same ratings for series as for films.
+const AS_FILMS: [&str; 7] = ["GB", "DE", "NL", "NO", "DK", "FI", "BR"];
+
 /// One release of a film in a country.
 pub struct Release<'a> {
     pub country: &'a str,
@@ -70,7 +98,7 @@ pub fn age(country: &str, releases: &[Release]) -> Option<u8> {
         let here = releases.iter().filter(|release| release.country == country);
         let known = here.filter_map(|release| {
             let is_in_cinemas = (1..=3).contains(&release.kind);
-            Some((is_in_cinemas, read(country, release.rating)?))
+            Some((is_in_cinemas, read(&SYSTEMS, country, release.rating)?))
         });
         // What cinemas had to go by comes first: the rest is often rated by whoever sells it. Of several the
         // strictest, because nobody knows which one the owner's file is.
@@ -79,13 +107,31 @@ pub fn age(country: &str, releases: &[Release]) -> Option<u8> {
     there(country).or_else(|| there(ELSEWHERE))
 }
 
-fn read(country: &str, rating: &str) -> Option<u8> {
+/// The age a series is for, in the same way. `ratings`: each with its country.
+pub fn age_of_series(country: &str, ratings: &[(&str, &str)]) -> Option<u8> {
+    let there = |country: &str| {
+        let systems = if AS_FILMS.contains(&country) {
+            &SYSTEMS[..]
+        } else {
+            &SERIES[..]
+        };
+        // TMDb has Quebec as `CA-QC`.
+        let here = ratings
+            .iter()
+            .filter(|(of, _)| of.split('-').next() == Some(country));
+        here.filter_map(|(_, rating)| read(systems, country, rating))
+            .max()
+    };
+    there(country).or_else(|| there(ELSEWHERE))
+}
+
+fn read(systems: &[(&str, Ages)], country: &str, rating: &str) -> Option<u8> {
     // People type them in: `MA15+`, `MA 15+`, `-12` and `12`.
     let plain = |text: &str| {
         let kept = text.chars().filter(|c| c.is_alphanumeric());
         kept.collect::<String>().to_uppercase()
     };
-    let (_, ages) = SYSTEMS.iter().find(|(of, _)| *of == country)?;
+    let (_, ages) = systems.iter().find(|(of, _)| *of == country)?;
     let rating = plain(rating);
     let known = ages.iter().find(|(name, _)| plain(name) == rating);
     known.map(|(_, age)| *age)
@@ -142,11 +188,41 @@ mod tests {
 
     #[test]
     fn every_rating_has_one_age_from_0_to_18() {
-        for (country, ages) in SYSTEMS {
-            for (name, age) in ages {
-                assert!(*age <= 18, "{country} {name}");
-                assert_eq!(read(country, name), Some(*age), "{country} {name}");
+        for systems in [&SYSTEMS[..], &SERIES] {
+            for (country, ages) in systems {
+                for (name, age) in *ages {
+                    assert!(*age <= 18, "{country} {name}");
+                    let read = read(systems, country, name);
+                    assert_eq!(read, Some(*age), "{country} {name}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn series_have_ratings_of_their_own() {
+        for (country, ratings, expected) in [
+            ("US", &[("US", "TV-MA")][..], Some(17)),
+            ("US", &[("US", "TV-Y7-FV")], Some(7)),
+            // Not the one for films, and nothing about age.
+            ("US", &[("US", "R")], None),
+            ("US", &[("US", "NR"), ("GB", "15")], None),
+            ("DE", &[("US", "TV-MA"), ("DE", "12")], Some(12)),
+            ("DE", &[("DE", ""), ("US", "TV-14")], Some(14)),
+            ("SE", &[("SE", "Från 11 år"), ("US", "TV-MA")], Some(11)),
+            // Quebec is stricter with this one.
+            ("CA", &[("CA", "PG"), ("CA-QC", "13+")], Some(13)),
+            // The same letter means something else elsewhere, and for films.
+            ("CA", &[("CA", "C")], Some(0)),
+            ("AU", &[("AU", "C")], Some(5)),
+            ("AU", &[("AU", "av15+")], Some(15)),
+            // Neither has any for series in the table.
+            ("JP", &[("JP", "G"), ("US", "TV-14")], Some(14)),
+            ("JP", &[("JP", "G")], None),
+            ("US", &[], None),
+        ] {
+            let found = age_of_series(country, ratings);
+            assert_eq!(found, expected, "{country} {ratings:?}");
         }
     }
 }
