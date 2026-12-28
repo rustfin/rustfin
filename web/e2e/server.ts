@@ -111,6 +111,14 @@ export function filmWithChoices(folder: string, seconds: number) {
   return path;
 }
 
+/** The same with only the first sound, so every browser gets the file itself. */
+export function filmWithOneSound(folder: string, seconds: number) {
+  const path = join(folder, "one.mp4");
+  const from = filmWithChoices(folder, seconds);
+  runFfmpeg("-i", from, ...["-map", "0:v", "-map", "0:a:0", "-map", "0:s", "-c", "copy", path]);
+  return path;
+}
+
 /** Where the server is for a browser that goes through `Server.proxy()`: on plain http://, and not this machine. */
 export const HOME = "http://192.168.1.2:8420";
 

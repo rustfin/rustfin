@@ -654,6 +654,11 @@ impl Conversions {
         self.most * if is_change { 2 } else { 1 }
     }
 
+    /// The playback sessions of the films that are converted right now, or end just now.
+    pub fn open_ones(&self) -> Vec<String> {
+        self.open().all.keys().cloned().collect()
+    }
+
     /// Whether this playback session gets the next parts when it asks for them now.
     pub async fn may_go_on(app: &App, playback: &str) -> Result<(), Refusal> {
         Self::has_place(app, 2 * app.conversions.most, Some(playback)).await
@@ -2168,31 +2173,32 @@ mod tests {
 
         // It goes on for sure, see `two_can_watch_and_a_third_has_to_wait`.
         player.part(0).await;
-        // As many as the server may convert. This one only takes the place of the one before.
+        // As many as the server may convert. Another device has to wait.
         let one = player.server.app.conversions.find(&player.id).unwrap();
         let conversions = player.server.app.conversions.clone();
         let is_open = |id: &str, one: Conversion| {
             conversions.open().all.insert(id.to_owned(), one);
         };
         is_open("1", one.clone());
-        let refused = player.press_play().await;
-        assert_eq!(refused.body["error"], "too_many_conversions");
-        // Nor does it take one that this device doesn't convert: another film, or the same one elsewhere.
-        let other = look_into(&folder.path().join("film.mp4")).await;
-        let add = player
-            .server
-            .add_film(&player.library, "other", None, &bytes, other);
-        add.await;
         let elsewhere = player.server.sign_in("robin", testing::PASSWORD).await;
-        for (token, title) in [(&player.robin, "other"), (&elsewhere, "film")] {
-            let ask = json!({"title_id": title, "sound": 2});
-            let refused = player.server.ask(token, "POST /v1/me/playback", ask).await;
-            assert_eq!(refused.body["error"], "too_many_conversions", "{title}");
-        }
-        // Also when theirs has ended by itself, in a pause.
+        let film = json!({"title_id": "film"});
+        let refused = player.server.ask(&elsewhere, "POST /v1/me/playback", film);
+        assert_eq!(refused.await.body["error"], "too_many_conversions");
+        // On this one it only takes the place of the one before,
+        player.pick(3).await;
+        // also when the conversion of that has ended by itself, in a pause,
         conversions.end(&player.id).await;
         is_open("2", one.clone());
-        player.pick(3).await;
+        player.pick(2).await;
+        conversions.open().all.remove("2");
+        // and when it was stopped a moment ago and still ends.
+        let ending = player.id.clone();
+        conversions.end(&ending).await;
+        let stopped = sqlx::query("UPDATE playbacks SET ended = 'stopped'");
+        stopped.execute(&player.server.app.db).await.unwrap();
+        is_open(&ending, one.clone());
+        player.play("film").await;
+        conversions.open().all.remove(&ending);
         // But never more than twice as many.
         for id in ["2", "3"] {
             is_open(id, one.clone());
@@ -2738,7 +2744,13 @@ mod tests {
         player.part(100).await;
         player.watch(first.clone());
         player.part(50).await;
-        let refused = player.press_play().await;
+        let elsewhere = player.server.sign_in("robin", testing::PASSWORD).await;
+        let play = async |player: &Player| {
+            let film = json!({"title_id": "film"});
+            let ask = player.server.ask(&elsewhere, "POST /v1/me/playback", film);
+            ask.await
+        };
+        let refused = play(&player).await;
         assert_eq!(
             (refused.status, &refused.body["error"]),
             (409, &json!("too_many_conversions"))
@@ -2755,7 +2767,7 @@ mod tests {
         // Its place is free once its files are gone too.
         let mut third = Value::Null;
         until(async || {
-            let answer = player.press_play().await;
+            let answer = play(&player).await;
             third = answer.body;
             answer.status == 201
         })

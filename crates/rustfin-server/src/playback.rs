@@ -696,16 +696,17 @@ fn with_sound(
     Ok((sound.map(|sound| sound.index), way, reasons))
 }
 
-/// Whether this device and person have the title open already, converted. Its conversion itself ends in a pause.
-async fn is_converting(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bool> {
+/// Whether this device has a converted film open already, also one in a long pause, whose conversion has ended, or one
+/// that was stopped a moment ago, whose conversion still ends. Whoever goes on to another film or sound, or loads the
+/// page again, comes with the new one before the old one is gone.
+async fn leaves_another(app: &App, by: &SignedIn) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM playbacks WHERE session_id = ? AND person_id = ? AND title_id = ?
-             AND ended IS NULL AND way <> 'as_is' AND used_at > ?)",
+        "SELECT EXISTS (SELECT 1 FROM playbacks WHERE session_id = ? AND way <> 'as_is' AND NOT on_chromecast
+             AND (ended IS NULL AND used_at > ? OR id IN (SELECT value FROM json_each(?))))",
     )
     .bind(&by.session.id)
-    .bind(&by.account.id)
-    .bind(title)
     .bind(app.clock.now() - SILENCE)
+    .bind(types::Json(app.conversions.open_ones()))
     .fetch_one(&app.db)
     .await
 }
@@ -739,6 +740,8 @@ async fn is_converting(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bo
 /// can be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`
 /// when its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once
 /// there is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.
+/// `startPlayback` is refused at the limit itself, unless this device has another converted film open: the new one takes
+/// its place.
 ///
 /// With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
 /// closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
@@ -754,8 +757,8 @@ async fn is_converting(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bo
 /// from its own file, each browser would play another one.
 ///
 /// To change the sound while the film plays, start another playback session with the `sound` that was picked, go on in
-/// it at your own place and not at `start_ms`, and then stop the first. For that moment the server may convert more
-/// films than its limit says. When it refuses the second, the first goes on.
+/// it at your own place and not at `start_ms`, and then stop the first. When the server refuses the second, the first
+/// goes on.
 ///
 /// **Subtitles.** Those with the ID `3` are at `/s/{pass}/subtitles/3.vtt`, with the pass from `address`, for every
 /// `kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a place
@@ -812,8 +815,7 @@ async fn start(
     let (id, file_id, duration_ms) = (db::random_id(), file.id.clone(), file.duration_ms);
     let (mut to_convert, mut is_change) = (None, false);
     if way != Way::AsIs {
-        // Another sound of the film that this device plays already: the app stops that one as soon as it has this.
-        is_change = new.sound.is_some() && is_converting(&app, &by, &new.title_id).await?;
+        is_change = leaves_another(&app, &by).await?;
         Conversions::may_start(&app, is_change)
             .await
             .map_err(refused)?;
@@ -1029,7 +1031,8 @@ struct NewPosition {
 /// - Only a place that is at least a second from the last one of this playback session counts, or from its `start_ms`.
 ///   So a film that was left paused doesn't take the place of what was watched on another device since.
 /// - When the person went on with the film elsewhere since the last report, or marked it, the next one doesn't count
-///   either, nor any in the 5 seconds after it. Later ones do: then they are watching here.
+///   either, nor any in the 5 seconds after it. Later ones do: then they are watching here. When both players go on,
+///   the place is that of the one that reported first.
 /// - Until the player is at `start_ms`, a place in the first minute doesn't count.
 /// - In the first minute, or the first twentieth of a film under 20 minutes, the film isn't started: nothing is saved.
 ///   But for someone who was further on in it, it begins at the start the next time. One that is watched stays so.

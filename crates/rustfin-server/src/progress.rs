@@ -235,7 +235,7 @@ struct Watched {
 /// Mark a title as watched or not watched, for yourself.
 ///
 /// Either way it starts from the beginning the next time, and isn't in `listStarted` any more. A player that is still
-/// going on with it changes that again with its next `savePosition`.
+/// going on with it changes that again, but not with its next `savePosition`: see there.
 #[utoipa::path(
     put,
     path = "/titles/{id}/watched",

@@ -18,6 +18,7 @@ import {
   expectAccessible,
   filmToConvert,
   filmWithChoices,
+  filmWithOneSound,
   hold,
   linesUpTo,
   noteAnswers,
@@ -754,6 +755,28 @@ test("the choice of subtitles is kept, also one from the browser's own menu", as
   await expect.poll(kept).toEqual(german);
 });
 
+test("the browser's own track for subtitles in the file is no second one", async ({ page, own }, { outputDir }) => {
+  const app = await begin(own, page);
+  const file = filmWithOneSound(outputDir, 100);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", file }]);
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await canPlay(page);
+  await openPanel(page);
+  await expect(choice(page, "Subtitles", "Off")).toBeChecked();
+  // As someone does in the menu of the browser's player. Only Safari has such a track.
+  const isOwn = await video(page).evaluate((node: HTMLVideoElement) => {
+    const track = [...node.textTracks].find(({ label }) => !label);
+    if (track) track.mode = "showing";
+    return !!track;
+  });
+  if (!isOwn) await choice(page, "Subtitles", "English").first().click();
+  await expect(choice(page, "Subtitles", "English").first()).toBeChecked();
+  await expect.poll(async () => (await shown(page)).tracks).toEqual(["English"]);
+  await expect.poll(async () => (await shown(page)).lines).toContain("90-94 Second 90");
+  await choice(page, "Subtitles", "Off").click();
+  await expect.poll(async () => (await shown(page)).tracks).toEqual([]);
+});
+
 test("subtitles that the server can't read say so, and those of a pass that ended go on with the next", async ({
   page,
   own,
@@ -995,7 +1018,8 @@ test("another sound goes on from the same place, and a refused one leaves the ol
   const [first] = await playing();
   await openPanel(page);
   await expect(choice(page, "Sound", /5\.1/)).toBeChecked();
-  await choice(page, "Subtitles", /German/).click();
+  // The server would pick others, also with the other sound.
+  await choice(page, "Subtitles", /hard of hearing/).click();
 
   // Another device has all the other places, also those that are only there to change the sound.
   const others: string[] = [];
@@ -1022,23 +1046,24 @@ test("another sound goes on from the same place, and a refused one leaves the ol
   // Still paused, at the same place, with the subtitles that were chosen.
   await expect(video(page)).toHaveJSProperty("paused", true);
   expect(Math.abs((await now(page)) - 30)).toBeLessThan(1);
-  await expect(choice(page, "Subtitles", /German/)).toBeChecked();
+  await expect(choice(page, "Subtitles", /hard of hearing/)).toBeChecked();
+  await expect.poll(async () => (await shown(page)).tracks).toEqual(["English · for the hard of hearing"]);
   await expect.poll(playing).toHaveLength(1);
   expect(await playing()).not.toEqual([first]);
   expect(asked.map(({ sound }) => sound)).toEqual([undefined, 2, 2]);
-  await expect.poll(kept).toEqual({ "playback.sound_language": "de" });
+  await expect.poll(kept).toEqual({ "playback.sound_language": "de", "playback.subtitle_language": "en" });
 
   // The last one of two counts, and nothing of the first is left. While it plays.
   await video(page).evaluate((node: HTMLVideoElement) => void node.play());
   await expect.poll(() => now(page)).toBeGreaterThan(31.5);
   const before = await playing();
-  const count = told.places.length;
   const free = await hold(page, "**/v1/me/playback");
   const one = page.waitForRequest("**/v1/me/playback");
+  const at = await now(page);
   await choice(page, "Sound", /5\.1/).click();
   await one;
   // Before that, or the server would take the next place for older than the one that the old session saved.
-  expect(told.places).toHaveLength(count + 1);
+  expect(told.places.at(-1)).toBeGreaterThan(1000 * (at - 1));
   const two = page.waitForRequest("**/v1/me/playback");
   await choice(page, "Sound", /commentary/).click();
   await expect(page.getByText("Changing the sound…")).toBeVisible();

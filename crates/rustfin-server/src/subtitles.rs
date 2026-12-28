@@ -28,7 +28,7 @@ use tokio::{
     select,
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
     task::spawn_blocking,
-    time::timeout,
+    time::{sleep, timeout},
 };
 use utoipa::ToSchema;
 
@@ -69,8 +69,8 @@ const MOST_SENT: usize = 20 * 1024 * 1024;
 /// FFmpeg leaves out what began before the place it jumps to, also what is still shown there. So it starts this much
 /// sooner, in milliseconds.
 const SOONER: i64 = 30_000;
-/// After so long without a line an empty one is sent: some films have ten minutes between two. It keeps a proxy from
-/// ending the answer, and then the server looks whether the pass still works.
+/// After so long without a line an empty one is sent: some films have ten minutes between two, and a proxy would end the
+/// answer. The server also looks this often whether the pass still works.
 const SIGN_OF_LIFE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 
 /// Subtitles that can be shown.
@@ -211,12 +211,19 @@ pub async fn send(
     let mut inside = tracks.iter().filter(|is| TEXT.contains(&&*is.codec));
     let track = inside.find(|is| is.index.to_string() == id);
     let is_beside = track.is_none();
-    let (command, later) = match track {
-        Some(track) => from_film(&app, &file, track.index, way, from).await?,
-        None => from_beside(&app, &file, id, way).await?,
+    let not_now = || Failure::from(ErrorCode::ServiceUnavailable);
+    // Before any file is read.
+    let turn = app.subtitles.turn(pass).await.ok_or_else(not_now)?;
+    let ready = async {
+        match track {
+            Some(track) => from_film(&app, &file, track.index, way, from).await,
+            None => from_beside(&app, &file, id, way).await,
+        }
     };
-    let turn = app.subtitles.turn(pass).await;
-    let turn = turn.ok_or_else(|| Failure::from(ErrorCode::ServiceUnavailable))?;
+    let (command, later) = select! {
+        ready = ready => ready?,
+        () = turn.is_over.notified() => return Err(not_now()),
+    };
     let length = file.duration_ms.and_then(|length| length.try_into().ok());
     let read = Reading {
         from,
@@ -224,7 +231,7 @@ pub async fn send(
         is_beside,
         longest: Duration::from_millis(length.unwrap_or_default()) + MORE_TIME,
     };
-    let mut lines = read.start(command, turn).map_err(|error| {
+    let mut lines = read.start(app.clone(), command, turn).map_err(|error| {
         tracing::error!(%error, "can't start FFmpeg for subtitles");
         Failure::from(ErrorCode::InternalServerError)
     })?;
@@ -238,8 +245,8 @@ pub async fn send(
         }
     }
     let lines = Body::from_stream(as_they_come(head, lines));
-    let lines = playback::while_it_works(app.clone(), pass, checked_at, lines);
-    Ok(answer(with_signs_of_life(app, pass, lines)))
+    let lines = playback::while_it_works(app, pass, checked_at, lines);
+    Ok(answer(with_signs_of_life(lines)))
 }
 
 fn not_there() -> Failure {
@@ -396,7 +403,12 @@ struct Reading {
 }
 
 impl Reading {
-    fn start(self, mut command: Command, turn: Turn) -> io::Result<mpsc::Receiver<Piece>> {
+    fn start(
+        self,
+        app: App,
+        mut command: Command,
+        turn: Turn,
+    ) -> io::Result<mpsc::Receiver<Piece>> {
         // As ASS and not as WebVTT: that would have the drawings of ASS in it as text. Each line at once, in the order
         // of the film: FFmpeg waits for missing numbers otherwise, and after a jump those are all from before it.
         command.args([
@@ -427,7 +439,8 @@ impl Reading {
                     }
                 }
                 () = turn.is_over.notified() => {}
-                // Nobody reads the answer any more.
+                () = end_of(&app, turn.pass) => {}
+                // The answer is closed.
                 () = send.closed() => {}
             }
         });
@@ -508,27 +521,36 @@ fn as_they_come(
     })
 }
 
-/// Sends an empty line whenever none has come for a while. That is no use of the pass, as a line is: a film that is
-/// paused, with its page still open, would keep the pass and the person's profile open.
-fn with_signs_of_life(app: App, pass: TokenHash, lines: Body) -> Body {
-    let lines = lines.into_data_stream();
-    Body::from_stream(stream::try_unfold(lines, move |mut lines| {
-        let app = app.clone();
-        async move {
-            if let Ok(line) = timeout(SIGN_OF_LIFE, lines.try_next()).await {
-                let line = line.map_err(io::Error::other)?;
-                return Ok(line.map(|line| (line, lines)));
-            }
-            let id = sqlx::query_scalar("SELECT id FROM playbacks WHERE pass_hash = ?");
-            let id = id.bind(&pass[..]).fetch_optional(&app.db).await;
-            let id: Option<String> = id.map_err(io::Error::other)?;
-            match id {
-                Some(id) if playback::still_works(&app, &id).await => {
-                    Ok(Some(("\n".into(), lines)))
-                }
-                _ => Err(io::Error::other("the pass has ended")),
-            }
+/// Done once the pass doesn't work any more. `while_it_works` only looks when a line goes out, and none does while a film
+/// has none or a player reads nothing. This is no use of the pass: a film that is paused, with its page still open,
+/// would keep the pass and the person's profile open.
+async fn end_of(app: &App, pass: TokenHash) {
+    loop {
+        sleep(SIGN_OF_LIFE).await;
+        let id = sqlx::query_scalar("SELECT id FROM playbacks WHERE pass_hash = ?");
+        let id: sqlx::Result<Option<String>> = id.bind(&pass[..]).fetch_optional(&app.db).await;
+        let works = match id {
+            Ok(Some(id)) => playback::still_works(app, &id).await,
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if !works {
+            return;
         }
+    }
+}
+
+/// Sends an empty line whenever none has come for a while.
+fn with_signs_of_life(lines: Body) -> Body {
+    let lines = lines.into_data_stream();
+    Body::from_stream(stream::try_unfold(lines, async |mut lines| match timeout(
+        SIGN_OF_LIFE,
+        lines.try_next(),
+    )
+    .await
+    {
+        Ok(line) => line.map(|line| line.map(|line| (line, lines))),
+        Err(_) => Ok(Some(("\n".into(), lines))),
     }))
 }
 
@@ -1218,6 +1240,21 @@ mod tests {
         slow.home.server.app.clock.move_on(Duration::from_secs(5));
         assert_eq!(rest(answer).await, (false, String::new()));
         slow.last(false).await;
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_ends_with_the_pass_also_when_nobody_reads_what_it_says() {
+        let slow = Slow::new().await;
+        slow.then(MANY_LINES);
+        let _unread = slow.read().await;
+        slow.last(true).await;
+        let id = slow.started["id"].as_str().unwrap();
+        let stop = format!("DELETE /v1/me/playback/{id}");
+        let stopped = slow.home.server.ask(&slow.home.admin, &stop, Value::Null);
+        assert_eq!(stopped.await.status, 204);
+        slow.last(false).await;
+        let places = &slow.home.server.app.subtitles.places;
+        until(async || places.available_permits() == AT_ONCE).await;
     }
 
     /// A film without a line for hours, which is paused with its page still open.

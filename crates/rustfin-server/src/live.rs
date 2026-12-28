@@ -478,6 +478,15 @@ mod tests {
         assert_eq!(server.watching(&mut tv).await, "");
     }
 
+    /// What comes up to this event.
+    async fn until(stream: &mut BodyDataStream, event: &str) -> String {
+        let mut heard = String::new();
+        while !heard.contains(&format!("{{\"type\":\"{event}\"}}")) {
+            heard += &next(stream).await.expect("it goes on");
+        }
+        heard
+    }
+
     #[tokio::test]
     async fn a_place_in_a_film_is_news_only_for_whoever_watches() {
         let server = TestServer::new().await;
@@ -505,12 +514,12 @@ mod tests {
         ] {
             let answer = server.ask(&phone, what, body).await;
             assert_eq!(answer.status, 204, "{what}");
-            let event = next(&mut on_tv).await.unwrap();
-            assert_eq!(event, "data: {\"type\":\"progress_changed\"}\n\n");
+            // That there is a new library can still come.
+            until(&mut on_tv, "progress_changed").await;
         }
-        // Whatever comes next is the first thing they hear.
         send(&server, LiveEvent::Reload);
-        assert!(next(&mut elsewhere).await.unwrap().contains("reload"));
+        let heard = until(&mut elsewhere, "reload").await;
+        assert!(!heard.contains("progress"), "{heard}");
     }
 
     #[test]

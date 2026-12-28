@@ -29,12 +29,15 @@ const OTHER_CODES: [(&str, &str); 22] = [
 ];
 
 /// And names that people use, where ISO 639 has a longer one.
-const OTHER_NAMES: [(&str, &str); 7] = [
+const OTHER_NAMES: [(&str, &str); 9] = [
     ("brazilian portuguese", "pt-BR"),
     ("cantonese", "yue"),
+    // As people write it, though LA is Laos.
+    ("es-la", "es-419"),
     ("farsi", "fa"),
     ("filipino", "fil"),
     ("greek", "el"),
+    ("latin american spanish", "es-419"),
     ("malay", "ms"),
     ("mandarin", "zh"),
 ];

@@ -85,14 +85,29 @@ export class Subtitles {
     this.#loading = undefined;
   }
 
+  /** What this track is, or which of ours has the same language. */
+  #idOf(track: TextTrack) {
+    const offered = [...this.#offered];
+    const base = ({ language }: TextTrack) => language.split("-")[0];
+    const found =
+      offered.find(([, ours]) => ours === track) ??
+      offered.find(([, ours]) => base(ours) === base(track));
+    return found?.[0];
+  }
+
   /** Someone may have used the browser's own menu. Our own changes are heard here too. */
   #look() {
     if (!this.#isOpen) return;
-    const showing = [...this.#offered].filter(([, { mode }]) => mode === "showing");
-    const ids = showing.map(([id]) => id);
-    if (ids.length === 1 ? ids[0] === this.#chosen : !ids.length && this.#chosen === null) return;
+    const showing = [...this.#video.textTracks].filter(({ mode }) => mode === "showing");
+    const ids = showing.flatMap((track) => this.#idOf(track) ?? []);
+    // Safari also has those that are in the film's own file, by itself. The page can't tell what they show, so one of
+    // ours takes their place.
+    const ours = [...this.#tracks.values()];
+    const hasOther = showing.some((track) => !ours.includes(track));
+    if (!hasOther && (ids.length === 1 ? ids[0] === this.#chosen : !ids.length && this.#chosen === null))
+      return;
     // A menu can leave the ones before on for a moment.
-    const id = ids.find((id) => id !== this.#chosen) ?? null;
+    const id = ids.find((id) => id !== this.#chosen) ?? (hasOther ? this.#chosen : null);
     this.choose(id);
     this.#onpick(id);
   }
@@ -101,7 +116,7 @@ export class Subtitles {
     this.#loading?.abort();
     this.#loading = undefined;
     const track = this.#chosen === null ? undefined : this.#offered.get(this.#chosen);
-    for (const other of this.#tracks.values()) other.mode = other === track ? "showing" : "disabled";
+    for (const other of this.#video.textTracks) other.mode = other === track ? "showing" : "disabled";
     if (!track) return;
     this.#loading = new AbortController();
     void this.#load(track, at, this.#loading.signal);
