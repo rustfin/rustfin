@@ -93,7 +93,10 @@ struct LibraryDetails {
     folders: Vec<LibraryFolder>,
     /// How many films people can see in it.
     films: i64,
-    /// How many of those TMDB was asked about and gave no information.
+    /// How many series, and how many episodes and other videos in them.
+    series: i64,
+    episodes: i64,
+    /// How many of the films and series TMDB was asked about and gave no information.
     unmatched: i64,
     /// How many files the server can't read.
     broken: i64,
@@ -136,8 +139,10 @@ async fn details(_by: Admin, State(app): State<App>) -> Result<Json<Vec<LibraryD
     let mut db = app.db.begin().await?;
     let mut all: Vec<LibraryDetails> = sqlx::query_as(
         "SELECT id, name, kind, looked_at,
-             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL) AS films,
-             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND kind = 'film') AS films,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND kind = 'series') AS series,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND kind = 'episode') AS episodes,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND series_id IS NULL
                  AND match <> 'matched' AND tmdb_at IS NOT NULL) AS unmatched,
              (SELECT count(*) FROM files WHERE library_id = l.id AND missing_since IS NULL
                  AND broken IS NOT NULL) AS broken
@@ -903,7 +908,7 @@ mod tests {
             json!([{
                 "id": library, "name": "Movies", "kind": "films",
                 "folders": [folder(&first, "ready", 2), folder(&second, "ready", 0)],
-                "films": 2, "unmatched": 1, "broken": 1,
+                "films": 2, "series": 0, "episodes": 0, "unmatched": 1, "broken": 1,
                 "looking": {"found": 3, "done": 2}, "looked_at": null
             }])
         );

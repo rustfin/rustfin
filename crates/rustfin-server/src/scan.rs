@@ -1789,8 +1789,10 @@ mod tests {
         const PLACES: &str = "SELECT name || ' ' || position_ms FROM progress JOIN titles ON id = title_id ORDER BY 1";
         home.add("Alien (1979).mkv", b"alien");
         home.look().await;
-        home.sql("INSERT INTO progress SELECT a.id, t.id, 60000, 0, 1 FROM accounts a, titles t")
-            .await;
+        home.sql(
+            "INSERT INTO progress SELECT a.id, t.id, 60000, 0, 1, 1 FROM accounts a, titles t",
+        )
+        .await;
         fs::rename(
             home.path("Alien (1979).mkv"),
             home.path("Aliens (1986).mkv"),

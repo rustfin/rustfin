@@ -5,10 +5,13 @@
  * The app connection of a Rustfin server.
  * OpenAPI spec version: 1
  */
+import type { TitleKind } from './titleKind';
 
 export type ListTitlesParams = {
   /** Only from this library: an ID. */
   library?: string;
+  /** Only `film`, `series` or `episode`. Without it: films and series, and with `search` episodes too, after those. */
+  kind?: TitleKind;
   /**
    * Only with all of these words in the name, or the start or a part of them. Upper case, accents and
    * punctuation don't matter.

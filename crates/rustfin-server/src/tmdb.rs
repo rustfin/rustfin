@@ -2047,9 +2047,9 @@ mod tests {
         }
         sql(
             &server,
-            "INSERT INTO progress SELECT a.id, t.id, 60000, 0, iif(a.name = 'sam', 1, 3) FROM accounts a, titles t
+            "INSERT INTO progress SELECT a.id, t.id, 60000, 0, iif(a.name = 'sam', 1, 3), 1 FROM accounts a, titles t
                  WHERE t.id = 'Harbour-Lights' AND a.name <> 'alex';
-             INSERT INTO progress SELECT id, 'Hafenlichter', 0, 1, 2 FROM accounts",
+             INSERT INTO progress SELECT id, 'Hafenlichter', 0, 1, 2, 1 FROM accounts",
         )
         .await;
         run(&server).await.unwrap();

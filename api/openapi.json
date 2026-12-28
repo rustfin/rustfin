@@ -4134,8 +4134,8 @@
     },
     "/v1/me/continue": {
       "get": {
-        "summary": "The films you started and didn't finish, for a row \"Continue watching\".",
-        "description": "The first minute of a film doesn't count as started, and in its last twentieth it counts as watched: see\n`savePosition`. A film you may not see any more isn't in it, and neither is one whose files are all gone right now.",
+        "summary": "The films you started and didn't finish, and the series you are in, for a row \"Continue watching\".",
+        "description": "A series is in it once, with the episode to go on with: the one you stopped in, or the one after the last that you\nsaw. After its last episode it isn't in it any more.\n\nThe first minute of a film or an episode doesn't count as started, and in its last twentieth it counts as watched: see\n`savePosition`. A film you may not see any more isn't in it, and neither is one whose files are all gone right now.",
         "operationId": "listStarted",
         "responses": {
           "200": {
@@ -8300,8 +8300,8 @@
     },
     "/v1/titles": {
       "get": {
-        "summary": "The titles you may see, by name and part. \"The\", \"A\" and \"An\" at the start don't count.",
-        "description": "Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.",
+        "summary": "The films and series you may see, by name and part. \"The\", \"A\" and \"An\" at the start don't count.",
+        "description": "Get the seasons of a series with `getTitle`, and their episodes with `listEpisodes`.\n\nSomeone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.",
         "operationId": "listTitles",
         "parameters": [
           {
@@ -8311,6 +8311,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only `film`, `series` or `episode`. Without it: films and series, and with `search` episodes too, after those.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TitleKind"
             }
           },
           {
@@ -8397,7 +8406,7 @@
             }
           },
           "422": {
-            "description": "`limit` is not from 1 to 200, or `after` is not a `next`",
+            "description": "`limit` is not from 1 to 200, `after` is not a `next`, or `kind` is `season`",
             "content": {
               "application/json": {
                 "schema": {
@@ -8541,7 +8550,7 @@
           {
             "name": "width",
             "in": "query",
-            "description": "In pixels. A poster has 342 and 780, a backdrop 1280.",
+            "description": "In pixels. A poster has 342 and 780, a backdrop 1280, a still 300.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -8659,6 +8668,97 @@
         }
       }
     },
+    "/v1/titles/{id}/episodes": {
+      "get": {
+        "summary": "The episodes of a season, in their order. `id` is that of the season, from `getTitle` for its series.",
+        "operationId": "listEpisodes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "All of them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EpisodeInSeason"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such season, or you may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/titles/{id}/poster/{version}": {
       "get": {
         "summary": "The poster of a title, at the address that came with the title. It never changes, so keep it.",
@@ -8684,7 +8784,149 @@
           {
             "name": "width",
             "in": "query",
-            "description": "In pixels. A poster has 342 and 780, a backdrop 1280.",
+            "description": "In pixels. A poster has 342 and 780, a backdrop 1280, a still 300.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something after the ? is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed, or not right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such title or picture, or you may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault in the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too busy, or no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/titles/{id}/still/{version}": {
+      "get": {
+        "summary": "The picture of an episode. Everything else is as with `getPoster`.",
+        "operationId": "getStill",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "description": "In pixels. A poster has 342 and 780, a backdrop 1280, a still 300.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -8804,8 +9046,8 @@
     },
     "/v1/titles/{id}/watched": {
       "put": {
-        "summary": "Mark a title as watched or not watched, for yourself.",
-        "description": "Either way it starts from the beginning the next time, and isn't in `listStarted` any more. A player that is still\ngoing on with it changes that again, but not with its next `savePosition`: see there.",
+        "summary": "Mark a title as watched or not watched, for yourself. For a season or a series that is all of its episodes.",
+        "description": "After the last episode that you mark as watched the next one comes, unless you are further on in the series already.\n\nEither way it starts from the beginning the next time, and isn't in `listStarted` any more. A player that is still\ngoing on with it changes that again, but not with its next `savePosition`: see there.",
         "operationId": "setWatched",
         "parameters": [
           {
@@ -10078,6 +10320,43 @@
         },
         "additionalProperties": false
       },
+      "EpisodeInSeason": {
+        "type": "object",
+        "description": "An episode in the list of its season.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long it is, in milliseconds. None: its file doesn't say."
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Progress",
+                "description": "How far you are. None: you never started it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "$ref": "#/components/schemas/TitleInList"
+          }
+        }
+      },
       "ErrorCode": {
         "type": "string",
         "description": "What kind of error it is. Apps decide by this, never by the message.",
@@ -10276,6 +10555,46 @@
           "secrets_folder"
         ]
       },
+      "InSeries": {
+        "type": "object",
+        "description": "Where an episode is in its series.",
+        "required": [
+          "series_id",
+          "series_name"
+        ],
+        "properties": {
+          "episode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The first one, when its file is several episodes."
+          },
+          "last_episode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last one then. None: it is only one."
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "0: the specials. None: the name of its file says no episode."
+          },
+          "series_id": {
+            "type": "string"
+          },
+          "series_name": {
+            "type": "string"
+          }
+        }
+      },
       "JobState": {
         "type": "object",
         "description": "A scheduled job.",
@@ -10428,6 +10747,8 @@
           "kind",
           "folders",
           "films",
+          "series",
+          "episodes",
           "unmatched",
           "broken"
         ],
@@ -10436,6 +10757,10 @@
             "type": "integer",
             "format": "int64",
             "description": "How many files the server can't read."
+          },
+          "episodes": {
+            "type": "integer",
+            "format": "int64"
           },
           "films": {
             "type": "integer",
@@ -10476,10 +10801,15 @@
           "name": {
             "type": "string"
           },
+          "series": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many series, and how many episodes and other videos in them."
+          },
           "unmatched": {
             "type": "integer",
             "format": "int64",
-            "description": "How many of those TMDB was asked about and gave no information."
+            "description": "How many of the films and series TMDB was asked about and gave no information."
           }
         }
       },
@@ -12012,6 +12342,56 @@
           "regular"
         ]
       },
+      "Season": {
+        "type": "object",
+        "description": "A season of a series. It is a title too: mark all of it as watched with `setWatched`.",
+        "required": [
+          "id",
+          "name",
+          "episodes",
+          "watched"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "episodes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many episodes of it are here."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Empty: nobody knows it. Then show its number."
+          },
+          "poster": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As with `getTitle`."
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "0: the specials. None: videos of the series whose names say no episode."
+          },
+          "watched": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of those you have seen."
+          }
+        }
+      },
       "SeenDevice": {
         "type": "object",
         "description": "How the server sees the device that opened the link.",
@@ -12346,7 +12726,7 @@
       },
       "StartedTitle": {
         "type": "object",
-        "description": "A film you can carry on with.",
+        "description": "A film or an episode you can carry on with.",
         "required": [
           "title",
           "position_ms",
@@ -12356,7 +12736,7 @@
           "changed_at": {
             "type": "integer",
             "format": "int64",
-            "description": "When you were there, in milliseconds since 1970."
+            "description": "When you last watched it, or its series, in milliseconds since 1970."
           },
           "duration_ms": {
             "type": [
@@ -12364,12 +12744,12 @@
               "null"
             ],
             "format": "int64",
-            "description": "How long the film is, in milliseconds. None: its file doesn't say."
+            "description": "How long it is, in milliseconds. None: its file doesn't say."
           },
           "position_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "Where you are, in milliseconds."
+            "description": "Where you are, in milliseconds. 0: at the start of an episode that comes after the last one you saw."
           },
           "title": {
             "$ref": "#/components/schemas/TitleInList"
@@ -12456,9 +12836,11 @@
         "required": [
           "id",
           "library_id",
+          "kind",
           "name",
           "can_play",
-          "match"
+          "match",
+          "seasons"
         ],
         "properties": {
           "age_rating": {
@@ -12467,7 +12849,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "For people of this age and up. None: nobody knows, and people with a rating cap don't see it.",
+            "description": "For people of this age and up. None: nobody knows, and people with a rating cap don't see it. An episode has\nthat of its series.",
             "maximum": 18,
             "minimum": 0
           },
@@ -12479,7 +12861,8 @@
             "description": "The same, with `?width=1280`."
           },
           "can_play": {
-            "$ref": "#/components/schemas/CanPlay"
+            "$ref": "#/components/schemas/CanPlay",
+            "description": "For a series, `yes` as long as one of its episodes can be reached."
           },
           "description": {
             "type": [
@@ -12500,6 +12883,28 @@
           "id": {
             "type": "string"
           },
+          "in_series": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InSeries",
+                "description": "Only for an episode."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TitleKind"
+          },
+          "last_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "When a series ended. None: it hasn't, or nobody knows."
+          },
           "library_id": {
             "type": "string"
           },
@@ -12507,7 +12912,19 @@
             "$ref": "#/components/schemas/TitleMatch"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Empty for a season or an episode whose name nobody knows. Then show its number."
+          },
+          "next": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TitleInList",
+                "description": "Of an episode: the one to play after it. Specials are only followed by specials. None: it is the last."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "part": {
             "type": [
@@ -12544,12 +12961,38 @@
             "format": "int64",
             "description": "How long it is, in milliseconds."
           },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Season"
+            },
+            "description": "Of a series: the specials come after the others, and last the videos whose names say no episode."
+          },
+          "still": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The picture of an episode, the same way with `?width=300`."
+          },
+          "up_next": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpNext",
+                "description": "Of a series: the episode to play now. None: none is there right now."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "year": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "Of a series: when it began."
           }
         }
       },
@@ -12558,18 +13001,43 @@
         "description": "A title in a list.",
         "required": [
           "id",
+          "kind",
           "name",
           "can_play"
         ],
         "properties": {
           "can_play": {
-            "$ref": "#/components/schemas/CanPlay"
+            "$ref": "#/components/schemas/CanPlay",
+            "description": "For a series, `yes` as long as one of its episodes can be reached."
           },
           "id": {
             "type": "string"
           },
+          "in_series": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InSeries",
+                "description": "Only for an episode."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TitleKind"
+          },
+          "last_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "When a series ended. None: it hasn't, or nobody knows."
+          },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Empty for an episode whose name nobody knows. Then show its number."
           },
           "part": {
             "type": [
@@ -12585,16 +13053,33 @@
               "string",
               "null"
             ],
-            "description": "What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no\npicture."
+            "description": "What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no\npicture. An episode has that of its series."
+          },
+          "still": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The picture of an episode, the same way with `?width=300`."
           },
           "year": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "Of a series: when it began."
           }
         }
+      },
+      "TitleKind": {
+        "type": "string",
+        "enum": [
+          "film",
+          "series",
+          "season",
+          "episode"
+        ]
       },
       "TitleMatch": {
         "type": "string",
@@ -12608,9 +13093,17 @@
       "TitlePage": {
         "type": "object",
         "required": [
-          "titles"
+          "titles",
+          "kinds"
         ],
         "properties": {
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TitleKind"
+            },
+            "description": "Which of `film` and `series` you have at all, whatever was asked for."
+          },
           "next": {
             "type": [
               "string",
@@ -12731,6 +13224,37 @@
           "dns_token",
           "tmdb_key"
         ]
+      },
+      "UpNext": {
+        "type": "object",
+        "description": "The episode of a series to play now.",
+        "required": [
+          "episode",
+          "position_ms",
+          "has_started"
+        ],
+        "properties": {
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long it is, in milliseconds. None: its file doesn't say."
+          },
+          "episode": {
+            "$ref": "#/components/schemas/TitleInList"
+          },
+          "has_started": {
+            "type": "boolean",
+            "description": "You are in the middle of the series, and go on with this one. Otherwise it is the first one: you saw none yet,\nor the last."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where you are in it, in milliseconds. 0: at its start."
+          }
+        }
       },
       "Updates": {
         "type": "object",

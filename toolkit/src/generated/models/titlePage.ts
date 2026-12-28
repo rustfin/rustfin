@@ -6,8 +6,11 @@
  * OpenAPI spec version: 1
  */
 import type { TitleInList } from './titleInList';
+import type { TitleKind } from './titleKind';
 
 export interface TitlePage {
+  /** Which of `film` and `series` you have at all, whatever was asked for. */
+  kinds: TitleKind[];
   /**
      * Send it as `after` to get the next page. None: this was the last.
      * @nullable

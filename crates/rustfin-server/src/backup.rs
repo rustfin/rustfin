@@ -452,7 +452,7 @@ pub async fn check_database(copy: &SqlitePool, manifest: &Manifest) -> Result<()
     }
     drop(texts);
     // One of these would make every list with it fail.
-    let texts = "SELECT concat_ws(' ', id, name, sort_name, search_name, description, key, poster, backdrop) FROM titles
+    let texts = "SELECT concat_ws(' ', id, name, sort_name, search_name, description, key, poster, backdrop, still) FROM titles
          UNION ALL SELECT concat_ws(' ', id, folder, path, fingerprint, container, tracks, broken, keyframes) FROM files
          UNION ALL SELECT path FROM library_folders";
     let mut texts = sqlx::query_scalar::<_, String>(texts).fetch(copy);

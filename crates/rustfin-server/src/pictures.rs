@@ -329,6 +329,11 @@ pub async fn keep(
                  AND iif(?3 IS NULL, backdrop IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)
                  AND (?4 IS NULL OR (?4, id, ?5) IN (SELECT id, title_id, fingerprint FROM files))"
         }
+        Picture::Still => {
+            "UPDATE titles SET still = ?1, still_from = ?4 WHERE id = ?2
+                 AND iif(?3 IS NULL, still IS NULL, \"match\" = 'matched' AND tmdb_id = ?3)
+                 AND (?4 IS NULL OR (?4, id, ?5) IN (SELECT id, title_id, fingerprint FROM files))"
+        }
     };
     let set = sqlx::query(query).bind(&version).bind(title).bind(film);
     let set = set.bind(file).bind(fingerprint);
@@ -336,6 +341,7 @@ pub async fn keep(
     let now = match picture {
         Picture::Poster => "SELECT poster FROM titles WHERE id = ?",
         Picture::Backdrop => "SELECT backdrop FROM titles WHERE id = ?",
+        Picture::Still => "SELECT still FROM titles WHERE id = ?",
     };
     let now: Option<Option<String>> = sqlx::query_scalar(now)
         .bind(title)

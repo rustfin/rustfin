@@ -42,6 +42,7 @@ mod review;
 mod router;
 mod scan;
 mod self_check;
+mod series;
 mod sessions;
 mod settings;
 mod setup;

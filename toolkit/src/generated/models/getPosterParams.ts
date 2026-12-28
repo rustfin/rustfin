@@ -8,7 +8,7 @@
 
 export type GetPosterParams = {
   /**
-   * In pixels. A poster has 342 and 780, a backdrop 1280.
+   * In pixels. A poster has 342 and 780, a backdrop 1280, a still 300.
    * @minimum 0
    */
   width: number;

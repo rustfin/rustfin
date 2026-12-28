@@ -1,6 +1,7 @@
-//! Films: who may see one, the lists and pages of them, their pictures, and opening their files.
+//! Films, series and episodes: who may see one, the lists and pages of them, their pictures, and opening their files.
 
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, ErrorKind},
     os::fd::AsRawFd,
@@ -29,6 +30,7 @@ use crate::{
     pick,
     probe::Tracks,
     progress::{self, Progress},
+    series::{self, Season, UpNext},
     sessions::{OrKey, SignedIn, Viewer},
 };
 
@@ -41,44 +43,114 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(one))
         .routes(routes!(poster))
         .routes(routes!(backdrop))
+        .routes(routes!(still))
 }
 
 /// Reads titles that a person may see, and no others: `?1` is their ID. The one place that says who may see
 /// what, so every query for a person starts with it. Takes what comes after, such as `AND t.id = ?2`.
+///
+/// A season and an episode have the age rating of their series (`s`). When that is in another library, as only a
+/// made-up backup has it, it counts as none.
 macro_rules! select_titles {
     ($rest:literal) => {
         select_titles!("t.missing_since IS NULL", $rest)
     };
     ($is_there:literal, $rest:literal) => {
         concat!(
-            "SELECT t.* FROM titles t WHERE ",
+            "SELECT t.*, s.name AS series_name, s.poster AS series_poster,
+                 iif(t.series_id IS NULL, t.age_rating, s.age_rating) AS rated
+             FROM titles t LEFT JOIN titles s ON (s.id, s.library_id) = (t.series_id, t.library_id) WHERE ",
             $is_there,
             " AND EXISTS (
                  SELECT 1 FROM accounts a WHERE a.id = ?1
                  AND (a.role = 'admin' OR (a.id, t.library_id) IN (SELECT * FROM account_libraries))
                  -- Without a rating nobody knows, so not for someone with a cap: NULL is no yes.
-                 AND (a.rating_cap IS NULL OR t.age_rating <= a.rating_cap)) ",
+                 AND (a.rating_cap IS NULL
+                     OR iif(t.series_id IS NULL, t.age_rating, s.age_rating) <= a.rating_cap)) ",
             $rest
         )
     };
 }
 pub(crate) use select_titles;
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, sqlx::Type, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+#[schema(as = TitleKind)]
+pub enum Kind {
+    Film,
+    Series,
+    /// Of a series. Get what is in it with `listEpisodes`.
+    Season,
+    Episode,
+}
+
 #[derive(FromRow)]
 pub struct Title {
     pub id: String,
     pub library_id: String,
+    pub kind: Kind,
+    /// Empty for a season or an episode whose name nobody knows.
     pub name: String,
+    pub series_id: Option<String>,
+    series_name: Option<String>,
+    series_poster: Option<String>,
+    pub season: Option<i64>,
+    episode: Option<i64>,
+    pub last_episode: Option<i64>,
     sort_name: String,
     part: Option<u8>,
     year: Option<i32>,
+    last_year: Option<i32>,
+    #[sqlx(rename = "rated")]
     age_rating: Option<u8>,
-    description: Option<String>,
+    pub description: Option<String>,
     runtime_ms: Option<i64>,
     #[sqlx(rename = "match")]
     is_match: Match,
     poster: Option<String>,
     backdrop: Option<String>,
+    still: Option<String>,
+}
+
+/// Where an episode is in its series.
+#[derive(Serialize, ToSchema)]
+pub struct InSeries {
+    series_id: String,
+    series_name: String,
+    /// 0: the specials. None: the name of its file says no episode.
+    season: Option<i64>,
+    /// The first one, when its file is several episodes.
+    episode: Option<i64>,
+    /// The last one then. None: it is only one.
+    last_episode: Option<i64>,
+}
+
+impl Title {
+    fn in_series(&self) -> Option<InSeries> {
+        Some(InSeries {
+            series_id: self
+                .series_id
+                .clone()
+                .filter(|_| self.kind == Kind::Episode)?,
+            series_name: self.series_name.clone().unwrap_or_default(),
+            season: self.season,
+            episode: self.episode,
+            last_episode: self.last_episode.filter(|last| Some(*last) != self.episode),
+        })
+    }
+
+    /// For admins, where nothing around it says which series it is of.
+    pub fn full_name(&self) -> String {
+        let number = |sign: &str, number: Option<i64>| Some(format!("{sign}{}", number?));
+        let parts = [
+            self.series_name.clone(),
+            number("S", self.season),
+            number("E", self.episode),
+            Some(self.name.clone()).filter(|name| !name.is_empty()),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// The title, if this person may see it.
@@ -199,6 +271,23 @@ pub async fn files_of(db: &mut SqliteConnection, titles: &[&str]) -> sqlx::Resul
     .bind(types::Json(titles))
     .fetch_all(db)
     .await
+}
+
+/// Which of these series and seasons have an episode in a folder that can be reached. Whether that one plays is
+/// only said for the episode: a wall of series would have to read thousands of files for it.
+async fn reachable(db: &mut SqliteConnection, titles: &[&str]) -> sqlx::Result<HashSet<String>> {
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT s.id FROM titles s WHERE s.id IN (SELECT value FROM json_each(?)) AND EXISTS (
+             SELECT 1 FROM titles e JOIN files f ON f.title_id = e.id
+             WHERE e.series_id = ifnull(s.series_id, s.id) AND e.kind = 'episode'
+                 AND (s.kind = 'series' OR e.season IS s.season) AND f.missing_since IS NULL
+                 AND (f.library_id, f.folder) IN (SELECT library_id, path FROM library_folders
+                     WHERE confirmed AND offline_since IS NULL))",
+    )
+    .bind(types::Json(titles))
+    .fetch_all(db)
+    .await?;
+    Ok(found.into_iter().collect())
 }
 
 fn can_play<'a>(files: impl Iterator<Item = &'a TitleFile>, has_ffmpeg: bool) -> CanPlay {
@@ -348,6 +437,8 @@ pub fn fold(name: &str) -> String {
 pub enum Picture {
     Poster,
     Backdrop,
+    /// Of an episode.
+    Still,
 }
 
 impl Picture {
@@ -355,6 +446,7 @@ impl Picture {
         match self {
             Self::Poster => "poster",
             Self::Backdrop => "backdrop",
+            Self::Still => "still",
         }
     }
 
@@ -363,6 +455,7 @@ impl Picture {
         match self {
             Self::Poster => &[342, 780],
             Self::Backdrop => &[1280],
+            Self::Still => &[300],
         }
     }
 }
@@ -425,6 +518,8 @@ fn address(id: &str, picture: Picture, version: Option<&String>) -> Option<Strin
 struct Wanted {
     /// Only from this library: an ID.
     library: Option<String>,
+    /// Only `film`, `series` or `episode`. Without it: films and series, and with `search` episodes too, after those.
+    kind: Option<Kind>,
     /// Only with all of these words in the name, or the start or a part of them. Upper case, accents and
     /// punctuation don't matter.
     search: Option<String>,
@@ -445,38 +540,102 @@ fn page() -> u32 {
 #[schema(as = TitleInList)]
 pub struct Listed {
     id: String,
+    kind: Kind,
+    /// Empty for an episode whose name nobody knows. Then show its number.
     name: String,
+    /// Only for an episode.
+    in_series: Option<InSeries>,
     /// The film comes in parts, and this is the title of one of them. Show it beside the name.
     part: Option<u8>,
+    /// Of a series: when it began.
     year: Option<i32>,
+    /// When a series ended. None: it hasn't, or nobody knows.
+    last_year: Option<i32>,
     /// What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no
-    /// picture.
+    /// picture. An episode has that of its series.
     poster: Option<String>,
+    /// The picture of an episode, the same way with `?width=300`.
+    still: Option<String>,
+    /// For a series, `yes` as long as one of its episodes can be reached.
     can_play: CanPlay,
 }
 
 impl Listed {
-    /// `files`: those of this title.
+    /// `files`: those of this film or episode.
     pub fn new(title: Title, files: &[TitleFile], has_ffmpeg: bool) -> Self {
+        Self::with(title, can_play(files.iter(), has_ffmpeg))
+    }
+
+    fn with(title: Title, can_play: CanPlay) -> Self {
         Self {
-            can_play: can_play(files.iter(), has_ffmpeg),
-            poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
+            can_play,
+            in_series: title.in_series(),
+            poster: poster_of(&title),
+            still: address(&title.id, Picture::Still, title.still.as_ref()),
             id: title.id,
+            kind: title.kind,
             name: title.name,
             part: title.part,
             year: title.year,
+            last_year: title.last_year,
         }
     }
+}
+
+pub fn poster_of(title: &Title) -> Option<String> {
+    match &title.series_id {
+        Some(series) if title.kind == Kind::Episode => {
+            address(series, Picture::Poster, title.series_poster.as_ref())
+        }
+        _ => address(&title.id, Picture::Poster, title.poster.as_ref()),
+    }
+}
+
+/// The same for several, in this order, and how long each is.
+pub async fn listed(
+    db: &mut SqliteConnection,
+    titles: Vec<Title>,
+    has_ffmpeg: bool,
+) -> sqlx::Result<Vec<(Listed, Option<i64>)>> {
+    let is_group = |title: &Title| matches!(title.kind, Kind::Series | Kind::Season);
+    let ids = |of_group: bool| -> Vec<&str> {
+        let titles = titles.iter().filter(|title| is_group(title) == of_group);
+        titles.map(|title| &*title.id).collect()
+    };
+    let reachable = reachable(db, &ids(true)).await?;
+    let mut files = files_of(db, &ids(false)).await?;
+    files.sort_by(|a, b| a.title_id.cmp(&b.title_id));
+    let list = titles.into_iter().map(|title| {
+        if is_group(&title) {
+            let is_there = reachable.contains(&title.id);
+            let can_play = if is_there {
+                CanPlay::Yes
+            } else {
+                CanPlay::Offline
+            };
+            return (Listed::with(title, can_play), None);
+        }
+        let start = files.partition_point(|file| file.title_id < title.id);
+        let end = files.partition_point(|file| file.title_id <= title.id);
+        let files = &files[start..end];
+        let title = Listed::new(title, files, has_ffmpeg);
+        (title, length(files.to_vec(), has_ffmpeg))
+    });
+    Ok(list.collect())
 }
 
 #[derive(Serialize, ToSchema)]
 struct TitlePage {
     titles: Vec<Listed>,
+    /// Which of `film` and `series` you have at all, whatever was asked for.
+    kinds: Vec<Kind>,
     /// Send it as `after` to get the next page. None: this was the last.
     next: Option<String>,
 }
 
-/// The titles you may see, by name and part. "The", "A" and "An" at the start don't count.
+/// The films and series you may see, by name and part. "The", "A" and "An" at the start don't count.
+///
+/// Get the seasons of a series with `getTitle`, and their episodes with `listEpisodes`.
 ///
 /// Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.
 #[utoipa::path(
@@ -486,7 +645,7 @@ struct TitlePage {
     params(Wanted),
     responses(
         (status = 200, description = "One page of them", body = TitlePage),
-        (status = 422, description = "`limit` is not from 1 to 200, or `after` is not a `next`", body = ApiError),
+        (status = 422, description = "`limit` is not from 1 to 200, `after` is not a `next`, or `kind` is `season`", body = ApiError),
         GuardErrors,
         QueryErrors,
         CommonErrors,
@@ -501,6 +660,9 @@ async fn list(
     if !(1..=LONGEST_PAGE).contains(&limit) {
         return Err(wrong_input("A page has 1 to 200 titles."));
     }
+    if wanted.kind == Some(Kind::Season) {
+        return Err(wrong_input("Seasons come with their series. Get that one."));
+    }
     let after = match &wanted.after {
         Some(after) => read_next(after)
             .ok_or_else(|| wrong_input("Send `next` as it came, or leave it out."))?,
@@ -509,43 +671,66 @@ async fn list(
     let words = fold(wanted.search.as_deref().unwrap_or_default());
     let words: Vec<&str> = words.split_whitespace().collect();
     let mut db = app.db.begin().await?;
-    let mut titles: Vec<Title> = sqlx::query_as(select_titles!(
-        "AND (?2 IS NULL OR t.library_id = ?2)
-         AND NOT EXISTS (SELECT 1 FROM json_each(?3) WHERE instr(t.search_name, value) = 0)
-         AND (t.sort_name, t.id) > (?4, ?5) ORDER BY t.sort_name, t.id LIMIT ?6"
-    ))
-    .bind(&by.account.id)
-    .bind(&wanted.library)
-    .bind(types::Json(words))
-    .bind(&after.0)
-    .bind(&after.1)
-    .bind(limit + 1)
-    .fetch_all(&mut *db)
-    .await?;
+    // Each has its own index, which SQLite only uses when the query says so by itself.
+    let query = match wanted.kind {
+        _ if !words.is_empty() => select_titles!(
+            "AND (?2 IS NULL OR t.library_id = ?2) AND (t.kind = 'episode', t.sort_name, t.id) > (?3, ?4, ?5)
+             AND iif(?7 IS NULL, t.kind <> 'season', t.kind = ?7)
+             AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE instr(t.search_name, value) = 0)
+             ORDER BY t.kind = 'episode', t.sort_name, t.id LIMIT ?6"
+        ),
+        None => select_titles!(
+            "AND (?2 IS NULL OR t.library_id = ?2) AND t.series_id IS NULL AND ?3 = 0
+             AND (t.sort_name, t.id) > (?4, ?5) ORDER BY t.sort_name, t.id LIMIT ?6"
+        ),
+        Some(_) => select_titles!(
+            "AND (?2 IS NULL OR t.library_id = ?2) AND t.kind = ?7 AND ?3 < 2
+             AND (t.sort_name, t.id) > (?4, ?5) ORDER BY t.sort_name, t.id LIMIT ?6"
+        ),
+    };
+    let query = sqlx::query_as(query)
+        .bind(&by.account.id)
+        .bind(&wanted.library)
+        .bind(after.0)
+        .bind(&after.1)
+        .bind(&after.2)
+        .bind(limit + 1);
+    let query = match wanted.kind {
+        _ if !words.is_empty() => query.bind(wanted.kind).bind(types::Json(words)),
+        None => query,
+        Some(kind) => query.bind(kind),
+    };
+    let mut titles: Vec<Title> = query.fetch_all(&mut *db).await?;
     let has_more = titles.len() > limit as usize;
     titles.truncate(limit as usize);
     let last = titles.last().filter(|_| has_more);
-    let next = last.map(|last| next_after(&last.sort_name, &last.id));
-    let ids: Vec<&str> = titles.iter().map(|title| &*title.id).collect();
-    let mut files = files_of(&mut db, &ids).await?;
-    files.sort_by(|a, b| a.title_id.cmp(&b.title_id));
-    let has_ffmpeg = app.ffmpeg.is_found();
-    let titles = titles.into_iter().map(|title| {
-        let start = files.partition_point(|file| file.title_id < title.id);
-        let end = files.partition_point(|file| file.title_id <= title.id);
-        Listed::new(title, &files[start..end], has_ffmpeg)
-    });
-    let titles = titles.collect();
-    Ok(Json(TitlePage { titles, next }))
+    let next = last.map(next_after);
+    let mut kinds = Vec::new();
+    for kind in [Kind::Film, Kind::Series] {
+        let one: Option<Title> = sqlx::query_as(select_titles!("AND t.kind = ?2 LIMIT 1"))
+            .bind(&by.account.id)
+            .bind(kind)
+            .fetch_optional(&mut *db)
+            .await?;
+        kinds.extend(one.map(|_| kind));
+    }
+    let titles = listed(&mut db, titles, app.ffmpeg.is_found()).await?;
+    let titles = titles.into_iter().map(|(title, _)| title).collect();
+    Ok(Json(TitlePage {
+        titles,
+        kinds,
+        next,
+    }))
 }
 
-/// Both parts, because titles can have the same name.
-fn next_after(sort_name: &str, id: &str) -> String {
-    let place = serde_json::to_vec(&(sort_name, id)).expect("text is always valid JSON");
+/// Whether it is an episode, because those come last in a search, and its ID, because titles can have the same name.
+fn next_after(last: &Title) -> String {
+    let place = (last.kind == Kind::Episode, &last.sort_name, &last.id);
+    let place = serde_json::to_vec(&place).expect("text is always valid JSON");
     BASE64URL_NOPAD.encode(&place)
 }
 
-fn read_next(next: &str) -> Option<(String, String)> {
+fn read_next(next: &str) -> Option<(bool, String, String)> {
     let place = BASE64URL_NOPAD.decode(next.as_bytes()).ok()?;
     serde_json::from_slice(&place).ok()
 }
@@ -555,12 +740,20 @@ fn read_next(next: &str) -> Option<(String, String)> {
 struct TitleDetails {
     id: String,
     library_id: String,
+    kind: Kind,
+    /// Empty for a season or an episode whose name nobody knows. Then show its number.
     name: String,
+    /// Only for an episode.
+    in_series: Option<InSeries>,
     /// The film comes in parts, and this is the title of one of them. Show it beside the name.
     part: Option<u8>,
+    /// Of a series: when it began.
     year: Option<i32>,
+    /// When a series ended. None: it hasn't, or nobody knows.
+    last_year: Option<i32>,
     description: Option<String>,
-    /// For people of this age and up. None: nobody knows, and people with a rating cap don't see it.
+    /// For people of this age and up. None: nobody knows, and people with a rating cap don't see it. An episode has
+    /// that of its series.
     #[schema(minimum = 0, maximum = 18)]
     age_rating: Option<u8>,
     /// How long it is, in milliseconds.
@@ -570,12 +763,21 @@ struct TitleDetails {
     poster: Option<String>,
     /// The same, with `?width=1280`.
     backdrop: Option<String>,
+    /// The picture of an episode, the same way with `?width=300`.
+    still: Option<String>,
+    /// For a series, `yes` as long as one of its episodes can be reached.
     can_play: CanPlay,
     r#match: Match,
     /// How far you are. None: you never started it.
     progress: Option<Progress>,
     /// For admins: the names of its files, without their folders. None for everyone else.
     file_names: Option<Vec<String>>,
+    /// Of a series: the specials come after the others, and last the videos whose names say no episode.
+    seasons: Vec<Season>,
+    /// Of a series: the episode to play now. None: none is there right now.
+    up_next: Option<UpNext>,
+    /// Of an episode: the one to play after it. Specials are only followed by specials. None: it is the last.
+    next: Option<Listed>,
 }
 
 /// One title.
@@ -606,18 +808,44 @@ async fn one(
     };
     let names = || files.iter().map(name).collect();
     let longest = files.iter().filter_map(|file| file.duration_ms).max();
-    let progress = progress::find(&mut db, &by.account.id, &title.id).await?;
+    let person = &by.account.id;
+    let progress = progress::find(&mut db, person, &title.id).await?;
     let has_ffmpeg = app.ffmpeg.is_found();
+    let (mut seasons, mut up_next, mut next) = (Vec::new(), None, None);
+    let mut playable = can_play(files.iter(), has_ffmpeg);
+    if matches!(title.kind, Kind::Series | Kind::Season) {
+        let reachable = reachable(&mut db, &[&title.id]).await?;
+        playable = if reachable.is_empty() {
+            CanPlay::Offline
+        } else {
+            CanPlay::Yes
+        };
+    }
+    if title.kind == Kind::Series {
+        seasons = series::seasons(&mut db, person, &title.id).await?;
+        up_next = series::up_next(&mut db, person, &title.id, has_ffmpeg).await?;
+    }
+    if let Some(after) = series::after(&mut db, person, &title).await? {
+        let after = listed(&mut db, vec![after], has_ffmpeg).await?.pop();
+        next = after.map(|(title, _)| title);
+    }
     Ok(Json(TitleDetails {
-        can_play: can_play(files.iter(), has_ffmpeg),
-        file_names: by.account.is_admin().then(names),
-        poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
+        can_play: playable,
+        file_names: (by.account.is_admin() && !files.is_empty()).then(names),
+        in_series: title.in_series(),
+        seasons,
+        up_next,
+        next,
+        poster: poster_of(&title),
         backdrop: address(&title.id, Picture::Backdrop, title.backdrop.as_ref()),
+        still: address(&title.id, Picture::Still, title.still.as_ref()),
+        kind: title.kind,
         id: title.id,
         library_id: title.library_id,
         name: title.name,
         part: title.part,
         year: title.year,
+        last_year: title.last_year,
         description: title.description,
         age_rating: title.age_rating,
         runtime_ms: title.runtime_ms.or(longest),
@@ -630,7 +858,7 @@ async fn one(
 #[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 struct Size {
-    /// In pixels. A poster has 342 and 780, a backdrop 1280.
+    /// In pixels. A poster has 342 and 780, a backdrop 1280, a still 300.
     width: u32,
 }
 
@@ -687,6 +915,31 @@ async fn backdrop(
     send(&app, &by, place, Picture::Backdrop, size.width).await
 }
 
+/// The picture of an episode. Everything else is as with `getPoster`.
+#[utoipa::path(
+    get,
+    path = "/titles/{id}/still/{version}",
+    operation_id = "getStill",
+    params(("id" = String, Path), ("version" = String, Path), Size),
+    responses(
+        (status = 200, description = "The picture", content(
+            (Vec<u8> = "image/jpeg"), (Vec<u8> = "image/png"), (Vec<u8> = "image/webp")
+        )),
+        (status = 404, description = "No such title or picture, or you may not see it", body = ApiError),
+        GuardErrors,
+        QueryErrors,
+        CommonErrors,
+    )
+)]
+async fn still(
+    Viewer(by): Viewer,
+    State(app): State<App>,
+    Id(place): Id<(String, String)>,
+    Query(size): Query<Size>,
+) -> Result<Response, Failure> {
+    send(&app, &by, place, Picture::Still, size.width).await
+}
+
 async fn send(
     app: &App,
     by: &SignedIn,
@@ -699,6 +952,7 @@ async fn send(
     let is_now = match picture {
         Picture::Poster => title.poster,
         Picture::Backdrop => title.backdrop,
+        Picture::Still => title.still,
     };
     let cache = &app.restores.settings.folders.cache;
     let file = (is_now.as_ref() == Some(&version) && picture.widths().contains(&width))
@@ -734,13 +988,15 @@ mod tests {
     async fn add_pictures(server: &TestServer, title: &str) {
         let cache = &server.app.restores.settings.folders.cache;
         fs::create_dir_all(picture_folder(cache, title).unwrap()).unwrap();
-        for picture in [Picture::Poster, Picture::Backdrop] {
+        for picture in [Picture::Poster, Picture::Backdrop, Picture::Still] {
             for width in picture.widths() {
                 let file = picture_file(cache, title, picture, "v1", *width).unwrap();
                 fs::write(file, JPEG).unwrap();
             }
         }
-        let set = sqlx::query("UPDATE titles SET poster = 'v1', backdrop = 'v1' WHERE id = ?");
+        let set = sqlx::query(
+            "UPDATE titles SET poster = 'v1', backdrop = 'v1', still = 'v1' WHERE id = ?",
+        );
         set.bind(title).execute(&server.app.db).await.unwrap();
     }
 
@@ -754,13 +1010,16 @@ mod tests {
     }
 
     /// A new route with a title in it goes in here.
-    const ROUTES: [&str; 5] = [
+    const ROUTES: [&str; 6] = [
         "GET /v1/titles/{id}",
         "GET /v1/titles/{id}/poster/v1?width=342",
         "GET /v1/titles/{id}/backdrop/v1?width=1280",
+        "GET /v1/titles/{id}/still/v1?width=300",
         "POST /v1/me/playback",
         "PUT /v1/titles/{id}/watched",
     ];
+    /// Only a season has these.
+    const IN_SEASON: &str = "GET /v1/titles/{id}/episodes";
     /// And a new list here.
     const LISTS: [&str; 4] = [
         "GET /v1/titles",
@@ -778,7 +1037,11 @@ mod tests {
                 let (_, tested) = route.split_once(' ').unwrap();
                 tested.split('?').next() == Some(&path)
             };
-            let is_listed = ROUTES.iter().chain(&LISTS).any(is_tested);
+            let is_listed = ROUTES
+                .iter()
+                .chain(&LISTS)
+                .chain([&IN_SEASON])
+                .any(is_tested);
             assert!(!path.contains("/titles") || is_listed, "{path} isn't here");
         }
 
@@ -850,7 +1113,7 @@ mod tests {
                 }
             }
             // Everyone is in every film, also from before they lost it.
-            let started = "INSERT OR REPLACE INTO progress SELECT a.id, t.id, 60000, 0, 1 FROM accounts a, titles t";
+            let started = "INSERT OR REPLACE INTO progress SELECT a.id, t.id, 60000, 0, 1, 1 FROM accounts a, titles t";
             sqlx::query(started).execute(&server.app.db).await.unwrap();
             for route in LISTS {
                 let in_one = route.contains("{library}");
@@ -869,6 +1132,76 @@ mod tests {
             let page = server.ask(&token, &what, Value::Null).await;
             assert_eq!((page.status, names(&page.body)), (200, sees));
         }
+    }
+
+    #[tokio::test]
+    async fn a_hidden_series_hides_its_seasons_and_episodes_everywhere() {
+        let server = TestServer::new().await;
+        let admin = server.admin().await;
+        let library = server.add_library(&admin, "Series").await;
+        let others = server.add_library(&admin, "Others").await;
+        for (library, series, rating) in [
+            (&library, "mild", Some(6)),
+            (&library, "wild", Some(18)),
+            (&library, "unrated", None),
+            (&others, "elsewhere", Some(0)),
+        ] {
+            server.add_series(library, series, rating).await;
+            let episode = format!("{series}-e1");
+            server.add_episode(series, &episode, Some((1, 1, 1))).await;
+            for id in [series, &format!("{series}-1"), &episode] {
+                add_pictures(&server, id).await;
+            }
+        }
+        // What an episode says about itself doesn't count.
+        let set = "UPDATE titles SET age_rating = 0 WHERE kind = 'episode'";
+        sqlx::query(set).execute(&server.app.db).await.unwrap();
+        let sam = server.add(&admin, "sam", "regular").await;
+        let rights = json!({"libraries": [library], "rating_cap": 6});
+        server.change(&admin, &sam, rights).await;
+        let token = server.sign_in("sam", PASSWORD).await;
+        for series in ["mild", "wild", "unrated", "elsewhere"] {
+            for part in ["", "-1", "-e1"] {
+                for route in ROUTES.into_iter().chain([IN_SEASON]) {
+                    let is_playing = route.starts_with("POST");
+                    if part != "-1" && route == IN_SEASON || part != "-e1" && is_playing {
+                        continue;
+                    }
+                    let ask = async |id: &str| {
+                        let body = match route {
+                            "POST /v1/me/playback" => json!({"title_id": id}),
+                            "PUT /v1/titles/{id}/watched" => json!({"is_watched": true}),
+                            _ => Value::Null,
+                        };
+                        let answer = server.ask(&token, &route.replace("{id}", id), body).await;
+                        (answer.status, answer.body)
+                    };
+                    let answer = ask(&format!("{series}{part}")).await;
+                    if series == "mild" {
+                        assert!(answer.0 < 300, "{route} {part}: {}", answer.1);
+                    } else {
+                        assert_eq!(answer.0, 404, "{route} {series}{part}");
+                        assert_eq!(answer, ask("none").await, "{route} {series}{part}");
+                    }
+                }
+            }
+        }
+        // Everyone is in every episode.
+        let started = "INSERT OR REPLACE INTO progress SELECT a.id, t.id, 600000, 0, 1, 1 FROM accounts a, titles t";
+        sqlx::query(started).execute(&server.app.db).await.unwrap();
+        for (list, expected) in [
+            ("GET /v1/titles", "mild"),
+            ("GET /v1/titles?kind=episode", "mild-e1"),
+            ("GET /v1/titles?search=e1", "mild-e1"),
+            ("GET /v1/me/continue", "mild-e1"),
+        ] {
+            let page = server.ask(&token, list, Value::Null).await.body;
+            assert_eq!(names(&page), [expected], "{list}");
+        }
+        let page = server
+            .ask(&token, "GET /v1/titles?kind=film", Value::Null)
+            .await;
+        assert_eq!(page.body["kinds"], json!(["series"]));
     }
 
     #[tokio::test]

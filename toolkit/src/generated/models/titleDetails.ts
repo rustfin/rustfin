@@ -6,15 +6,21 @@
  * OpenAPI spec version: 1
  */
 import type { CanPlay } from './canPlay';
+import type { InSeries } from './inSeries';
 import type { Progress } from './progress';
+import type { Season } from './season';
+import type { TitleInList } from './titleInList';
+import type { TitleKind } from './titleKind';
 import type { TitleMatch } from './titleMatch';
+import type { UpNext } from './upNext';
 
 /**
  * Everything about one title.
  */
 export interface TitleDetails {
   /**
-     * For people of this age and up. None: nobody knows, and people with a rating cap don't see it.
+     * For people of this age and up. None: nobody knows, and people with a rating cap don't see it. An episode has
+     * that of its series.
      * @minimum 0
      * @maximum 18
      * @nullable
@@ -25,6 +31,7 @@ export interface TitleDetails {
      * @nullable
      */
   backdrop?: string | null;
+  /** For a series, `yes` as long as one of its episodes can be reached. */
   can_play: CanPlay;
   /** @nullable */
   description?: string | null;
@@ -34,9 +41,18 @@ export interface TitleDetails {
      */
   file_names?: string[] | null;
   id: string;
+  in_series?: InSeries | null;
+  kind: TitleKind;
+  /**
+     * When a series ended. None: it hasn't, or nobody knows.
+     * @nullable
+     */
+  last_year?: number | null;
   library_id: string;
   match: TitleMatch;
+  /** Empty for a season or an episode whose name nobody knows. Then show its number. */
   name: string;
+  next?: TitleInList | null;
   /**
      * The film comes in parts, and this is the title of one of them. Show it beside the name.
      * @minimum 0
@@ -55,6 +71,17 @@ export interface TitleDetails {
      * @nullable
      */
   runtime_ms?: number | null;
-  /** @nullable */
+  /** Of a series: the specials come after the others, and last the videos whose names say no episode. */
+  seasons: Season[];
+  /**
+     * The picture of an episode, the same way with `?width=300`.
+     * @nullable
+     */
+  still?: string | null;
+  up_next?: UpNext | null;
+  /**
+     * Of a series: when it began.
+     * @nullable
+     */
   year?: number | null;
 }

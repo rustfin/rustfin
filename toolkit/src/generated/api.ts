@@ -20,10 +20,12 @@ import type {
   Credentials,
   Device,
   DeviceAbilities,
+  EpisodeInSeason,
   FirstAdmin,
   FolderOfLibrary,
   GetBackdropParams,
   GetPosterParams,
+  GetStillParams,
   Https,
   JobState,
   Join,
@@ -1186,6 +1188,18 @@ export const getGetBackdropUrl = (id: string,
 
 
 
+export type listEpisodesResponse = ResponseOf<{ 200: EpisodeInSeason[]; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListEpisodesUrl = (id: string,) => {
+
+
+
+
+  return `/v1/titles/${encodeURIComponent(String(id))}/episodes`
+}
+
+
+
 export type getPosterResponse = ResponseOf<{ 200: Blob; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetPosterUrl = (id: string,
@@ -1196,6 +1210,20 @@ export const getGetPosterUrl = (id: string,
   const stringifiedParams = serializeQuery(params);
 
   return stringifiedParams.length > 0 ? `/v1/titles/${encodeURIComponent(String(id))}/poster/${encodeURIComponent(String(version))}?${stringifiedParams}` : `/v1/titles/${encodeURIComponent(String(id))}/poster/${encodeURIComponent(String(version))}`
+}
+
+
+
+export type getStillResponse = ResponseOf<{ 200: Blob; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getGetStillUrl = (id: string,
+    version: string,
+    params: GetStillParams,) => {
+
+
+  const stringifiedParams = serializeQuery(params);
+
+  return stringifiedParams.length > 0 ? `/v1/titles/${encodeURIComponent(String(id))}/still/${encodeURIComponent(String(version))}?${stringifiedParams}` : `/v1/titles/${encodeURIComponent(String(id))}/still/${encodeURIComponent(String(version))}`
 }
 
 
@@ -1826,9 +1854,12 @@ const confirmPassword = (passwordAgain: PasswordAgain, options?: CallOptions) =>
   });
 
 /**
- * The first minute of a film doesn't count as started, and in its last twentieth it counts as watched: see
+ * A series is in it once, with the episode to go on with: the one you stopped in, or the one after the last that you
+ * saw. After its last episode it isn't in it any more.
+ *
+ * The first minute of a film or an episode doesn't count as started, and in its last twentieth it counts as watched: see
  * `savePosition`. A film you may not see any more isn't in it, and neither is one whose files are all gone right now.
- * @summary The films you started and didn't finish, for a row "Continue watching".
+ * @summary The films you started and didn't finish, and the series you are in, for a row "Continue watching".
  */
 const listStarted = ( options?: CallOptions) =>
   execute<listStartedResponse>({
@@ -2463,8 +2494,10 @@ const signOut = ( options?: CallOptions) =>
   });
 
 /**
+ * Get the seasons of a series with `getTitle`, and their episodes with `listEpisodes`.
+ *
  * Someone with a rating cap only sees titles with a rating up to it. One whose files are all gone isn't in it.
- * @summary The titles you may see, by name and part. "The", "A" and "An" at the start don't count.
+ * @summary The films and series you may see, by name and part. "The", "A" and "An" at the start don't count.
  */
 const listTitles = (params?: ListTitlesParams, options?: CallOptions) =>
   execute<listTitlesResponse>({
@@ -2497,6 +2530,16 @@ const getBackdrop = (id: string,
   });
 
 /**
+ * @summary The episodes of a season, in their order. `id` is that of the season, from `getTitle` for its series.
+ */
+const listEpisodes = (id: string, options?: CallOptions) =>
+  execute<listEpisodesResponse>({
+    url: getListEpisodesUrl(id),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * On a household's device it takes no `Rustfin-Switch-Number`, because a page can't send one with a picture. It
  * goes by who is watching right now, and doesn't count as use.
  * @summary The poster of a title, at the address that came with the title. It never changes, so keep it.
@@ -2512,9 +2555,24 @@ const getPoster = (id: string,
   });
 
 /**
+ * @summary The picture of an episode. Everything else is as with `getPoster`.
+ */
+const getStill = (id: string,
+    version: string,
+    params: GetStillParams, options?: CallOptions) =>
+  execute<getStillResponse>({
+    url: getGetStillUrl(id,version,params),
+    method: 'GET',
+    responseType: 'blob',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * After the last episode that you mark as watched the next one comes, unless you are further on in the series already.
+ *
  * Either way it starts from the beginning the next time, and isn't in `listStarted` any more. A player that is still
  * going on with it changes that again, but not with its next `savePosition`: see there.
- * @summary Mark a title as watched or not watched, for yourself.
+ * @summary Mark a title as watched or not watched, for yourself. For a season or a series that is all of its episodes.
  */
 const setWatched = (id: string,
     watched: Watched, options?: CallOptions) =>
@@ -2596,5 +2654,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, removeLibrary, getRemoveLibraryUrl, changeLibrary, getChangeLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listStarted, getListStartedUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, savePosition, getSavePositionUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, setWatched, getSetWatchedUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, removeLibrary, getRemoveLibraryUrl, changeLibrary, getChangeLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listStarted, getListStartedUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, savePosition, getSavePositionUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, listEpisodes, getListEpisodesUrl, getPoster, getGetPosterUrl, getStill, getGetStillUrl, setWatched, getSetWatchedUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };

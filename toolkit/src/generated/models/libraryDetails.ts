@@ -15,6 +15,7 @@ import type { LibraryLook } from './libraryLook';
 export interface LibraryDetails {
   /** How many files the server can't read. */
   broken: number;
+  episodes: number;
   /** How many films people can see in it. */
   films: number;
   folders: LibraryFolder[];
@@ -27,6 +28,8 @@ export interface LibraryDetails {
   looked_at?: number | null;
   looking?: LibraryLook | null;
   name: string;
-  /** How many of those TMDB was asked about and gave no information. */
+  /** How many series, and how many episodes and other videos in them. */
+  series: number;
+  /** How many of the films and series TMDB was asked about and gave no information. */
   unmatched: number;
 }
