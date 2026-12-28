@@ -75,7 +75,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [chromium, firefox, webkit]
+        include:
+          - { name: chromium, browser: chromium }
+          - { name: firefox, browser: firefox }
+          # Its player draws without a graphics card. Two films at once keep the machine so busy that tests run out of
+          # time, so it gets two machines and one test at a time.
+          - { name: webkit-1, browser: webkit, args: --workers=1 --shard=1/2 }
+          - { name: webkit-2, browser: webkit, args: --workers=1 --shard=2/2 }
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -102,11 +108,13 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ matrix.name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package.json') }}
+          key: playwright-${{ matrix.browser }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package.json') }}
       # Downloads only what the cache didn't have. The system packages are never cached.
-      - run: bunx --bun playwright install --with-deps ${{ matrix.name }}
+      - run: bunx --bun playwright install --with-deps ${{ matrix.browser }}
         working-directory: web
-      - run: bun run e2e --project=${{ matrix.name }}
+        # It hung once until the whole job was over. It takes less than a minute.
+        timeout-minutes: 5
+      - run: bun run e2e --project=${{ matrix.browser }} ${{ matrix.args }}
         working-directory: web
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

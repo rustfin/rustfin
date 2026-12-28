@@ -120,8 +120,8 @@ pub struct OnHousehold {
 /// An admin.
 pub struct Admin(SignedIn);
 
-/// Lets API keys in too: `OrKey<SignedIn>` or `OrKey<Admin>`. Every other guard refuses them, so a
-/// route is closed to keys unless it says this. There is none for the guards that ask for a password.
+/// Lets API keys in too: `OrKey<SignedIn>` or `OrKey<Admin>`. Of the other guards only `Viewer`, `ByItself` and `Anyone`
+/// do, so a route is closed to keys unless it says one of these. There is none for the guards that ask for a password.
 pub struct OrKey<G>(pub G);
 
 /// Someone who typed their own password on this device in the last 15 minutes.
