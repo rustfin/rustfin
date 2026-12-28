@@ -118,10 +118,13 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
               {place ? m.film_carry_on({ time: placeAt(place) }) : m.film_play()}
             </a>
-            {#if place}
-              <a class="button second" href="/play/{id}?from=start">{m.film_from_start()}</a>
-            {/if}
-            {@render more(shown.name)}
+            <!-- Together, or the menu could be alone on a line. -->
+            <div class="rest">
+              {#if place}
+                <a class="button second" href="/play/{id}?from=start">{m.film_from_start()}</a>
+              {/if}
+              {@render more(shown.name)}
+            </div>
           </div>
         {:else}
           <p class="why">{WHY[shown.can_play]()}</p>
@@ -251,10 +254,17 @@
     gap: var(--rf-space-s);
   }
 
-  .play:has(~ .second) {
+  .rest {
+    display: flex;
+    gap: var(--rf-space-m);
+    align-items: center;
+  }
+
+  .play:has(+ .rest .second) {
     flex-basis: 100%;
   }
 
+  .rest:has(.second),
   .second {
     flex: 1;
   }
@@ -336,7 +346,8 @@
     }
 
     .play,
-    .play:has(~ .second),
+    .play:has(+ .rest .second),
+    .rest:has(.second),
     .second {
       flex: none;
     }
