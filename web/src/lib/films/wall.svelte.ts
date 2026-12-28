@@ -13,6 +13,8 @@ type Ask = {
   /** From the start again. What is on the screen stays until that is done. */
   isFresh: boolean;
   options?: typeof background | undefined;
+  /** What has to be there too before they are shown. */
+  first?: Promise<void> | undefined;
 };
 
 class Wall {
@@ -25,7 +27,7 @@ class Wall {
 
   /** The first film in sight, and how far the page was scrolled past its top. None: the page was at its start. */
   place: { id: string; past: number } | undefined;
-  /** The film that was opened from here last. It has the focus when someone is back. */
+  /** The address of the film that was opened from here last. Its link has the focus when someone is back. */
   opened: string | undefined;
   /** How it was laid out, so that it has its full height at once on the way back. */
   columns = $state(0);
@@ -56,15 +58,15 @@ class Wall {
     this.next = this.problem = undefined;
   }
 
-  /** Shows these films. */
-  open(search: string, version: number) {
+  /** Shows these films, but not before `first` is there: the row above them would push them down. */
+  open(search: string, version: number, first?: Promise<void>) {
     if (this.#version !== undefined && search === this.#search) return this.follow(version);
     // Until the answer comes nobody knows whether there are any.
     if (!this.titles.length) this.#clear();
     this.#search = search;
     this.#version = version;
     this.place = this.opened = undefined;
-    void this.#load({ count: FIRST_PAGE, isFresh: true });
+    void this.#load({ count: FIRST_PAGE, isFresh: true, first });
   }
 
   /** Loads them again if they may have changed since. */
@@ -95,7 +97,7 @@ class Wall {
 
   find = (id: string) => this.titles.find((title) => title.id === id);
 
-  async #load({ count, isFresh, options }: Ask) {
+  async #load({ count, isFresh, options, first }: Ask) {
     // Only the last one counts: a slow answer to an earlier search must not take its place.
     const turn = ++this.#turn;
     clearTimeout(this.#timer);
@@ -119,6 +121,7 @@ class Wall {
         next = page.next ?? null;
       } while (next && titles.length < count);
     });
+    await first;
     if (turn !== this.#turn) return;
     this.#isBusy = false;
     this.#notBefore = Date.now() + Math.max(pages, 1) * PAUSE;
