@@ -468,7 +468,8 @@ export class Server {
     const db = new Database(join(this.#folder, "config/rustfin.db"));
     db.run("PRAGMA busy_timeout = 5000");
     try {
-      return db.transaction(() => work(db))();
+      // It waits for its turn first: one that reads and then writes is refused at once when the server wrote in between.
+      return db.transaction(() => work(db)).immediate();
     } finally {
       db.close();
     }

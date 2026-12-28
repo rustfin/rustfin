@@ -69,7 +69,8 @@ const markPlayer = (page: Page) =>
   video(page).evaluate((node) => Object.assign(node, { isTheSame: true }));
 
 /** To the end, without a jump: that would be a sign that someone is there. */
-const atEnd = (page: Page) => expect(video(page)).toHaveJSProperty("ended", true, { timeout: 20_000 });
+const atEnd = (page: Page, timeout = 20_000) =>
+  expect(video(page)).toHaveJSProperty("ended", true, { timeout });
 
 test("films and series have a tab each, and the way back leads to the same one and place", async ({
   page,
@@ -229,7 +230,7 @@ test("the page of a series has its seasons and episodes, and how far someone is"
   await expect(seasons(page).getByRole("link")).toHaveText(["Season 1", "Season 2", "Specials", "Other videos"]);
   await expect(episodes(page)).toHaveText([/1\. Harbour\s*1 min/, /2–3\. Two at Once\s*3 min/, /Episode 4/]);
   await expect(page.getByText("A ship comes in.")).toBeVisible();
-  await expect(page.locator(".seasons img")).toHaveJSProperty("naturalWidth", 300);
+  await expect(page.locator(".seasons img").first()).toHaveJSProperty("naturalWidth", 300);
   await expectAccessible(page);
 
   await watch(app, ids["Comet/Season 1/Comet S01E02E03 - Two at Once.mp4"]!, 80_000);
@@ -342,7 +343,7 @@ test("a series is in the row once, with the episode to go on with, and a press p
   await page.goto("/");
   await expect(row(page).getByRole("link")).toHaveText([/Comet\s*S1 E1\s*2 min left/]);
   await watch(app, ids[first(1)]!, 199_000);
-  await expect(row(page).getByRole("link")).toHaveText([/^\s*Comet\s+Comet\s*S1 E2\s*$/]);
+  await expect(row(page).getByRole("link")).toHaveText([/^\s*Comet\s*S1 E2\s*$/]);
   await expect(row(page).locator(".bar")).toHaveCount(0);
   await row(page).getByRole("link").click();
   await isPlaying(page, ids[first(2)]!);
@@ -355,7 +356,9 @@ test("the next episode starts by itself in the same player, and the way back is 
 }, { outputDir }) => {
   test.slow();
   const app = await begin(own, page);
-  const file = filmWithChoices(outputDir, 12);
+  // Long enough: in one under 20 seconds a place right before the last twentieth can be too near to the end for the
+  // server to take that as another one.
+  const file = filmWithChoices(outputDir, 24);
   const ids = await own.addSeries(app, "Series", {
     [first(1)]: { file },
     [first(2)]: { file },
@@ -381,7 +384,7 @@ test("the next episode starts by itself in the same player, and the way back is 
     if (pathname.endsWith("/position")) told.push("place");
     if (request.method() === "POST" && pathname.endsWith("/playback")) told.push("start");
   });
-  await atEnd(page);
+  await atEnd(page, 45_000);
   await expect(next(page)).toContainText("Next episode");
   await expect(next(page)).toContainText("S1 E2");
   await expect(next(page).getByRole("timer")).toHaveText(/^Starts in \d+ s$/);
