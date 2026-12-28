@@ -4,10 +4,7 @@ import { type Cue, VttReader } from "./vtt.ts";
 
 function read(...pieces: string[]) {
   const cues: Cue[] = [];
-  const reader = new VttReader((cue, isNew) => {
-    if (isNew) cues.push(cue);
-    else expect(cues.at(-1)).toBe(cue);
-  });
+  const reader = new VttReader((cue) => cues.push(cue));
   for (const piece of pieces) reader.read(piece);
   return cues;
 }
@@ -28,6 +25,7 @@ const FILE = [
   "10:59:58.007 --> 11:00:00.000",
   "Late.",
   "",
+  "",
 ].join("\n");
 
 const CUES = [
@@ -46,8 +44,8 @@ test("it doesn't matter where one piece ends and the next begins", () => {
     expect(read(FILE.slice(0, at), FILE.slice(at))).toEqual(CUES);
 });
 
-test("a line counts before anything comes after it", () => {
-  expect(read("WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n")).toEqual([
-    { start: 1, end: 2, text: "Hello" },
-  ]);
+test("a cue counts with all of its lines at the empty one after it, before anything else comes", () => {
+  const piece = "WEBVTT\n\n00:01.000 --> 00:02.000\nHello\nagain\n";
+  expect(read(piece)).toEqual([]);
+  expect(read(piece, "\n")).toEqual([{ start: 1, end: 2, text: "Hello\nagain" }]);
 });

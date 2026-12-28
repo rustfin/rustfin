@@ -1,7 +1,7 @@
 // The subtitles of a film in the browser's player: a text track for each, filled piece by piece with the lines that
 // the server sends. The text only ever goes into a `VTTCue`, never into the page.
 import type { PlaybackPass, Subtitle } from "@rustfin/toolkit";
-import { labelOf } from "./tracks.ts";
+import { wordsOf } from "./tracks.ts";
 import { VttReader } from "./vtt.ts";
 
 const FIRST_WAIT = 1_000;
@@ -43,12 +43,13 @@ export class Subtitles {
     this.close();
     this.#address = address;
     this.#chosen = chosen;
-    this.#offered = new Map(subtitles.map((subtitle) => [subtitle.id, this.#track(subtitle)]));
+    const words = wordsOf(subtitles);
+    this.#offered = new Map(
+      subtitles.map((subtitle, i) => [subtitle.id, this.#track(subtitle, words[i]!.label)]),
+    );
   }
 
-  #track(subtitle: Subtitle) {
-    const { id, is_for_deaf, language } = subtitle;
-    const label = labelOf(subtitle);
+  #track({ id, is_for_deaf, language }: Subtitle, label: string) {
     const key = JSON.stringify([id, is_for_deaf, language, label]);
     let track = this.#tracks.get(key);
     if (!track) {
@@ -131,12 +132,10 @@ export class Subtitles {
     if (!answer.ok || !answer.body) throw new Error("not now");
     // What was there stays until its place is taken: the same line can have a slightly different time now.
     let isFirst = true;
-    let last: VTTCue;
-    const reader = new VttReader(({ start, end, text }, isNew) => {
+    const reader = new VttReader(({ start, end, text }) => {
       if (isFirst) for (const cue of [...track.cues!]) track.removeCue(cue);
       isFirst = false;
-      if (isNew) track.addCue((last = new VTTCue(start, end, text)));
-      else last.text = text;
+      track.addCue(new VTTCue(start, end, text));
       this.#to = Math.max(this.#to, start);
     });
     const pieces = answer.body.getReader();
@@ -148,8 +147,6 @@ export class Subtitles {
       reader.read(decoder.decode(value, { stream: true }));
       oncame();
     }
-    // A last line can come without its end.
-    reader.read(`${decoder.decode()}\n`);
     this.#to = Infinity;
   }
 }

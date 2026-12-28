@@ -18,12 +18,14 @@
   let { playback, sound, isChanging, subtitle, problem, onsound, onsubtitle }: Props = $props();
 
   const name = $props.id();
+  let sounds = $derived(wordsOf(playback.sounds));
+  let subtitles = $derived(wordsOf(playback.subtitles));
 </script>
 
 {#if playback.sounds.length > 1}
   <fieldset>
     <legend>{m.tracks_sound()}</legend>
-    {#each playback.sounds as track (track.index)}
+    {#each playback.sounds as track, i (track.index)}
       <label class="tick">
         <input
           type="radio"
@@ -31,7 +33,7 @@
           checked={track.index === sound}
           onchange={() => onsound(track.index)}
         />
-        {@render words(wordsOf(track))}
+        {@render words(sounds[i]!)}
       </label>
     {/each}
   </fieldset>
@@ -48,7 +50,7 @@
       />
       {m.tracks_off()}
     </label>
-    {#each playback.subtitles as track (track.id)}
+    {#each playback.subtitles as track, i (track.id)}
       <label class="tick">
         <input
           type="radio"
@@ -56,7 +58,7 @@
           checked={track.id === subtitle}
           onchange={() => onsubtitle(track.id)}
         />
-        {@render words(wordsOf(track))}
+        {@render words(subtitles[i]!)}
       </label>
     {/each}
   </fieldset>
@@ -67,7 +69,7 @@
 <p class="hint" role="status">{isChanging ? m.tracks_changing() : ""}</p>
 <p class="error" role="alert">{problem}</p>
 
-{#snippet words({ language, about }: ReturnType<typeof wordsOf>)}
+{#snippet words({ language, about }: ReturnType<typeof wordsOf>[number])}
   <span>{language} {#if about}<span class="about">{about}</span>{/if}</span>
 {/snippet}
 

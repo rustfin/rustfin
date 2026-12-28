@@ -1,5 +1,4 @@
-// Reads WebVTT as it comes. A line of text counts at once, before the next one says that its cue is over: that can be
-// ten minutes later, and players' own readers wait for it.
+// Reads WebVTT as it comes. A cue counts at the empty line after it, which the server sends along with it.
 
 export type Cue = { start: number; end: number; text: string };
 
@@ -12,12 +11,11 @@ const time = (parts: (string | undefined)[]) => {
 };
 
 export class VttReader {
-  readonly #onCue: (cue: Cue, isNew: boolean) => void;
+  readonly #onCue: (cue: Cue) => void;
   #rest = "";
   #cue: Cue | undefined;
 
-  /** `onCue` hears of each cue with its first line, and again with each one after that. */
-  constructor(onCue: (cue: Cue, isNew: boolean) => void) {
+  constructor(onCue: (cue: Cue) => void) {
     this.#onCue = onCue;
   }
 
@@ -32,11 +30,10 @@ export class VttReader {
     if (times) {
       this.#cue = { start: time(times.slice(0, 4)), end: time(times.slice(4)), text: "" };
     } else if (!line) {
+      if (this.#cue?.text) this.#onCue(this.#cue);
       this.#cue = undefined;
     } else if (this.#cue) {
-      const isNew = !this.#cue.text;
-      this.#cue.text += isNew ? line : `\n${line}`;
-      this.#onCue(this.#cue, isNew);
+      this.#cue.text += this.#cue.text ? `\n${line}` : line;
     }
   }
 }
