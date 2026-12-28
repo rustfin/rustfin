@@ -755,8 +755,10 @@ the same player. -->
     margin-right: auto;
   }
 
+  /* Beside the way back, and not below it: the end of a long name matters least. */
   .which {
-    max-width: 100%;
+    flex: 1 1 10rem;
+    max-width: max-content;
     padding: 0.75rem var(--rf-space-m);
     margin-right: auto;
     overflow: hidden;
@@ -773,7 +775,15 @@ the same player. -->
   .isApple .bar {
     justify-content: center;
 
-    :is(a.quiet, .which) {
+    a.quiet {
+      margin-right: 0;
+    }
+
+    /* On a line of its own, out of the way of those buttons. */
+    .which {
+      flex: 0 1 auto;
+      order: 1;
+      max-width: 100%;
       margin-right: 0;
     }
   }

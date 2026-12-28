@@ -8,21 +8,32 @@
 
   let line: HTMLElement;
 
-  // Only the line moves, and not the page.
   $effect(() => {
     void tabs;
     const open = line.querySelector("[aria-current]");
     if (!open) return;
+    // Only the line moves, and not the page.
     const [at, all] = [open.getBoundingClientRect(), line.getBoundingClientRect()];
     if (at.left < all.left || at.right > all.right)
       line.scrollLeft += at.left - all.left - (all.width - at.width) / 2;
   });
+
+  /** Firefox leaves one that is partly in sight as it is. */
+  function reveal(tab: HTMLElement) {
+    if (tab.matches(":focus-visible")) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 </script>
 
 <!-- In place of the one before: nobody wants to go back through all that they looked at. -->
 <nav aria-label={label} bind:this={line} data-sveltekit-replacestate data-sveltekit-reset="false">
   {#each tabs as { name, address, isOpen } (address)}
-    <a href={address} aria-current={isOpen ? "true" : undefined}>{name}</a>
+    <a
+      href={address}
+      aria-current={isOpen ? "true" : undefined}
+      onfocus={({ currentTarget }) => reveal(currentTarget)}
+    >
+      {name}
+    </a>
   {/each}
 </nav>
 

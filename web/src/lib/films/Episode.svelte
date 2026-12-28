@@ -115,7 +115,8 @@
   /* A press anywhere in the line plays it, but a screen reader doesn't read all of that as the name of the link. */
   .episode::after {
     position: absolute;
-    inset: 0;
+    /* Room between the picture and the frame. */
+    inset: 0 calc(-1 * var(--rf-space-s));
     content: "";
     border-radius: var(--rf-radius);
   }

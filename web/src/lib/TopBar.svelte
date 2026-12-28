@@ -37,7 +37,7 @@
       {m.menu()}
       {#if note}<span class="dot"></span><span class="unseen">{m.menu_note()}</span>{/if}
     {/snippet}
-    <a href="/" aria-current={isHere("/")}>{WHAT[wall.kinds ? whatOf(wall.kinds) : "both"]()}</a>
+    <a href="/" aria-current={isHere("/")}>{WHAT[whatOf(wall.kinds ?? [])]()}</a>
     {#if isAdmin}
       <a href="/libraries" aria-current={isHere("/libraries")}>
         {m.libraries_title()}

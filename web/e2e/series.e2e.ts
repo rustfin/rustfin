@@ -322,6 +322,7 @@ test("a series that is away or gone says so, and so does one whose next episode 
   await page.goto("/");
   await expect(wall(page)).toHaveText([/Comet\s*Not reachable/]);
   await wall(page).click();
+  await expect(title(page)).toHaveText("Comet");
   own.change((db) => db.run("UPDATE titles SET missing_since = 1"));
   await page.reload();
   await expect(title(page)).toHaveText("No such series");
@@ -390,7 +391,7 @@ test("the next episode starts by itself in the same player, and the way back is 
   await expect(next(page)).toHaveCount(0);
   await expect(video(page)).toHaveJSProperty("isTheSame", true);
   // The place of the first one was saved before the second began.
-  expect(told.slice(0, told.indexOf("start"))).toContain("place");
+  expect(told.slice(0, told.lastIndexOf("start"))).toContain("place");
   expect((await detailsOf(app, ids[first(1)]!)).progress?.is_watched).toBe(true);
   await expect(page.locator(".which")).toHaveText("Comet · S1 E2");
   await move(page, 220);

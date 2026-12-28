@@ -13,13 +13,15 @@ no late answer about one shows in another. -->
 
   type Props = {
     season: Season;
+    /** Its number is in sight already, so only a name of its own is worth a heading. */
+    hasTab: boolean;
     /** The ID of the episode that has to be in sight, with the focus. None again once that is done. */
     target: string | undefined;
     /** It isn't in this season. */
     onmissing: () => void;
     onplay: () => void;
   };
-  let { season, target = $bindable(), onmissing, onplay }: Props = $props();
+  let { season, hasTab, target = $bindable(), onmissing, onplay }: Props = $props();
 
   const { id } = untrack(() => season);
   const episodes = new Loaded(
@@ -56,7 +58,14 @@ no late answer about one shows in another. -->
 
 <section aria-labelledby="season-{id}">
   <div class="top">
-    <h2 id="season-{id}">{name}</h2>
+    <div>
+      <h2 class={{ unseen: hasTab && name === label }} id="season-{id}">{name}</h2>
+      <p class="hint">
+        {season.watched
+          ? m.series_seen({ watched: season.watched, count: season.episodes })
+          : m.library_episodes({ count: season.episodes })}
+      </p>
+    </div>
     <Menu label={m.film_more({ name })}>
       {#if season.watched < season.episodes}
         <button type="button" onclick={() => set(true)}>{m.season_mark_watched()}</button>
@@ -66,9 +75,6 @@ no late answer about one shows in another. -->
       {/if}
     </Menu>
   </div>
-  {#if season.watched}
-    <p class="hint">{m.series_seen({ watched: season.watched, count: season.episodes })}</p>
-  {/if}
   <p class="error" role="alert">{refusal}</p>
   {#if season.description}<p class="description">{season.description}</p>{/if}
   {#if episodes.data?.length}
@@ -91,7 +97,7 @@ no late answer about one shows in another. -->
 <style>
   section {
     gap: var(--rf-space-s);
-    margin-top: var(--rf-space-m);
+    margin-top: var(--rf-space-s);
   }
 
   .top {

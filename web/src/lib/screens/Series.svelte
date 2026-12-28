@@ -177,6 +177,7 @@
         {#key open.id}
           <Season
             season={open}
+            hasTab={seasons.length > 1}
             bind:target
             onmissing={() => (isToTop = true)}
             onplay={() => (isFromTop = false)}
