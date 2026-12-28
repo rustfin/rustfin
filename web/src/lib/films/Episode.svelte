@@ -3,6 +3,7 @@
   import type { EpisodeInSeason } from "@rustfin/toolkit";
   import { m } from "#messages";
   import Menu from "../Menu.svelte";
+  import Description from "./Description.svelte";
   import { mark } from "./watched.ts";
   import { lengthOf, nameOf, numberOf, STATES } from "./words.ts";
 
@@ -71,7 +72,7 @@
     <span class="name">{name}</span>
     <span class="about">{facts.join(" · ")}</span>
   </svelte:element>
-  {#if episode.description}<p class="text">{episode.description}</p>{/if}
+  {#if episode.description}<div class="text"><Description text={episode.description} /></div>{/if}
   <div class="menu">
     <Menu label={m.film_more({ name })}>
       {#if !isWatched}
@@ -198,7 +199,6 @@
 
   .text {
     grid-area: text;
-    max-width: 65ch;
     margin-top: var(--rf-space-s);
     font-size: var(--rf-size-small);
     color: var(--rf-quiet);

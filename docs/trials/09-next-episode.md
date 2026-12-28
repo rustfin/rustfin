@@ -16,6 +16,8 @@ A page with one `<video playsinline>` and three HLS clips of 6 seconds: a test p
 | `play()` 10 seconds later, after a request | Allowed, with sound |
 | Full screen | Never left, also for the third clip |
 
+The web app itself does the same (2026-12-28, same simulator): four episodes in a row in full screen, one of them converted. After the fourth it leaves full screen and asks whether someone is still there. It gives the element the new address without removing the old one first, which works too.
+
 ## What follows
 
 - The player's screen keeps its `<video>` for as long as someone goes on from one episode to the next. The permission to play came with their tap and belongs to that element.

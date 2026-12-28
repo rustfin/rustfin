@@ -178,6 +178,7 @@
           <Season
             season={open}
             hasTab={seasons.length > 1}
+            about={series.data?.description}
             bind:target
             onmissing={() => (isToTop = true)}
             onplay={() => (isFromTop = false)}

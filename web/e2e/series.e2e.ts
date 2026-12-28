@@ -233,6 +233,19 @@ test("the page of a series has its seasons and episodes, and how far someone is"
   await expect(page.locator(".seasons img").first()).toHaveJSProperty("naturalWidth", 300);
   await expectAccessible(page);
 
+  // A long text is cut, and only that has a button for the rest.
+  own.change((db) =>
+    db.run("UPDATE titles SET description = ? WHERE id = ?", ["Words. ".repeat(200), ids["Comet/Season 1/Comet S01E04.mp4"]!]),
+  );
+  await page.reload();
+  const text = page.getByText(/^Words/);
+  await expect(button(page, "Read more")).toHaveCount(1);
+  const height = (await text.boundingBox())!.height;
+  await button(page, "Read more").click();
+  await expect(button(page, "Read less")).toBeFocused();
+  expect((await text.boundingBox())!.height).toBeGreaterThan(2 * height);
+  await expect(page).toHaveURL(`/series/${ids["Comet"]}`);
+
   await watch(app, ids["Comet/Season 1/Comet S01E02E03 - Two at Once.mp4"]!, 80_000);
   await expect(link(page, "Carry on with S1 E2–3")).toBeVisible();
   await expect(episodes(page).nth(1)).toContainText("2 min left");

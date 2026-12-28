@@ -295,6 +295,8 @@
   "series_specials": "Specials",
   "series_other": "Other videos",
   "series_seasons": "Seasons",
+  "description_more": "Read more",
+  "description_less": "Read less",
   "series_named": "{season}: {name}",
   "series_seen": "Watched: {watched} of {count}",
   "series_numbered": "{number}. {name}",

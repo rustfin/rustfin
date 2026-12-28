@@ -7,6 +7,7 @@ no late answer about one shows in another. -->
   import Menu from "../Menu.svelte";
   import { ask, Loaded, session } from "../session.svelte.ts";
   import TryAgain from "../TryAgain.svelte";
+  import Description from "./Description.svelte";
   import Episode from "./Episode.svelte";
   import { mark } from "./watched.ts";
   import { seasonOf } from "./words.ts";
@@ -15,13 +16,15 @@ no late answer about one shows in another. -->
     season: Season;
     /** Its number is in sight already, so only a name of its own is worth a heading. */
     hasTab: boolean;
+    /** What is said about the series. TMDB often says the same about its first season. */
+    about: string | null | undefined;
     /** The ID of the episode that has to be in sight, with the focus. None again once that is done. */
     target: string | undefined;
     /** It isn't in this season. */
     onmissing: () => void;
     onplay: () => void;
   };
-  let { season, hasTab, target = $bindable(), onmissing, onplay }: Props = $props();
+  let { season, hasTab, about, target = $bindable(), onmissing, onplay }: Props = $props();
 
   const { id } = untrack(() => season);
   const episodes = new Loaded(
@@ -37,7 +40,9 @@ no late answer about one shows in another. -->
   let name = $derived(
     !season.name || season.name.toLowerCase() === label.toLowerCase()
       ? label
-      : m.series_named({ season: label, name: season.name }),
+      : hasTab
+        ? season.name
+        : m.series_named({ season: label, name: season.name }),
   );
   let hasBegun = $derived(
     episodes.data?.some(({ progress }) => progress?.is_watched || progress?.position_ms),
@@ -76,7 +81,7 @@ no late answer about one shows in another. -->
     </Menu>
   </div>
   <p class="error" role="alert">{refusal}</p>
-  {#if season.description}<p class="description">{season.description}</p>{/if}
+  {#if season.description && season.description !== about}<Description text={season.description} />{/if}
   {#if episodes.data?.length}
     <!-- Safari takes a list without marks for no list. -->
     <!-- svelte-ignore a11y_no_redundant_roles -->
@@ -105,10 +110,6 @@ no late answer about one shows in another. -->
     gap: var(--rf-space-m);
     align-items: center;
     justify-content: space-between;
-  }
-
-  .description {
-    max-width: 65ch;
   }
 
   .error:empty {
