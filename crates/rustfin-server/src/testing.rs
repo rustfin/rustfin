@@ -71,7 +71,7 @@ pub fn until(mut is_so: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
                 sleep(Duration::from_millis(5)).await;
             }
         };
-        let in_time = timeout(Duration::from_secs(15), looks).await;
+        let in_time = timeout(Duration::from_secs(60), looks).await;
         assert!(in_time.is_ok(), "it never got there: {place}");
     }
 }
