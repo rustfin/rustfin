@@ -51,6 +51,8 @@ The server crates in the probe compiled together (Rust 1.100) and passed `cargo 
 | QR code in the terminal | [qrcode](https://crates.io/crates/qrcode) (no default features) | 0.15.0, MIT/Apache-2.0 | run, read back with OpenCV and `zbarimg` | |
 | Outgoing requests | [reqwest](https://crates.io/crates/reqwest) (`rustls`, no defaults) | 0.13.5, MIT/Apache-2.0, 2026-09-08 | run | Nothing already used makes HTTPS requests |
 | Comparing versions | [semver](https://crates.io/crates/semver) (`serde`) | 1.0.28, MIT/Apache-2.0, 2026-04-04 | run | Our own: the order of betas is easy to get wrong |
+| Languages | [isolang](https://crates.io/crates/isolang) | 2.4.0, Apache-2.0 | run | Our own table of codes. It lacks the second codes of ISO 639-2 (`ger`, `fre`), so those are ours |
+| Encoding of subtitle files | [chardetng](https://crates.io/crates/chardetng), [encoding_rs](https://crates.io/crates/encoding_rs) | 1.0.0, Apache-2.0/MIT; 0.8.44, (Apache-2.0/MIT) and BSD-3-Clause | run, with 6 encodings | FFmpeg's `sub_charenc`: has to be told which one it is |
 | Backup archive | [zip](https://crates.io/crates/zip) (`deflate` only) | 9.10.0, MIT, 2026-12-18 | compiled | |
 
 Written ourselves, because no crate fits: jobs, the daily log file, wrong-try limits, visitor address behind proxies, sessions, security headers. `tower-sessions` stores a bag of values behind a cookie; we need devices, profiles and header tokens. `tower_governor` picks its key before the body is read, so it cannot count per account.

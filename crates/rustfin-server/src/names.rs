@@ -1,7 +1,9 @@
-//! What the names of a film's file and its folder say: the film's name, year and part, and its ID at TMDb.
+//! What the names of a film's file and its folder say: the film's name, year and part, and its ID at TMDb. And which
+//! film a file with subtitles belongs to, and what its name says about them.
 
 use std::{
     borrow::Cow,
+    char::ToLowercase,
     collections::{HashMap, HashSet},
     ops::Range,
     path::Path,
@@ -12,7 +14,7 @@ use regex::{Captures, Regex};
 use sqlx::FromRow;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::titles::fold;
+use crate::{languages, titles::fold};
 
 #[derive(Clone, Debug, Default, FromRow, PartialEq)]
 pub struct Name {
@@ -206,6 +208,283 @@ pub fn read(paths: &[&Path], this_year: i32) -> Vec<Option<Name>> {
         join(&stem, file, &around, is_alone, this_year)
     };
     files.into_iter().map(|file| file.map(join)).collect()
+}
+
+/// What the name of a file with subtitles says.
+#[derive(Clone, Debug, Default, FromRow, PartialEq)]
+pub struct Beside {
+    /// As `languages::read` writes it.
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub is_forced: bool,
+    pub is_for_deaf: bool,
+}
+
+/// Folders for subtitles, beside the film they are for.
+const SUBTITLE_FOLDERS: [&str; 3] = ["sub", "subs", "subtitles"];
+/// Codes with three letters that count in the name of a file, beside those of languages that have one with two. There
+/// are thousands, and many are common words.
+const LONG_CODES: [&str; 7] = ["ast", "cmn", "fil", "gsw", "haw", "nds", "yue"];
+/// Countries that people write behind a language. Others are more often a second language, as in "en.fr".
+const COUNTRIES: [&str; 12] = [
+    "at", "au", "br", "ca", "ch", "cn", "gb", "hk", "la", "mx", "tw", "us",
+];
+/// Codes that say how a film was made: Dolby Vision, from a TV or in a cinema.
+const NO_LANGUAGES: [&str; 3] = ["dv", "sd", "ts"];
+/// Which part of a series a film is.
+const ROMAN: [&str; 9] = ["II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+
+/// For each file with subtitles the videos it belongs to, by their place in `videos`, and what its name says. All paths
+/// are without the folder of the library. `videos` are all in there, with what `read` says about each.
+///
+/// It belongs to the video whose name it has, with more behind it: `Film (2010).en.srt`. When several fit, the longest
+/// name counts. Otherwise to all files of the film that is the only one in the folder, whatever it is called. From a
+/// folder for subtitles that is the folder above, but only when no film is in it: some keep films in one called `Sub`.
+pub fn subtitles(
+    files: &[&Path],
+    videos: &[(&Path, Option<Name>)],
+    this_year: i32,
+) -> Vec<(Vec<usize>, Beside)> {
+    let stem = |path: &Path| plain(&path.file_stem().unwrap_or_default().to_string_lossy());
+    let mut inside: HashMap<&Path, Videos> = HashMap::new();
+    for (at, (path, _)) in videos.iter().enumerate() {
+        let folder = inside.entry(path.parent().unwrap_or(Path::new("")));
+        let folder = folder.or_default();
+        folder.all.push(at);
+        let name = stem(path).chars().flat_map(comparable).collect();
+        folder.by_name.entry(name).or_default().push(at);
+    }
+    let none = Videos::default();
+    let videos_in = |folder: &Path| inside.get(folder).unwrap_or(&none);
+    let is_film = |at: &usize| videos[*at].1.is_some();
+    let find = |file: &&Path| {
+        let mut folder = file.parent().unwrap_or(Path::new(""));
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        if SUBTITLE_FOLDERS.contains(&&*name.to_lowercase())
+            && !videos_in(folder).all.iter().any(is_film)
+        {
+            folder = folder.parent().unwrap_or(folder);
+        }
+        let here = videos_in(folder);
+        let file = stem(file);
+        // Where the name of a video can end in it, and what is behind that.
+        let (mut name, mut ends) = (String::new(), Vec::new());
+        for (at, sign) in file.char_indices() {
+            if !sign.is_alphanumeric() {
+                ends.push((name.len(), &file[at..]));
+            }
+            name.extend(comparable(sign));
+        }
+        ends.push((name.len(), ""));
+        let mut fits = ends.into_iter().rev().filter_map(|(end, rest)| {
+            let same = here.by_name.get(&name[..end])?;
+            Some((same, read_rest(rest, YEARS.is_match(&name[..end]))?))
+        });
+        if let Some((same, beside)) = fits.next() {
+            // Nobody sees the subtitles of a trailer.
+            return (same.iter().copied().filter(is_film).collect(), beside);
+        }
+        let films: Vec<usize> = here.all.iter().copied().filter(is_film).collect();
+        let film = |at: usize| {
+            let name = videos[at].1.as_ref()?;
+            Some((fold(&name.name), name.year, name.part))
+        };
+        match films.first().map(|first| film(*first)) {
+            Some(Some(first)) if films.iter().all(|at| film(*at).as_ref() == Some(&first)) => {
+                let beside = read_any(&file, &first.0, this_year);
+                (films, beside)
+            }
+            _ => (Vec::new(), Beside::default()),
+        }
+    };
+    files.iter().map(find).collect()
+}
+
+/// The videos in one folder.
+#[derive(Default)]
+struct Videos {
+    all: Vec<usize>,
+    /// By their names in `comparable` signs.
+    by_name: HashMap<String, Vec<usize>>,
+}
+
+/// Big and small letters are the same, and so are dots and spaces.
+fn comparable(sign: char) -> ToLowercase {
+    if sign == '.' { ' ' } else { sign }.to_lowercase()
+}
+
+/// What is behind the name of the video. None: that is only the start of another film's name, such as "Alien 3",
+/// "Rocky II" or "Alien.Resurrection.1997" beside "Alien" or "Rocky". `has_year`: that name does, and then a number
+/// behind it is no other film's.
+fn read_rest(rest: &str, has_year: bool) -> Option<Beside> {
+    let first = rest.split(|c: char| !c.is_alphanumeric());
+    let first = first.into_iter().find(|word| !word.is_empty());
+    let is_number = |word: &str| {
+        word.bytes().all(|c| c.is_ascii_digit())
+            // "vi" is most often Vietnamese.
+            || word != "vi" && ROMAN.contains(&&*word.to_ascii_uppercase())
+    };
+    if !has_year && first.is_some_and(is_number) || YEARS.is_match(rest) {
+        return None;
+    }
+    let mut words = Words::default();
+    // A part that is only a language counts before one with other words, and the last of them: "Latin America.spa" is
+    // in Spanish.
+    let alone = |part: &Cow<str>| {
+        let mut words = Words::default();
+        let is_all = words.read(part, true).is_none();
+        words.beside.language.filter(|_| is_all)
+    };
+    let parts = parts_of(rest);
+    words.beside.language = parts.iter().rev().find_map(alone);
+    let left = parts.iter().filter_map(|part| words.read(part, true));
+    let left: Vec<String> = left.collect();
+    // "Alien Covenant". But "Alien - Commentary" and "Alien.Commentary" say more about "Alien".
+    let goes_on = rest.starts_with(' ') && rest.trim_start().starts_with(char::is_alphanumeric);
+    (left.is_empty() || !goes_on).then(|| words.done(&left.join(" ")))
+}
+
+/// What the whole name of a file says that belongs to the only film in its folder. What is known is at its end: in front
+/// is often the name of the film, or who released it.
+fn read_any(file: &str, film: &str, this_year: i32) -> Beside {
+    let is_film = |parts: &[&str]| fold(&parse(&parts.join("."), this_year).name) == film;
+    let mut words = Words::default();
+    let parts = parts_of(file);
+    let mut parts: Vec<&str> = parts.iter().map(|part| &**part).collect();
+    while let Some((last, before)) = parts.split_last()
+        // "It" is Italian too.
+        && fold(&parts.join(" ")) != film
+    {
+        // "French Connection 1971" isn't in French.
+        let Some(left) = words.read(last, !is_film(&parts)) else {
+            parts.truncate(before.len());
+            continue;
+        };
+        let parts = [before, &[&*left]].concat();
+        let title = if is_film(&parts) {
+            String::new()
+        } else {
+            parts.join(" ")
+        };
+        return words.done(&title);
+    }
+    words.done("")
+}
+
+/// What is between the dots, but not those in brackets: "[YTS.LT]" says who made it, and not that it is Lithuanian. A
+/// language and its country stay together, as "pt-br".
+fn parts_of(name: &str) -> Vec<Cow<'_, str>> {
+    let mut depth = 0_usize;
+    let is_dot = |sign: char| {
+        match sign {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        sign == '.' && depth == 0
+    };
+    let mut parts: Vec<Cow<str>> = Vec::new();
+    for part in name.split(is_dot) {
+        let is_country = parts.last().is_some_and(|before| {
+            COUNTRIES.contains(&&*part.to_ascii_lowercase()) && language(&[before]).is_some()
+        });
+        match parts.last_mut() {
+            Some(before) if is_country => *before = format!("{before}-{part}").into(),
+            _ => parts.push(part.into()),
+        }
+    }
+    parts
+}
+
+/// What was read so far in the name of a file with subtitles.
+#[derive(Default)]
+struct Words {
+    beside: Beside,
+    /// "hi" is for the hearing impaired, or Hindi if there is no other language.
+    has_hi: bool,
+}
+
+impl Words {
+    /// Reads one part between two dots, such as `en`, `2_English` or `pt-BR (SDH)`. Returns what it doesn't know. Beside
+    /// that a language can be the last word, and the first if `can_begin`.
+    fn read(&mut self, part: &str, can_begin: bool) -> Option<String> {
+        let is_between = |c: char| c.is_whitespace() || "-_()[]{},+".contains(c);
+        let mut words: Vec<&str> = part.split(is_between).filter(|is| !is.is_empty()).collect();
+        // Only which of them it is.
+        if let [first, _, ..] = words[..]
+            && first.bytes().all(|c| c.is_ascii_digit())
+        {
+            words.remove(0);
+        }
+        words.retain(|word| match &*word.to_ascii_lowercase() {
+            "forced" => {
+                self.beside.is_forced = true;
+                false
+            }
+            "sdh" | "cc" => {
+                self.beside.is_for_deaf = true;
+                false
+            }
+            _ => true,
+        });
+        let is_hi = |word: &&str| word.eq_ignore_ascii_case("hi");
+        let others: Vec<&str> = words.iter().copied().filter(|word| !is_hi(word)).collect();
+        if others.is_empty() || language(&others).is_some_and(|is| self.is_language(is)) {
+            self.has_hi |= words.len() > others.len();
+            return None;
+        }
+        // Beside other words only a name counts, as in "English Commentary": every code is a word too.
+        let mut is_name = |at: &usize| {
+            let name = words[*at];
+            words.len() > 1
+                && name.len() > 3
+                && language(&[name]).is_some_and(|is| self.is_language(is))
+        };
+        let mut places = [words.len() - 1, 0].into_iter();
+        if let Some(at) = places.find(|at| (*at > 0 || can_begin) && is_name(at)) {
+            words.remove(at);
+        }
+        Some(words.join(" "))
+    }
+
+    /// Whether that is what they are in. Only the first counts.
+    fn is_language(&mut self, language: String) -> bool {
+        *self.beside.language.get_or_insert(language.clone()) == language
+    }
+
+    fn done(self, title: &str) -> Beside {
+        let mut beside = self.beside;
+        if self.has_hi && beside.language.is_none() {
+            beside.language = Some("hi".to_owned());
+        } else {
+            beside.is_for_deaf |= self.has_hi;
+        }
+        beside.title = Some(title.to_owned()).filter(|title| !title.is_empty());
+        beside
+    }
+}
+
+/// The language that these words are, all together.
+fn language(words: &[&str]) -> Option<String> {
+    let is_known = |code: &str| code.len() == 2 || LONG_CODES.contains(&code);
+    if let [word] = words {
+        if NO_LANGUAGES.contains(&&*word.to_ascii_lowercase()) {
+            return None;
+        }
+        return languages::read(word).filter(|code| word.len() > 3 || is_known(code));
+    }
+    // "pt-BR" and "zh-Hant", and not "The Long One", whose first word is a code too.
+    let is_place = |word: &&str| {
+        let scripts = ["cyrl", "hans", "hant", "latn"];
+        word.len() < 4 || scripts.contains(&&*word.to_ascii_lowercase())
+    };
+    let with_country = languages::read(&words.join("-")).filter(|code| {
+        let mut parts = code.split('-');
+        parts.next().is_some_and(is_known)
+            && parts.count() == words.len() - 1
+            && words.iter().all(is_place)
+    });
+    with_country.or_else(|| languages::read(&words.join(" ")))
 }
 
 /// The folder of a file that says something.
@@ -566,6 +845,132 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// The file, the videos in the library, to which it belongs, and what it says: the language, `forced`, `deaf`, and
+    /// the title in quotes.
+    #[rustfmt::skip]
+    const SUBTITLES: &[(&str, &[&str], &[usize], &str)] = &[
+        // The name of the video, and more.
+        ("Film (2010).srt", &["Film (2010).mkv", "Other.mkv"], &[0], ""),
+        ("Film (2010).en.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en"),
+        ("film (2010).EN.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en"),
+        ("Film (2010).en.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en forced"),
+        ("Film (2010).forced.ger.ass", &["Film (2010).mkv", "Other.mkv"], &[0], "de forced"),
+        ("Film (2010).eng.sdh.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en deaf"),
+        ("Film (2010).en.cc.vtt", &["Film (2010).mkv", "Other.mkv"], &[0], "en deaf"),
+        ("Film (2010).pt-BR.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "pt-BR"),
+        ("Film (2010).pt_br.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "pt-BR forced"),
+        ("Film (2010)_en.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en"),
+        ("Film (2010) English.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en"),
+        ("Film (2010).English (SDH).srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en deaf"),
+        ("Film (2010).Brazilian Portuguese.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "pt-BR"),
+        ("Film (2010).fil.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "fil"),
+        ("Film (2010).en.2.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en '2'"),
+        ("Film (2010).en.English.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en"),
+        ("Film.2010.1080p.x264-GRP.eng.srt", &["Film.2010.1080p.x264-GRP.mkv", "Other.mkv"], &[0], "en"),
+        // Hindi, or for the hearing impaired.
+        ("Film (2010).hi.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "hi"),
+        ("Film (2010).hi.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "hi forced"),
+        ("Film (2010).en.hi.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en deaf"),
+        ("Film (2010).en-hi.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en deaf"),
+        ("Film (2010).hi.en.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en deaf"),
+        ("Film (2010).hi.sdh.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "hi deaf"),
+        // The rest is the title. Most codes with three letters are words.
+        ("Film (2010).en.Director's Commentary.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en 'Director's Commentary'"),
+        ("Film (2010).Commentary.en.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en 'Commentary'"),
+        ("Film (2010).English Commentary.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en 'Commentary'"),
+        ("Film (2010) - Commentary.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'Commentary'"),
+        ("Film (2010).Spanish (Latin America).srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
+        ("Film (2010).Latin America.spa.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
+        ("Film (2010).Latin American.spa.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es forced 'Latin American'"),
+        ("Film (2010).spa.Latin America.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
+        ("Film (2010).en.fr.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "fr 'en'"),
+        ("Film (2010).pt.br.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "pt-BR"),
+        ("Film (2010).zh.TW.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "zh-TW forced"),
+        ("Film (2010).es.la.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es-419"),
+        ("Film (2010).2.en.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en '2'"),
+        ("Film (2010).HDR.DV.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'HDR DV'"),
+        ("Film (2010).zh-Hant.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "zh-Hant"),
+        ("Film (2010).So Long.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'So Long'"),
+        ("Film (2010).The Long One.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'The Long One'"),
+        ("Film (2010).max.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'max'"),
+        ("Film (2010).say hi.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'say hi'"),
+        // The longest name counts, and both when only the endings are different.
+        ("Film.Two.en.srt", &["Film.mkv", "Film.Two.mkv"], &[1], "en"),
+        ("Film (2010) - 2160p.en.srt", &["Film (2010).mkv", "Film (2010) - 2160p.mkv"], &[1], "en"),
+        ("Film.Two.en.srt", &["Film.mkv", "Film Two.mkv"], &[1], "en"),
+        ("Film (2010).en.srt", &["Film (2010).mkv", "Film (2010) - 2160p.mkv"], &[0], "en"),
+        ("Film.en.srt", &["Film.avi", "Film.mkv", "Other.mkv"], &[0, 1], "en"),
+        ("Heat (1995) CD2.srt", &["Heat (1995) CD1.avi", "Heat (1995) CD2.avi"], &[1], ""),
+        // Of another film, or of none that is here.
+        ("Alien 3.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
+        ("Alien.3.en.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
+        ("Alien.Resurrection.1997.eng.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
+        ("Rocky II.srt", &["Rocky.mkv", "Other.mkv"], &[], ""),
+        ("rocky.ii.en.srt", &["Rocky.mkv", "Other.mkv"], &[], ""),
+        ("Rocky.VI.srt", &["Rocky.mkv", "Other.mkv"], &[], ""),
+        ("Rocky.vi.srt", &["Rocky.mkv", "Other.mkv"], &[0], "vi"),
+        ("Alien Covenant.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
+        ("Aliens.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
+        ("English.srt", &["Alien.mkv", "Other.mkv"], &[], ""),
+        ("English.srt", &[], &[], ""),
+        ("Heat.srt", &["Heat (1995) CD1.avi", "Heat (1995) CD2.avi"], &[], ""),
+        ("deep/Film.srt", &["Film.mkv"], &[], ""),
+        ("Film.srt", &["deep/Film.mkv"], &[], ""),
+        ("Film/Film-trailer.en.srt", &["Film/Film.mkv", "Film/Film-trailer.mkv"], &[], "en"),
+        // Any name, when the folder has only one film.
+        ("Film (2010)/English.srt", &["Film (2010)/Film (2010).mkv", "Other.mkv"], &[0], "en"),
+        ("Film (2010)/en.srt", &["Film (2010)/Film (2010).mkv", "Film (2010)/Film (2010)-trailer.mkv"], &[0], "en"),
+        ("Film (2010)/hi.srt", &["Film (2010)/Film (2010).mkv"], &[0], "hi"),
+        ("Film (2010)/2_English.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en"),
+        ("Film (2010)/3_English SDH.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en deaf"),
+        ("Film (2010)/Latin America.spa.srt", &["Film (2010)/Film (2010).mkv"], &[0], "es 'Latin America'"),
+        ("Film (2010)/Signs & Songs.eng.ass", &["Film (2010)/Film (2010).mkv"], &[0], "en 'Signs & Songs'"),
+        ("Film (2010)/film.srt", &["Film (2010)/Film (2010).mkv"], &[0], ""),
+        ("Film (2010)/Film.2010.720p.BluRay.x264-GRP.srt", &["Film (2010)/Film (2010).mkv"], &[0], ""),
+        ("Film (2010)/Film.2010.1080p.x264-[YTS.LT].srt", &["Film (2010)/Film (2010).mkv"], &[0], ""),
+        ("Film (2010)/Film.2010.1080p.x264-[YTS.LT].pt.br.srt", &["Film (2010)/Film (2010).mkv"], &[0], "pt-BR"),
+        ("Film (2010)/Film.2010.720p.BluRay.x264-GRP.eng.forced.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en forced"),
+        ("Film (2010)/Film English.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en"),
+        ("It (2017)/It.srt", &["It (2017)/It (2017).mkv"], &[0], ""),
+        ("It (2017)/It.en.srt", &["It (2017)/It (2017).mkv"], &[0], "en"),
+        ("It (2017)/It.it.srt", &["It (2017)/It (2017).mkv"], &[0], "it"),
+        ("French Connection (1971)/French Connection 1971.srt", &["French Connection (1971)/French Connection (1971).mkv"], &[0], ""),
+        ("Film (2010)/Film (2010) English.srt", &["Film (2010)/Film (2010).avi", "Film (2010)/Film.mkv"], &[0], "en"),
+        ("Film (2010)/Film 2010 English.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en"),
+        ("Film (2010)/English Signs.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en 'Signs'"),
+        ("Forced Entry (1973)/Forced Entry.srt", &["Forced Entry (1973)/Forced Entry (1973).mkv"], &[0], ""),
+        ("Film (2010)/de.srt", &["Film (2010)/Film (2010) - 2160p.mkv", "Film (2010)/Film (2010) - 1080p.mkv"], &[0, 1], "de"),
+        // In a folder of their own.
+        ("Film (2010)/Subs/2_English.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en"),
+        ("Film (2010)/subtitles/Film (2010).fr.srt", &["Film (2010)/Film (2010).mkv", "Film (2010)/Other.mkv"], &[0], "fr"),
+        ("Sub/Film.nl.srt", &["Film.mkv", "Other.mkv"], &[0], "nl"),
+        ("Subs/English.srt", &["Film.mkv", "Other.mkv"], &[], ""),
+        ("Subs/Film.en.srt", &["Film.mkv", "Subs/Film-trailer.mkv"], &[0], "en"),
+        // But a folder with that name can also have the films themselves in it.
+        ("Sub/Akira (1988).en.ass", &["Sub/Akira (1988).mkv"], &[0], "en"),
+        ("Sub/Akira (1988).en.ass", &["Akira (1988).mkv", "Sub/Akira (1988).mkv"], &[1], "en"),
+        ("Film (2010)/Songs/English.srt", &["Film (2010)/Film (2010).mkv"], &[], ""),
+    ];
+
+    #[test]
+    fn a_file_with_subtitles_belongs_to_the_right_film_and_says_what_it_is() {
+        for (file, videos, expected, says) in SUBTITLES {
+            let paths: Vec<&Path> = videos.iter().map(Path::new).collect();
+            let videos: Vec<_> = paths.iter().copied().zip(read(&paths, 2026)).collect();
+            let (belongs, beside) = subtitles(&[Path::new(file)], &videos, 2026).remove(0);
+            assert_eq!(belongs, *expected, "{file}");
+            let title = beside.title.map(|title| format!("'{title}'"));
+            let words = [
+                beside.language,
+                beside.is_forced.then(|| "forced".to_owned()),
+                beside.is_for_deaf.then(|| "deaf".to_owned()),
+                title,
+            ];
+            let words: Vec<String> = words.into_iter().flatten().collect();
+            assert_eq!(words.join(" "), *says, "{file}");
+        }
+    }
 
     fn one(path: &str) -> Option<Name> {
         read(&[Path::new(path)], 2026).remove(0)
@@ -981,6 +1386,11 @@ mod tests {
         ) {
             let random = String::from_utf8_lossy(&more).into_owned();
             let path = pieces.concat() + ".mkv";
+            let (paths, files) = ([Path::new(&path)], [Path::new(&random), Path::new(&path)]);
+            let videos: Vec<_> = paths.into_iter().zip(read(&paths, 2026)).collect();
+            for (_, beside) in subtitles(&files, &videos, 2026) {
+                prop_assert!(beside.title.is_none_or(|title| !title.is_empty()));
+            }
             for name in read(&[Path::new(&path), Path::new(&random)], 2026).into_iter().flatten() {
                 prop_assert!(!name.name.trim().is_empty());
                 prop_assert_eq!(name.name.trim(), &name.name);

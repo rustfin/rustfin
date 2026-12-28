@@ -51,6 +51,7 @@ import type {
   NewLink,
   NewOutsideCheck,
   NewPlayback,
+  NewPosition,
   NewTmdbKey,
   NewToken,
   NowPlaying,
@@ -78,13 +79,16 @@ import type {
   SetupRestoreCancel,
   SetupRestoreStart,
   SetupStatus,
+  StartedTitle,
   StillIn,
+  StopPlaybackParams,
   Switched,
   TitleDetails,
   TitlePage,
   Tmdb,
   Updates,
-  Warning
+  Warning,
+  Watched
 } from './models';
 
 import {
@@ -627,6 +631,18 @@ export const getConfirmPasswordUrl = () => {
 
 
 
+export type listStartedResponse = ResponseOf<{ 200: StartedTitle[]; 401: ApiError; 403: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getListStartedUrl = () => {
+
+
+
+
+  return `/v1/me/continue`
+}
+
+
+
 export type getDeviceAbilitiesResponse = ResponseOf<{ 200: DeviceAbilities; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
 export const getGetDeviceAbilitiesUrl = () => {
@@ -723,14 +739,15 @@ export const getGetPlaybackUrl = (id: string,) => {
 
 
 
-export type stopPlaybackResponse = ResponseOf<{ 204: void; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
+export type stopPlaybackResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 500: ApiError; 503: ApiError }>;
 
-export const getStopPlaybackUrl = (id: string,) => {
+export const getStopPlaybackUrl = (id: string,
+    params?: StopPlaybackParams,) => {
 
 
+  const stringifiedParams = serializeQuery(params);
 
-
-  return `/v1/me/playback/${encodeURIComponent(String(id))}`
+  return stringifiedParams.length > 0 ? `/v1/me/playback/${encodeURIComponent(String(id))}?${stringifiedParams}` : `/v1/me/playback/${encodeURIComponent(String(id))}`
 }
 
 
@@ -743,6 +760,18 @@ export const getRenewPassUrl = (id: string,) => {
 
 
   return `/v1/me/playback/${encodeURIComponent(String(id))}/pass`
+}
+
+
+
+export type savePositionResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSavePositionUrl = (id: string,) => {
+
+
+
+
+  return `/v1/me/playback/${encodeURIComponent(String(id))}/position`
 }
 
 
@@ -1167,6 +1196,18 @@ export const getGetPosterUrl = (id: string,
   const stringifiedParams = serializeQuery(params);
 
   return stringifiedParams.length > 0 ? `/v1/titles/${encodeURIComponent(String(id))}/poster/${encodeURIComponent(String(version))}?${stringifiedParams}` : `/v1/titles/${encodeURIComponent(String(id))}/poster/${encodeURIComponent(String(version))}`
+}
+
+
+
+export type setWatchedResponse = ResponseOf<{ 204: void; 400: ApiError; 401: ApiError; 403: ApiError; 404: ApiError; 413: ApiError; 415: ApiError; 422: ApiError; 500: ApiError; 503: ApiError }>;
+
+export const getSetWatchedUrl = (id: string,) => {
+
+
+
+
+  return `/v1/titles/${encodeURIComponent(String(id))}/watched`
 }
 
 
@@ -1785,6 +1826,18 @@ const confirmPassword = (passwordAgain: PasswordAgain, options?: CallOptions) =>
   });
 
 /**
+ * The first minute of a film doesn't count as started, and in its last twentieth it counts as watched: see
+ * `savePosition`. A film you may not see any more isn't in it, and neither is one whose files are all gone right now.
+ * @summary The films you started and didn't finish, for a row "Continue watching".
+ */
+const listStarted = ( options?: CallOptions) =>
+  execute<listStartedResponse>({
+    url: getListStartedUrl(),
+    method: 'GET',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary What this device can play, as it saved it.
  */
 const getDeviceAbilities = ( options?: CallOptions) =>
@@ -1887,11 +1940,43 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  * can be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`
  * when its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once
  * there is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.
+ * `startPlayback` is refused at the limit itself, unless this device has another converted film open: the new one takes
+ * its place.
  *
  * With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
  * closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
  * send a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second
  * film doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.
+ *
+ * **Carrying on.** Begin at `start_ms`, and send with `savePosition` where the person is.
+ *
+ * **Sound.** Without `sound`, the server picks one: the first in the person's language, and of those one that the
+ * file itself prefers. When there is none in that language, the one that the file prefers, or else the first. A
+ * commentary, or a description for people who can't see, only when there is nothing else: the file marks it so, or its
+ * title says it in English. The address has only this sound in it. So a film with more than one is always converted:
+ * from its own file, each browser would play another one.
+ *
+ * To change the sound while the film plays, start another playback session with the `sound` that was picked, go on in
+ * it at your own place and not at `start_ms`, and then stop the first. When the server refuses the second, the first
+ * goes on.
+ *
+ * **Subtitles.** Those with the ID `3` are at `/s/{pass}/subtitles/3.vtt`, with the pass from `address`, for every
+ * `kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a place
+ * in milliseconds it begins there. The times are those of the film's file or playlist, whatever `from` is. Of a film's
+ * own file it sends the next 5 minutes at once, and the rest at up to 10 times the speed of the film. But after
+ * minutes without a line, the next one comes only about 5 minutes before a film at normal speed gets there. While
+ * there is no line, an empty one comes every few seconds, which doesn't keep the pass or the profile in use.
+ *
+ * Ask for one at a time: a second request with the same pass cuts off the answer to the first. An answer that is cut
+ * off, with an error of the connection and not its end, isn't whole: ask again from where the person is by then, and
+ * not from the last line you have, or the next one can come too late. A 404 can also mean that the server can't read
+ * these subtitles, and a 503 that it sends too many right now. `subtitle` is the one to show at first: one in the
+ * person's language, a full one before one for the hard of hearing. When there is none, a forced one in the language
+ * of the sound. A forced one is never picked because of the person's language.
+ *
+ * The person's languages are two of their own settings: `playback.sound_language` and
+ * `playback.subtitle_language`, each a language such as `en`. When someone picks a sound or subtitles, save its
+ * language there with `changeMySettings`. When they switch subtitles off, take the second away with `null`.
  * @summary Start playing a title: makes a playback session, and an address with a video pass in it.
  */
 const startPlayback = (newPlayback: NewPlayback, options?: CallOptions) =>
@@ -1923,9 +2008,10 @@ const getPlayback = (id: string, options?: CallOptions) =>
 /**
  * @summary Stop one of your playback sessions, from any of your devices. It can't go on after that.
  */
-const stopPlayback = (id: string, options?: CallOptions) =>
+const stopPlayback = (id: string,
+    params?: StopPlaybackParams, options?: CallOptions) =>
   execute<stopPlaybackResponse>({
-    url: getStopPlaybackUrl(id),
+    url: getStopPlaybackUrl(id,params),
     method: 'DELETE',
     responseType: 'void',
     options: { fetch: fetchFn, ...options },
@@ -1940,6 +2026,39 @@ const renewPass = (id: string, options?: CallOptions) =>
   execute<renewPassResponse>({
     url: getRenewPassUrl(id),
     method: 'POST',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
+ * Send it about every 10 seconds while the film plays, when it is paused, after a jump and at the end. When the
+ * player closes, send the place with `stopPlayback`. Send one after the other.
+ *
+ * - Only a place that is at least a second from the last one of this playback session counts, or from its `start_ms`.
+ *   So a film that was left paused doesn't take the place of what was watched on another device since.
+ * - When the person went on with the film elsewhere since the last report, or marked it, the next one doesn't count
+ *   either, nor any in the 5 seconds after it. Later ones do: then they are watching here. When both players go on,
+ *   the place is that of the one that reported first.
+ * - Until the player is at `start_ms`, a place in the first minute doesn't count.
+ * - In the first minute, or the first twentieth of a film under 20 minutes, the film isn't started: nothing is saved.
+ *   But for someone who was further on in it, it begins at the start the next time. One that is watched stays so.
+ * - In the last twentieth it is watched, and begins at the start the next time. Never when the server doesn't know
+ *   how long the film is. Any place before that means that it isn't watched.
+ * - A place behind the end is the end.
+ * - Once the playback session is over for good, nothing counts any more. After `silence`, `time_limit` and
+ *   `film_gone` it still does.
+ *
+ * It is no use of the person's profile: playing is.
+ * @summary Save where the person is in the film of one of your playback sessions, so that they can carry on there on any
+device.
+ */
+const savePosition = (id: string,
+    newPosition: NewPosition, options?: CallOptions) =>
+  execute<savePositionResponse>({
+    url: getSavePositionUrl(id),
+    method: 'PUT',
+    body: newPosition,
+    contentType: 'application/json',
+    responseType: 'void',
     options: { fetch: fetchFn, ...options },
   });
 
@@ -2393,6 +2512,22 @@ const getPoster = (id: string,
   });
 
 /**
+ * Either way it starts from the beginning the next time, and isn't in `listStarted` any more. A player that is still
+ * going on with it changes that again, but not with its next `savePosition`: see there.
+ * @summary Mark a title as watched or not watched, for yourself.
+ */
+const setWatched = (id: string,
+    watched: Watched, options?: CallOptions) =>
+  execute<setWatchedResponse>({
+    url: getSetWatchedUrl(id),
+    method: 'PUT',
+    body: watched,
+    contentType: 'application/json',
+    responseType: 'void',
+    options: { fetch: fetchFn, ...options },
+  });
+
+/**
  * @summary Whether there is a key for TMDb, and whether it works. The key itself is in no answer. For admins.
  */
 const getTmdb = ( options?: CallOptions) =>
@@ -2461,5 +2596,5 @@ const listWarnings = ( options?: CallOptions) =>
     method: 'GET',
     options: { fetch: fetchFn, ...options },
   });
-return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, removeLibrary, getRemoveLibraryUrl, changeLibrary, getChangeLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
+return { listAccounts, getListAccountsUrl, addAccount, getAddAccountUrl, removeAccount, getRemoveAccountUrl, changeAccount, getChangeAccountUrl, allowRestoredAccount, getAllowRestoredAccountUrl, removePin, getRemovePinUrl, requireNewPassword, getRequireNewPasswordUrl, addResetLink, getAddResetLinkUrl, switchAccountOff, getSwitchAccountOffUrl, switchAccountOn, getSwitchAccountOnUrl, listActivity, getListActivityUrl, listApiKeys, getListApiKeysUrl, removeApiKey, getRemoveApiKeyUrl, listBackups, getListBackupsUrl, addBackup, getAddBackupUrl, removeBackup, getRemoveBackupUrl, checkLink, getCheckLinkUrl, listDevices, getListDevicesUrl, signOutDevice, getSignOutDeviceUrl, addHousehold, getAddHouseholdUrl, getHttps, getGetHttpsUrl, setDnsToken, getSetDnsTokenUrl, removeDnsToken, getRemoveDnsTokenUrl, addInvite, getAddInviteUrl, listJobs, getListJobsUrl, startJob, getStartJobUrl, join, getJoinUrl, listLibraries, getListLibrariesUrl, addLibrary, getAddLibraryUrl, listLibraryDetails, getListLibraryDetailsUrl, removeLibrary, getRemoveLibraryUrl, changeLibrary, getChangeLibraryUrl, confirmFolder, getConfirmFolderUrl, confirmEmptyFolder, getConfirmEmptyFolderUrl, lookThroughLibrary, getLookThroughLibraryUrl, listLinks, getListLinksUrl, cancelLink, getCancelLinkUrl, openLive, getOpenLiveUrl, listLogs, getListLogsUrl, getMe, getGetMeUrl, listMyApiKeys, getListMyApiKeysUrl, addApiKey, getAddApiKeyUrl, removeMyApiKey, getRemoveMyApiKeyUrl, confirmPassword, getConfirmPasswordUrl, listStarted, getListStartedUrl, getDeviceAbilities, getGetDeviceAbilitiesUrl, saveDeviceAbilities, getSaveDeviceAbilitiesUrl, listMyDevices, getListMyDevicesUrl, signOutMyDevice, getSignOutMyDeviceUrl, changeMyPassword, getChangeMyPasswordUrl, setMyPin, getSetMyPinUrl, startPlayback, getStartPlaybackUrl, getPlayback, getGetPlaybackUrl, stopPlayback, getStopPlaybackUrl, renewPass, getRenewPassUrl, savePosition, getSavePositionUrl, getMySettings, getGetMySettingsUrl, changeMySettings, getChangeMySettingsUrl, getDescription, getGetDescriptionUrl, getOutsideAccess, getGetOutsideAccessUrl, getOutsideCheck, getGetOutsideCheckUrl, startOutsideCheck, getStartOutsideCheckUrl, answerOutsideCheck, getAnswerOutsideCheckUrl, listPlayback, getListPlaybackUrl, stopAnyPlayback, getStopAnyPlaybackUrl, listProfiles, getListProfilesUrl, leaveProfile, getLeaveProfileUrl, openProfile, getOpenProfileUrl, resetPassword, getResetPasswordUrl, restart, getRestartUrl, prepareRestore, getPrepareRestoreUrl, cancelRestore, getCancelRestoreUrl, startRestore, getStartRestoreUrl, listRestoredAccounts, getListRestoredAccountsUrl, allowRestoredAccounts, getAllowRestoredAccountsUrl, getServer, getGetServerUrl, listServerFolders, getListServerFoldersUrl, listSettings, getListSettingsUrl, changeSetting, getChangeSettingUrl, getSetup, getGetSetupUrl, setUp, getSetUpUrl, listSetupBackups, getListSetupBackupsUrl, prepareSetupRestore, getPrepareSetupRestoreUrl, cancelSetupRestore, getCancelSetupRestoreUrl, startSetupRestore, getStartSetupRestoreUrl, signIn, getSignInUrl, signOut, getSignOutUrl, listTitles, getListTitlesUrl, getTitle, getGetTitleUrl, getBackdrop, getGetBackdropUrl, getPoster, getGetPosterUrl, setWatched, getSetWatchedUrl, getTmdb, getGetTmdbUrl, setTmdbKey, getSetTmdbKeyUrl, removeTmdbKey, getRemoveTmdbKeyUrl, createToken, getCreateTokenUrl, getUpdates, getGetUpdatesUrl, listWarnings, getListWarningsUrl };
 };

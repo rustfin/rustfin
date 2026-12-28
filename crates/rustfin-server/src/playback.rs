@@ -6,7 +6,7 @@ use std::{io, path::PathBuf, time::Duration};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{
         HeaderValue, StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE},
@@ -21,21 +21,28 @@ use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqliteConnection, SqlitePool, types};
 use tokio::time::timeout;
 use tower_http::services::ServeFile;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     accounts::{self, Account, Change},
     activity::What,
-    api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors},
+    api::{
+        ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, Input, InputErrors,
+        QueryErrors,
+    },
     clock::{DAY, HOUR, MINUTE, SECOND},
     convert::{Conversions, Film, LONGEST as LONGEST_FILM, Part, Plan, Refusal},
     db,
-    decide::{Reason, ReasonCode, Way},
+    decide::{self, Device, Reason, ReasonCode, Way},
     keyframes,
     logging::Secret,
-    sessions::{self, Admin, OrKey, SignedIn, TokenHash},
-    titles::{self, CanPlay, Choice, Title, TitleFile, open_as_path},
+    pick,
+    probe::{Audio, Tracks},
+    progress,
+    sessions::{self, Admin, ByItself, OrKey, SignedIn, TokenHash},
+    subtitles::{self, Offer, Subtitle},
+    titles::{self, CanPlay, Title, TitleFile, open_as_path},
 };
 
 /// A pass nobody used for so long has ended.
@@ -44,6 +51,8 @@ const SILENCE: i64 = 2 * HOUR;
 const LONGEST: i64 = 24 * HOUR;
 /// How often a long answer looks again whether its pass still works.
 const CHECK_EVERY: i64 = 5 * SECOND;
+/// What a player sends as it closes comes so soon after its last report. While it plays, the next one takes longer.
+const TOGETHER: i64 = 5 * SECOND;
 /// How long after its last use an app can still read why a playback session ended.
 const KEPT_FOR: i64 = 7 * DAY;
 /// How long a player waits for a part of a film. After that it asks again.
@@ -54,6 +63,7 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(start))
         .routes(routes!(mine, stop_mine))
         .routes(routes!(renew))
+        .routes(routes!(save_position))
         .routes(routes!(playing))
         .routes(routes!(stop_any))
 }
@@ -65,6 +75,7 @@ pub fn files(app: App) -> Router {
         .route("/{pass}/video", get(send))
         .route("/{pass}/index.m3u8", get(playlist))
         .route("/{pass}/{part}", get(part))
+        .route("/{pass}/subtitles/{name}", get(subtitles::send))
         .fallback(any(async || StatusCode::NOT_FOUND))
         .with_state(app)
 }
@@ -123,6 +134,11 @@ struct Playback {
     way: Way,
     #[sqlx(json)]
     reasons: Vec<Reason>,
+    /// The number of the stream that is heard.
+    sound: Option<u32>,
+    /// The last place that was reported. Before that, where it began.
+    position_ms: Option<i64>,
+    reported_at: Option<i64>,
     on_chromecast: bool,
     switch_number: Option<i64>,
     started_at: i64,
@@ -367,20 +383,32 @@ fn not_now() -> Failure {
 
 /// What is converted for a playback session that began earlier, in the same way as then.
 async fn film_of(app: &App, playback: &Playback) -> Result<Film, Failure> {
+    let file = file_of(app, playback).await?;
+    let film = film(app, playback.id.clone(), playback.way, playback.sound, file).await?;
+    film.ok_or_else(|| ErrorCode::NotFound.into())
+}
+
+/// The file that a pass plays, and how. Counts as use of the pass.
+pub async fn file_of_pass(app: &App, pass: &TokenHash) -> Result<(TitleFile, Way), Failure> {
+    let playback = use_pass(app, pass).await?;
+    let playback = playback.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
+    Ok((file_of(app, &playback).await?, playback.way))
+}
+
+async fn file_of(app: &App, playback: &Playback) -> Result<TitleFile, Failure> {
     let files = titles::files_of(&mut *app.db.acquire().await?, &[&playback.title_id]).await?;
     let mut files = files.into_iter();
     let file = files.find(|file| Some(&file.id) == playback.file_id.as_ref());
     // It was removed, or replaced by another one.
-    let file = file.ok_or_else(|| Failure::from(ErrorCode::NotFound))?;
-    let film = film(app, playback.id.clone(), playback.way, file).await?;
-    film.ok_or_else(|| ErrorCode::NotFound.into())
+    file.ok_or_else(|| ErrorCode::NotFound.into())
 }
 
-/// None: this file can't be converted in this way.
+/// None: this file can't be converted in this way. `sound`: the number of the stream that is heard.
 async fn film(
     app: &App,
     playback: String,
     way: Way,
+    sound: Option<u32>,
     file: TitleFile,
 ) -> sqlx::Result<Option<Film>> {
     let keyframes = match way {
@@ -390,9 +418,22 @@ async fn film(
     let container = file.container.as_deref().unwrap_or_default();
     let length = file.duration_ms.unwrap_or_default().saturating_mul(1000);
     let length = length.clamp(0, LONGEST_FILM);
-    let sound = keyframes::sound_length(app, &file, length).await?;
+    let tracks = file.tracks();
+    let sound = tracks.heard(sound);
+    let sound_length = match sound {
+        Some(sound) => keyframes::sound_length(app, &file, sound.index, length).await?,
+        None => length,
+    };
     let duration = file.duration_ms;
-    let plan = Plan::new(way, &file.tracks(), container, duration, keyframes, sound);
+    let plan = Plan::new(
+        way,
+        &tracks,
+        sound,
+        container,
+        duration,
+        keyframes,
+        sound_length,
+    );
     Ok(plan.map(|plan| Film {
         playback,
         file,
@@ -450,7 +491,7 @@ pub async fn conversion_failed(app: &App, id: &str, is_disk_full: bool) {
 }
 
 /// Passes `body` on, and cuts it off once the pass doesn't work any more.
-fn while_it_works(app: App, pass: TokenHash, checked_at: i64, body: Body) -> Body {
+pub fn while_it_works(app: App, pass: TokenHash, checked_at: i64, body: Body) -> Body {
     let start = (body.into_data_stream(), checked_at);
     Body::from_stream(stream::try_unfold(
         start,
@@ -489,6 +530,26 @@ struct NewPlayback {
     /// The film goes to a Chromecast, and not to this device.
     #[serde(default)]
     on_chromecast: bool,
+    /// Begin at the start, and not where the person was the last time.
+    #[serde(default)]
+    from_start: bool,
+    /// The `index` of one of the `sounds`. Left out: the server picks one.
+    sound: Option<u32>,
+}
+
+/// A sound track of a film.
+#[derive(Serialize, ToSchema)]
+struct Sound {
+    /// Its number in the file, for `sound` in `startPlayback`.
+    index: u32,
+    /// As `Intl.DisplayNames` takes it, such as `en` or `pt-BR`. None: unknown.
+    language: Option<String>,
+    /// What the file calls it.
+    title: Option<String>,
+    /// How many channels it has, such as 2 for stereo or 6 for 5.1.
+    channels: u32,
+    /// People talk about the film in it.
+    is_commentary: bool,
 }
 
 /// What is at the address of a playback session.
@@ -524,31 +585,72 @@ struct PlaybackPass {
     way: Way,
     /// Why it is converted. Empty for `as_is`.
     reasons: Vec<Reason>,
+    /// Where to begin, in milliseconds. After `renewPass` the last place that was reported.
+    start_ms: i64,
+    /// All that are in the file.
+    sounds: Vec<Sound>,
+    /// The `index` of the one that is heard. None: the film has no sound.
+    sound: Option<u32>,
+    /// Those that can be shown.
+    subtitles: Vec<Subtitle>,
+    /// The `id` of the ones to show without asking. None: show none until the person picks some.
+    subtitle: Option<String>,
+    /// The film also has subtitles that are pictures, as on discs. The server can't send those.
+    has_picture_subtitles: bool,
 }
 
 impl PlaybackPass {
-    fn new(
-        id: String,
-        pass: &Secret,
-        duration_ms: Option<i64>,
-        way: Way,
-        reasons: Vec<Reason>,
-    ) -> Self {
-        let kind = Kind::of(way);
+    /// Of a playback session as it is in the database.
+    async fn new(db: &mut SqliteConnection, id: &str, pass: &Secret) -> sqlx::Result<Self> {
+        let playback: Playback = sqlx::query_as("SELECT * FROM playbacks WHERE id = ?")
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+        let file: Option<(Option<i64>, Option<String>)> =
+            sqlx::query_as("SELECT duration_ms, tracks FROM files WHERE id = ?")
+                .bind(&playback.file_id)
+                .fetch_optional(&mut *db)
+                .await?;
+        let (duration_ms, tracks) = file.unwrap_or_default();
+        let tracks = Tracks::read(tracks.as_deref());
+        let sounds = tracks.audio.iter().map(|sound| Sound {
+            index: sound.index,
+            language: sound.language(),
+            title: sound.title.clone(),
+            channels: sound.channels,
+            is_commentary: sound.is_commentary(),
+        });
+        let sounds: Vec<Sound> = sounds.collect();
+        let Offer {
+            subtitles,
+            has_pictures,
+        } = subtitles::of(db, playback.file_id.as_deref(), &tracks).await?;
+        let wanted = pick::language(db, &playback.person_id, pick::SUBTITLE_LANGUAGE).await?;
+        let heard = tracks.heard(playback.sound);
+        let language = heard.and_then(Audio::language);
+        let subtitle = pick::subtitle(&subtitles, wanted.as_deref(), language.as_deref());
+        let subtitle = subtitle.map(|subtitle| subtitle.id.clone());
+        let kind = Kind::of(playback.way);
         let name = match kind {
             Kind::File => "video",
             Kind::Hls => "index.m3u8",
         };
         #[expect(clippy::disallowed_methods, reason = "this is how the app gets it")]
         let address = format!("/s/{}/{name}", pass.expose_secret());
-        Self {
-            id,
+        Ok(Self {
+            id: playback.id,
             address,
             kind,
             duration_ms,
-            way,
-            reasons,
-        }
+            way: playback.way,
+            reasons: playback.reasons,
+            start_ms: playback.position_ms.unwrap_or_default(),
+            sounds,
+            sound: heard.map(|sound| sound.index),
+            subtitles,
+            subtitle,
+            has_picture_subtitles: has_pictures,
+        })
     }
 }
 
@@ -569,6 +671,45 @@ fn cant_play(why: CanPlay) -> Failure {
         ),
     };
     Failure::from(code).message(message)
+}
+
+/// Which sound of a file from `titles::choose` is heard, how the file is played with it, and why. `wanted`: the
+/// language of the person's sound.
+fn with_sound(
+    file: &TitleFile,
+    asked: Option<u32>,
+    wanted: Option<&str>,
+) -> Result<(Option<u32>, Way, Vec<Reason>), Failure> {
+    let tracks = file.tracks();
+    let sound = if let Some(asked) = asked {
+        let sound = tracks.numbered(asked).ok_or_else(|| {
+            accounts::wrong_input(
+                "The film has no such sound. Send the `index` of one of its `sounds`.",
+            )
+        })?;
+        Some(sound)
+    } else {
+        pick::sound(&tracks, wanted)
+    };
+    let container = file.container.as_deref().unwrap_or_default();
+    let (way, reasons) = decide::decide(&tracks, sound, container, Device::AnyBrowser);
+    Ok((sound.map(|sound| sound.index), way, reasons))
+}
+
+/// Whether this device has a converted film open already, also one in a long pause, whose conversion has ended, or one
+/// that was stopped a moment ago, whose conversion still ends. Whoever goes on to another film or sound, or loads the
+/// page again, comes with the new one before the old one is gone. On a Chromecast only the same film: there can be two.
+async fn leaves_another(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM playbacks WHERE session_id = ? AND way <> 'as_is' AND (NOT on_chromecast OR title_id = ?)
+             AND (ended IS NULL AND used_at > ? OR id IN (SELECT value FROM json_each(?))))",
+    )
+    .bind(&by.session.id)
+    .bind(title)
+    .bind(app.clock.now() - SILENCE)
+    .bind(types::Json(app.conversions.open_ones()))
+    .fetch_one(&app.db)
+    .await
 }
 
 /// Start playing a title: makes a playback session, and an address with a video pass in it.
@@ -600,11 +741,43 @@ fn cant_play(why: CanPlay) -> Failure {
 /// can be a 409: `too_many_conversions` when the server converts twice as many films as its limit says, or `disk_full`
 /// when its disk has less than 2 GiB of room. The playback session goes on, and the same address works again once
 /// there is a place or room. A player often can't tell what it was refused with: `getPlayback` says it in `refused`.
+/// `startPlayback` is refused at the limit itself, unless this device has another converted film open: the new one takes
+/// its place.
 ///
 /// With `on_chromecast`, the film goes on when someone else is picked on this device or its profile
 /// closes, and it doesn't keep the profile open. Everything else ends it just the same. Let the Chromecast
 /// send a `HEAD` to the address every few minutes while it is paused, so the pass stays in use. A second
 /// film doesn't stop the first, because there can be two TVs: call `stopPlayback` for the one it replaces.
+///
+/// **Carrying on.** Begin at `start_ms`, and send with `savePosition` where the person is.
+///
+/// **Sound.** Without `sound`, the server picks one: the first in the person's language, and of those one that the
+/// file itself prefers. When there is none in that language, the one that the file prefers, or else the first. A
+/// commentary, or a description for people who can't see, only when there is nothing else: the file marks it so, or its
+/// title says it in English. The address has only this sound in it. So a film with more than one is always converted:
+/// from its own file, each browser would play another one.
+///
+/// To change the sound while the film plays, start another playback session with the `sound` that was picked, go on in
+/// it at your own place and not at `start_ms`, and then stop the first. When the server refuses the second, the first
+/// goes on.
+///
+/// **Subtitles.** Those with the ID `3` are at `/s/{pass}/subtitles/3.vtt`, with the pass from `address`, for every
+/// `kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a place
+/// in milliseconds it begins there. The times are those of the film's file or playlist, whatever `from` is. Of a film's
+/// own file it sends the next 5 minutes at once, and the rest at up to 10 times the speed of the film. But after
+/// minutes without a line, the next one comes only about 5 minutes before a film at normal speed gets there. While
+/// there is no line, an empty one comes every few seconds, which doesn't keep the pass or the profile in use.
+///
+/// Ask for one at a time: a second request with the same pass cuts off the answer to the first. An answer that is cut
+/// off, with an error of the connection and not its end, isn't whole: ask again from where the person is by then, and
+/// not from the last line you have, or the next one can come too late. A 404 can also mean that the server can't read
+/// these subtitles, and a 503 that it sends too many right now. `subtitle` is the one to show at first: one in the
+/// person's language, a full one before one for the hard of hearing. When there is none, a forced one in the language
+/// of the sound. A forced one is never picked because of the person's language.
+///
+/// The person's languages are two of their own settings: `playback.sound_language` and
+/// `playback.subtitle_language`, each a language such as `en`. When someone picks a sound or subtitles, save its
+/// language there with `changeMySettings`. When they switch subtitles off, take the second away with `null`.
 #[utoipa::path(
     post,
     path = "/me/playback",
@@ -625,34 +798,34 @@ async fn start(
     Input(new): Input<NewPlayback>,
 ) -> Result<(StatusCode, Json<PlaybackPass>), Failure> {
     // First, because a disk can take any time to answer, and others wait for a change.
-    let choice = {
+    let (file, wanted) = {
         let mut db = app.db.begin().await?;
         let title = titles::find(&mut db, &by.account.id, &new.title_id).await?;
         let title = title.ok_or_else(titles::no_title)?;
         let files = titles::files_of(&mut db, &[&title.id]).await?;
-        let choice = titles::choose(files, app.ffmpeg.is_found());
-        choice.map_err(cant_play)?
+        let file = titles::choose(files, app.ffmpeg.is_found()).map_err(cant_play)?;
+        let wanted = pick::language(&mut db, &by.account.id, pick::SOUND_LANGUAGE).await?;
+        (file, wanted)
     };
-    let Choice {
-        file,
-        mut way,
-        mut reasons,
-    } = choice;
+    let (sound, mut way, mut reasons) = with_sound(&file, new.sound, wanted.as_deref())?;
     let opened = titles::open_path(&app, &file.library_id, &file.path).await?;
     opened.map_err(|error| {
         tracing::warn!(%error, title = new.title_id, "can't open the file of a title");
         cant_play(CanPlay::Offline)
     })?;
     let (id, file_id, duration_ms) = (db::random_id(), file.id.clone(), file.duration_ms);
-    let mut to_convert = None;
+    let (mut to_convert, mut is_change) = (None, false);
     if way != Way::AsIs {
-        Conversions::may_start(&app).await.map_err(refused)?;
+        is_change = leaves_another(&app, &by, &new.title_id).await?;
+        Conversions::may_start(&app, is_change)
+            .await
+            .map_err(refused)?;
         if way == Way::Sound && keyframes::cuts(&app, &file).await?.is_none() {
             way = Way::Both;
             let why = "The picture can't be cut in parts as it is, which playing it here needs.";
             reasons.push(ReasonCode::Keyframes.because(why));
         }
-        let film = film(&app, id.clone(), way, file).await?;
+        let film = film(&app, id.clone(), way, sound, file).await?;
         to_convert = Some(film.ok_or_else(|| cant_play(CanPlay::Broken))?);
     }
     let mut change = Change::start(&app, &by).await?;
@@ -661,6 +834,11 @@ async fn start(
     let title = title.ok_or_else(titles::no_title)?;
     let (pass, hash) = new_pass();
     let now = app.clock.now();
+    let start = if new.from_start {
+        0
+    } else {
+        progress::start_at(&mut change, &person.id, &new.title_id, duration_ms).await?
+    };
     let session = &by.session;
     let signed_in_by = session
         .household
@@ -668,8 +846,9 @@ async fn start(
         .map_or(&person.id, |home| &home.id);
     sqlx::query(
         "INSERT INTO playbacks (id, session_id, signed_in_by, person_id, title_id, on_chromecast,
-             switch_number, started_at, pass_hash, pass_made_at, used_at, file_id, way, reasons)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?8, ?10, ?11, ?12)",
+             switch_number, started_at, pass_hash, pass_made_at, used_at, file_id, way, reasons, sound,
+             position_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?8, ?10, ?11, ?12, ?13, ?14)",
     )
     .bind(&id)
     .bind(&session.id)
@@ -683,6 +862,8 @@ async fn start(
     .bind(&file_id)
     .bind(way)
     .bind(types::Json(&reasons))
+    .bind(sound)
+    .bind(start)
     .execute(&mut **change)
     .await?;
     if !new.on_chromecast {
@@ -691,11 +872,11 @@ async fn start(
     if let Some(film) = to_convert {
         // Before it is saved, because someone else can have taken the last place. If saving fails, the
         // conversion finds no playback session at its first look, and ends.
-        Conversions::start(&app, film).map_err(refused)?;
+        Conversions::start(&app, film, is_change).map_err(refused)?;
     }
+    let pass = PlaybackPass::new(&mut change, &id, &pass).await?;
     let about = (&*new.title_id, &*title.name);
     change.save(What::PlaybackStarted, about).await?;
-    let pass = PlaybackPass::new(id, &pass, duration_ms, way, reasons);
     Ok((StatusCode::CREATED, Json(pass)))
 }
 
@@ -781,16 +962,139 @@ async fn mine(
     }))
 }
 
+/// Saves how far someone is in a film, if that place counts. Returns whether it did.
+async fn save_place(
+    db: &mut SqliteConnection,
+    playback: &Playback,
+    position: u32,
+    now: i64,
+) -> sqlx::Result<bool> {
+    // One that comes late, or for a film they may not see any more.
+    if let Err(ended) = playback.look(db, now).await?
+        && ended.is_final()
+    {
+        return Ok(false);
+    }
+    let length: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT duration_ms FROM files WHERE id = ?")
+            .bind(&playback.file_id)
+            .fetch_optional(&mut *db)
+            .await?;
+    let length = length.flatten();
+    let position = i64::from(position).min(length.unwrap_or(i64::MAX));
+    let last = playback.position_ms.unwrap_or_default();
+    // A film that was left paused on one device doesn't take the place of what was watched on another since.
+    let is_same = (position - last).abs() < SECOND;
+    // Its player was closed before it got to where it should begin.
+    let is_too_early =
+        playback.reported_at.is_none() && last > 0 && !progress::is_started(position, length);
+    if is_same || is_too_early {
+        return Ok(false);
+    }
+    let (person, title) = (&playback.person_id, &playback.title_id);
+    // A phone that slept while someone went on elsewhere can still have a place to send, and another one as it closes.
+    // If they do go on here, the next ones count.
+    let is_old = progress::find(db, person, title)
+        .await?
+        .is_some_and(|saved| {
+            let since = playback.reported_at.unwrap_or(playback.started_at);
+            // The last one didn't count, or what is saved would be from then.
+            let was_old = playback.reported_at.is_some() && saved.changed_at != since;
+            saved.changed_at > since || was_old && now - since < TOGETHER
+        });
+    sqlx::query("UPDATE playbacks SET position_ms = ?, reported_at = ? WHERE id = ?")
+        .bind(position)
+        .bind(now)
+        .bind(&playback.id)
+        .execute(&mut *db)
+        .await?;
+    if is_old {
+        return Ok(false);
+    }
+    progress::save(db, person, title, position, length, now).await?;
+    Ok(true)
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct NewPosition {
+    /// In milliseconds from the start of the film.
+    position_ms: u32,
+}
+
+/// Save where the person is in the film of one of your playback sessions, so that they can carry on there on any
+/// device.
+///
+/// Send it about every 10 seconds while the film plays, when it is paused, after a jump and at the end. When the
+/// player closes, send the place with `stopPlayback`. Send one after the other.
+///
+/// - Only a place that is at least a second from the last one of this playback session counts, or from its `start_ms`.
+///   So a film that was left paused doesn't take the place of what was watched on another device since.
+/// - When the person went on with the film elsewhere since the last report, or marked it, the next one doesn't count
+///   either, nor any in the 5 seconds after it. Later ones do: then they are watching here. When both players go on,
+///   the place is that of the one that reported first.
+/// - Until the player is at `start_ms`, a place in the first minute doesn't count.
+/// - In the first minute, or the first twentieth of a film under 20 minutes, the film isn't started: nothing is saved.
+///   But for someone who was further on in it, it begins at the start the next time. One that is watched stays so.
+/// - In the last twentieth it is watched, and begins at the start the next time. Never when the server doesn't know
+///   how long the film is. Any place before that means that it isn't watched.
+/// - A place behind the end is the end.
+/// - Once the playback session is over for good, nothing counts any more. After `silence`, `time_limit` and
+///   `film_gone` it still does.
+///
+/// It is no use of the person's profile: playing is.
+#[utoipa::path(
+    put,
+    path = "/me/playback/{id}/position",
+    operation_id = "savePosition",
+    params(("id" = String, Path)),
+    request_body = NewPosition,
+    responses(
+        (status = 204, description = "Saved, or it doesn't count"),
+        (status = 404, description = "Not one of yours", body = ApiError),
+        GuardErrors,
+        InputErrors,
+        CommonErrors,
+    )
+)]
+async fn save_position(
+    ByItself(by): ByItself,
+    State(app): State<App>,
+    Id(id): Id,
+    Input(new): Input<NewPosition>,
+) -> Result<StatusCode, Failure> {
+    let now = app.clock.now();
+    let mut db = db::change(&app.db).await?;
+    by.again(&mut db, now).await?;
+    let playback = find_mine(&mut db, &id, &by.account).await?;
+    let is_saved = save_place(&mut db, &playback, new.position_ms, now).await?;
+    db.commit().await?;
+    if is_saved {
+        app.live.progress_changed(&playback.person_id);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct LastPlace {
+    /// Where the person is in the film, as with `savePosition`: a page that closes can't wait for one call before
+    /// the other.
+    position_ms: Option<u32>,
+}
+
 /// Stop one of your playback sessions, from any of your devices. It can't go on after that.
 #[utoipa::path(
     delete,
     path = "/me/playback/{id}",
     operation_id = "stopPlayback",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), LastPlace),
     responses(
         (status = 204, description = "Stopped, or it had ended already"),
         (status = 404, description = "Not one of yours", body = ApiError),
         GuardErrors,
+        QueryErrors,
         CommonErrors,
     )
 )]
@@ -798,12 +1102,21 @@ async fn stop_mine(
     OrKey(by): OrKey<SignedIn>,
     State(app): State<App>,
     Id(id): Id,
+    Query(last): Query<LastPlace>,
 ) -> Result<StatusCode, Failure> {
+    let now = app.clock.now();
     let mut db = db::change(&app.db).await?;
-    by.again(&mut db, app.clock.now()).await?;
-    find_mine(&mut db, &id, &by.account).await?;
+    by.again(&mut db, now).await?;
+    let playback = find_mine(&mut db, &id, &by.account).await?;
+    let is_saved = match last.position_ms {
+        Some(position) => save_place(&mut db, &playback, position, now).await?,
+        None => false,
+    };
     stop(&mut db, &id, Ending::Stopped).await?;
     db.commit().await?;
+    if is_saved {
+        app.live.progress_changed(&playback.person_id);
+    }
     // Now and not at its next look, so that the same person can start another film at once.
     app.conversions.end(&id).await;
     Ok(StatusCode::NO_CONTENT)
@@ -868,14 +1181,8 @@ async fn renew(
         let (session, number) = (&playback.session_id, playback.switch_number);
         sessions::save_watching(&mut db, session, number, now).await?;
     }
-    let duration: Option<Option<i64>> =
-        sqlx::query_scalar("SELECT duration_ms FROM files WHERE id = ?")
-            .bind(&playback.file_id)
-            .fetch_optional(&mut *db)
-            .await?;
+    let pass = PlaybackPass::new(&mut db, &id, &pass).await?;
     db.commit().await?;
-    let Playback { way, reasons, .. } = playback;
-    let pass = PlaybackPass::new(id, &pass, duration.flatten(), way, reasons);
     Ok(Json(pass))
 }
 
@@ -1006,7 +1313,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::testing::{PASSWORD, TestServer, Tv};
+    use crate::{
+        probe::{Audio, Subtitles},
+        testing::{Film, PASSWORD, TestServer, Tv},
+    };
 
     const MINUTES: u64 = 60;
     const HOURS: u64 = 60 * MINUTES;
@@ -1617,6 +1927,7 @@ mod tests {
         for _ in 0..3 {
             guards.push(home.tv.guard::<OrKey<SignedIn>>(&home.server).await);
         }
+        let by_itself = home.tv.guard::<ByItself>(&home.server).await;
         let mut by = guards.into_iter();
         let mut by = || by.next().unwrap();
         let left = home.server.switch(&mut home.tv, "", json!({})).await;
@@ -1625,11 +1936,20 @@ mod tests {
         let new = Input(NewPlayback {
             title_id: "film".into(),
             on_chromecast: false,
+            from_start: false,
+            sound: None,
+        });
+        let last = Query(LastPlace { position_ms: None });
+        let place = Input(NewPosition {
+            position_ms: 90_000,
         });
         let errors = [
             start(by(), app(), new).await.err(),
             renew(by(), app(), Id(id.clone())).await.err(),
-            stop_mine(by(), app(), Id(id.clone())).await.err(),
+            stop_mine(by(), app(), Id(id.clone()), last).await.err(),
+            save_position(by_itself, app(), Id(id.clone()), place)
+                .await
+                .err(),
         ];
         for error in errors {
             assert!(matches!(error.unwrap().error, ErrorCode::ProfileChanged));
@@ -1737,6 +2057,112 @@ mod tests {
         );
         assert_eq!(renew(&home, &home.tv, &id).await.status, 409);
         assert_eq!(renew(&home, &home.tv, &cast).await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn a_pass_says_what_can_be_heard_and_shown_and_picks_for_the_person() {
+        let home = Home::new().await;
+        let audio = |index, language: &str, title: Option<&str>, channels| Audio {
+            index,
+            codec: "aac".into(),
+            channels,
+            language: Some(language.into()),
+            title: title.map(Into::into),
+            ..Audio::default()
+        };
+        let subtitles = |index, codec: &str, language: &str, title: Option<&str>| Subtitles {
+            index,
+            codec: codec.into(),
+            language: Some(language.into()),
+            title: title.map(Into::into),
+            is_forced: index == 5,
+            ..Subtitles::default()
+        };
+        let mut film = Film::default();
+        film.tracks.audio = vec![audio(1, "eng", Some("Surround"), 6)];
+        film.tracks.subtitles = vec![
+            subtitles(3, "subrip", "ger", Some("SDH")),
+            subtitles(4, "hdmv_pgs_subtitle", "eng", None),
+            subtitles(5, "ass", "eng", None),
+            subtitles(6, "mov_text", "por", None),
+            subtitles(7, "eia_608", "eng", None),
+        ];
+        let (server, library) = (&home.server, &home.library);
+        server
+            .add_film(library, "many", Some(12), b"film", film)
+            .await;
+        let start = async |more: Value| {
+            let mut new = json!({"title_id": "many"});
+            new.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            server.ask_tv(&home.tv, "POST /v1/me/playback", new).await
+        };
+        let pass = start(json!({})).await.body;
+        assert_eq!(
+            pass["sounds"],
+            json!([{"index": 1, "language": "en", "title": "Surround", "channels": 6, "is_commentary": false}])
+        );
+        let shown = |id: &str, language: &str, title: Option<&str>, forced: bool, deaf: bool| json!({"id": id, "language": language, "title": title, "is_forced": forced, "is_for_deaf": deaf});
+        assert_eq!(
+            pass["subtitles"],
+            json!([
+                shown("3", "de", Some("SDH"), false, true),
+                shown("5", "en", None, true, false),
+                shown("6", "pt", None, false, false),
+            ])
+        );
+        // Forced ones for the sound, until the person wants others.
+        assert_eq!(
+            json!([
+                pass["sound"],
+                pass["subtitle"],
+                pass["has_picture_subtitles"]
+            ]),
+            json!([1, "5", true])
+        );
+        for (language, expected) in [
+            (json!("ger"), "3"),
+            (json!("pt-BR"), "6"),
+            (json!("fr"), "5"),
+            (json!(7), "5"),
+            (json!(null), "5"),
+        ] {
+            let settings = json!({"playback.subtitle_language": language});
+            let saved = server.ask_tv(&home.tv, "PATCH /v1/me/settings", settings);
+            assert_eq!(saved.await.status, 200);
+            let pass = start(json!({"sound": 1})).await.body;
+            assert_eq!(pass["subtitle"], expected, "{language}");
+        }
+        let wrong = start(json!({"sound": 3})).await;
+        assert_eq!(wrong.status, 422);
+        // This server has no FFmpeg, which every film with more than one sound needs.
+        let mut film = Film::default();
+        film.tracks.audio = vec![audio(1, "eng", None, 2), audio(2, "ger", None, 2)];
+        server.add_film(library, "two", None, b"film", film).await;
+        let two = start(json!({"title_id": "two"})).await;
+        assert_eq!(two.status, 409);
+        assert_eq!(two.body["error"], "ffmpeg_missing");
+        // One without anything of this.
+        let plain = json!({"title_id": "film"});
+        let plain = server.ask_tv(&home.tv, "POST /v1/me/playback", plain).await;
+        let plain = plain.body;
+        assert_eq!(
+            json!([
+                plain["subtitles"],
+                plain["subtitle"],
+                plain["has_picture_subtitles"]
+            ]),
+            json!([[], null, false])
+        );
+        // Another version of the file doesn't have the sound that they heard. Then it is the main one.
+        let pass = start(json!({})).await.body;
+        home.sql("UPDATE files SET tracks = json_set(tracks, '$.audio[0].index', 2)")
+            .await;
+        home.wait(2 * HOURS);
+        let what = format!("POST /v1/me/playback/{}/pass", pass["id"].as_str().unwrap());
+        let renewed = server.ask_tv(&home.tv, &what, Value::Null).await.body;
+        assert_eq!((&pass["sound"], &renewed["sound"]), (&json!(1), &json!(2)));
     }
 
     /// As the part that converts will start one.

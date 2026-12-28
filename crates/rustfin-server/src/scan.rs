@@ -28,9 +28,10 @@ use crate::{
     api::App,
     clock::{DAY, SECOND},
     db, jobs,
-    names::{self, Name},
+    names::{self, Beside, Name},
     pictures,
     probe::{self, Broken, Inside, look_into},
+    progress, subtitles,
     titles::{self, fold, sort_name},
     tmdb,
 };
@@ -236,6 +237,22 @@ struct Plan {
     /// Files that aren't where they were: the path of each, by its ID. Some have moved.
     gone: Gone,
     settled: usize,
+    /// The ID and the path of each known file that is where it was, as it was or not.
+    here: Vec<(String, String)>,
+    /// What is beside each video, by its path.
+    beside: HashMap<String, Vec<SubtitleFile>>,
+    /// Folders that couldn't be read. What was in there can still be.
+    unread: Vec<String>,
+}
+
+/// A file with subtitles beside a film.
+#[derive(Clone, FromRow, PartialEq)]
+struct SubtitleFile {
+    path: String,
+    size: i64,
+    modified_at: i64,
+    #[sqlx(flatten)]
+    says: Beside,
 }
 
 type Gone = HashMap<String, String>;
@@ -270,9 +287,11 @@ impl Plan {
             new: Vec::new(),
             gone: Gone::new(),
             settled: 0,
+            here: Vec::new(),
+            beside: HashMap::new(),
+            unread: Vec::new(),
         };
         let mut seen = HashSet::new();
-        let mut unread = Vec::new();
         for (folder, walk) in walks {
             let state = match &walk {
                 None => State::Away,
@@ -285,13 +304,28 @@ impl Plan {
                 which: walk.as_ref().and_then(|walk| walk.which),
             });
             let Some(walk) = walk else { continue };
-            unread.extend(walk.unread);
-            let below =
-                |file: &OnDisk| file.path[folder.len()..].trim_start_matches('/').to_owned();
-            let paths: Vec<String> = walk.files.iter().map(below).collect();
-            let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
-            let named = walk.files.into_iter().zip(names::read(&paths, this_year));
-            for (file, name) in named {
+            plan.unread.extend(walk.unread);
+            fn below<'a>(files: &'a [OnDisk], folder: &str) -> Vec<&'a Path> {
+                let below = |file: &'a OnDisk| file.path[folder.len()..].trim_start_matches('/');
+                files.iter().map(below).map(Path::new).collect()
+            }
+            let paths = below(&walk.files, &folder);
+            let names = names::read(&paths, this_year);
+            let videos: Vec<_> = paths.into_iter().zip(names).collect();
+            let beside = names::subtitles(&below(&walk.subtitles, &folder), &videos, this_year);
+            for (file, (belongs, says)) in walk.subtitles.iter().zip(beside) {
+                for at in belongs {
+                    let video = plan.beside.entry(walk.files[at].path.clone());
+                    video.or_default().push(SubtitleFile {
+                        path: file.path.clone(),
+                        size: file.size,
+                        modified_at: file.modified_at,
+                        says: says.clone(),
+                    });
+                }
+            }
+            let names: Vec<Option<Name>> = videos.into_iter().map(|(_, name)| name).collect();
+            for (file, name) in walk.files.into_iter().zip(names) {
                 let Some(name) = name else { continue };
                 let found = Found {
                     folder: folder.clone(),
@@ -302,13 +336,20 @@ impl Plan {
                     name,
                 };
                 let at = by_path.get(&*found.path).copied();
+                let id = at.map(|at| known[at].id.clone());
+                plan.here.extend(id.map(|id| (id, found.path.clone())));
                 let is_same = |at: &usize| {
                     let known = &known[*at];
                     seen.insert(*at);
-                    (known.size, known.modified_at) == (found.size, found.modified_at)
-                        // Then it couldn't be read, and maybe it can now.
-                        && known.fingerprint.is_some()
-                        && (known.is_looked_into || !has_ffmpeg)
+                    // None: it couldn't be read, and maybe it can now. Or an update of the server has all of them
+                    // looked into again, but what is known stays until there is FFmpeg to look with.
+                    let has_fingerprint = known.fingerprint.is_some();
+                    let is_done = if has_ffmpeg {
+                        has_fingerprint && known.is_looked_into
+                    } else {
+                        has_fingerprint || known.is_looked_into
+                    };
+                    (known.size, known.modified_at) == (found.size, found.modified_at) && is_done
                 };
                 let Some(at) = at.filter(is_same) else {
                     plan.new.push((found, at));
@@ -328,21 +369,22 @@ impl Plan {
             let folder = plan.folders.iter().find(|is| is.path == folder);
             folder.is_some_and(|folder| folder.state == State::There)
         };
-        let is_unread = |path: &str| {
-            unread
-                .iter()
-                .any(|part: &String| Path::new(path).starts_with(part))
-        };
         let gone = known.iter().enumerate().filter(|(at, known)| {
             !seen.contains(at)
                 && !known.is_missing
                 && is_there(&known.folder)
-                && !is_unread(&known.path)
+                && !plan.is_unread(&known.path)
         });
         plan.gone = gone
             .map(|(_, known)| (known.id.clone(), known.path.clone()))
             .collect();
         plan
+    }
+
+    fn is_unread(&self, path: &str) -> bool {
+        self.unread
+            .iter()
+            .any(|part| Path::new(path).starts_with(part))
     }
 }
 
@@ -367,6 +409,7 @@ fn key(name: &Name, path: &str) -> String {
 struct Walk {
     which: Option<(u64, u64)>,
     files: Vec<OnDisk>,
+    subtitles: Vec<OnDisk>,
     /// Folders in it that couldn't be read, or not to the end.
     unread: Vec<String>,
     /// How many names, links and copies of discs were left out.
@@ -402,6 +445,7 @@ async fn walk(app: &App, progress: &Progress, folder: &str) -> Option<Walk> {
             app.live.libraries_changed();
         }
         all.files.extend(read.files);
+        all.subtitles.extend(read.subtitles);
         all.unread.extend(read.unread);
         all.folders.extend(read.folders);
         all.odd += read.odd;
@@ -440,7 +484,8 @@ async fn which(folder: &str) -> Option<(u64, u64)> {
     ask_disk(folder, LONGEST_READ, look).await?.ok()?.ok()?
 }
 
-/// The videos and the folders in one folder. It follows no link: what is inside the library is found without.
+/// The videos, the subtitles and the folders in one folder. It follows no link: what is inside the library is found
+/// without.
 fn read_folder(folder: &Path, own: &[PathBuf]) -> Walk {
     let mut found = Walk::default();
     if own.iter().any(|own| folder.starts_with(own)) {
@@ -481,7 +526,8 @@ fn read_folder(folder: &Path, own: &[PathBuf]) -> Walk {
             }
             let ending = Path::new(&name).extension().unwrap_or_default();
             let ending = ending.to_string_lossy().to_lowercase();
-            if !ENDINGS.contains(&&*ending) {
+            let is_text = subtitles::ENDINGS.contains(&&*ending);
+            if !ENDINGS.contains(&&*ending) && !is_text {
                 continue;
             }
             // Not a pipe or a device.
@@ -493,11 +539,16 @@ fn read_folder(folder: &Path, own: &[PathBuf]) -> Walk {
                 continue;
             };
             let (size, modified_at) = facts(&entry.metadata()?);
-            found.files.push(OnDisk {
+            let file = OnDisk {
                 path,
                 size,
                 modified_at,
-            });
+            };
+            if !is_text {
+                found.files.push(file);
+            } else if (1..=subtitles::LARGEST as i64).contains(&size) {
+                found.subtitles.push(file);
+            }
         }
         io::Result::Ok(())
     })();
@@ -562,6 +613,7 @@ async fn save_plan(app: &App, library: &str, plan: &Plan, is_grouped: bool) -> R
     for (file, found) in &plan.renamed {
         name_file(&mut db, file, found).await?;
     }
+    has_changed |= save_beside(&mut db, plan, &plan.here).await?;
     // What is gone waits for `finish`.
     let is_as_before = is_grouped && plan.back.is_empty() && plan.renamed.is_empty();
     let has_news = !is_as_before && group(&mut db, library, &plan.gone, now).await?;
@@ -574,6 +626,75 @@ async fn save_plan(app: &App, library: &str, plan: &Plan, is_grouped: bool) -> R
         app.self_check.look(app).await;
     }
     Ok(has_news)
+}
+
+/// Saves which subtitles are beside these files, each with its ID and its path. Returns whether that changed.
+async fn save_beside(
+    db: &mut SqliteConnection,
+    plan: &Plan,
+    files: &[(String, String)],
+) -> sqlx::Result<bool> {
+    #[derive(FromRow)]
+    struct Saved {
+        id: String,
+        file_id: String,
+        #[sqlx(flatten)]
+        file: SubtitleFile,
+    }
+    let ids: Vec<&String> = files.iter().map(|(id, _)| id).collect();
+    let all: Vec<Saved> = sqlx::query_as(
+        "SELECT id, file_id, path, size, modified_at, language, title, is_forced, is_for_deaf
+         FROM subtitle_files WHERE file_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(types::Json(ids))
+    .fetch_all(&mut *db)
+    .await?;
+    let mut saved: HashMap<&str, Vec<&Saved>> = HashMap::new();
+    for one in &all {
+        saved.entry(&one.file_id).or_default().push(one);
+    }
+    let mut has_changed = false;
+    for (id, path) in files {
+        let there = plan.beside.get(path).map_or(&[][..], Vec::as_slice);
+        let before = saved.remove(&**id).unwrap_or_default();
+        for file in there {
+            if before.iter().any(|before| before.file == *file) {
+                continue;
+            }
+            has_changed = true;
+            // It keeps its ID when only what is in it is new, for whoever is watching. An admin can have removed the
+            // library since, and the video with it.
+            sqlx::query(
+                "INSERT INTO subtitle_files
+                     (id, file_id, path, size, modified_at, language, title, is_forced, is_for_deaf)
+                 SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM files WHERE id = ?2
+                 ON CONFLICT (file_id, path) DO UPDATE SET size = excluded.size,
+                     modified_at = excluded.modified_at, language = excluded.language, title = excluded.title,
+                     is_forced = excluded.is_forced, is_for_deaf = excluded.is_for_deaf",
+            )
+            .bind(db::random_id())
+            .bind(id)
+            .bind(&file.path)
+            .bind(file.size)
+            .bind(file.modified_at)
+            .bind(&file.says.language)
+            .bind(&file.says.title)
+            .bind(file.says.is_forced)
+            .bind(file.says.is_for_deaf)
+            .execute(&mut *db)
+            .await?;
+        }
+        let is_gone = |before: &&Saved| {
+            let path = &before.file.path;
+            !there.iter().any(|file| file.path == *path) && !plan.is_unread(path)
+        };
+        for gone in before.into_iter().filter(is_gone) {
+            has_changed = true;
+            let forget = sqlx::query("DELETE FROM subtitle_files WHERE id = ?").bind(&gone.id);
+            forget.execute(&mut *db).await?;
+        }
+    }
+    Ok(has_changed)
 }
 
 /// Returns whether the folder came or went.
@@ -807,6 +928,7 @@ async fn save_seen(
             .fetch_all(&mut *db)
             .await?;
     let mut has_news = false;
+    let mut files = Vec::new();
     for seen in seen {
         let (found, is_known) = &plan.new[seen.at];
         let known = is_known.map(|at| &known[at]);
@@ -871,7 +993,9 @@ async fn save_seen(
             .await?;
         }
         name_file(&mut db, &file, found).await?;
+        files.push((file, found.path.clone()));
     }
+    let has_changed = save_beside(&mut db, plan, &files).await?;
     has_news |= group(&mut db, library, &plan.gone, now).await?;
     if has_news {
         jobs::want(&mut *db, tmdb::JOB).await?;
@@ -879,6 +1003,8 @@ async fn save_seen(
     db.commit().await?;
     if has_news {
         app.jobs.start_wanted(tmdb::JOB);
+    }
+    if has_news || has_changed {
         app.live.titles_changed();
     }
     Ok(has_news)
@@ -1165,11 +1291,13 @@ async fn name_title(
     .map(drop)
 }
 
-/// Whoever watches a file goes on in its new title, and the title before loses a picture that was from it.
+/// Whoever watches a file goes on in its new title, also later when it was the last one of the title before. The title
+/// before loses a picture that was from it.
 async fn leave(db: &mut SqliteConnection, file: &str, from: &str, to: &str) -> sqlx::Result<()> {
     let watch = "UPDATE playbacks SET title_id = ? WHERE file_id = ?";
     let watch = sqlx::query(watch).bind(to).bind(file);
     watch.execute(&mut *db).await?;
+    progress::bring_along(db, from, to).await?;
     for picture in [
         "UPDATE titles SET poster = NULL, poster_from = NULL WHERE id = ? AND poster_from = ?",
         "UPDATE titles SET backdrop = NULL, backdrop_from = NULL WHERE id = ? AND backdrop_from = ?",
@@ -1654,6 +1782,38 @@ mod tests {
         assert_eq!(home.list(about).await, ["Orbit none"]);
     }
 
+    /// The place belongs to the film, whatever its file is called.
+    #[tokio::test]
+    async fn people_carry_on_after_a_file_got_another_name_or_became_a_copy_of_another() {
+        let home = Home::new().await;
+        const PLACES: &str = "SELECT name || ' ' || position_ms FROM progress JOIN titles ON id = title_id ORDER BY 1";
+        home.add("Alien (1979).mkv", b"alien");
+        home.look().await;
+        home.sql("INSERT INTO progress SELECT a.id, t.id, 60000, 0, 1 FROM accounts a, titles t")
+            .await;
+        fs::rename(
+            home.path("Alien (1979).mkv"),
+            home.path("Aliens (1986).mkv"),
+        )
+        .unwrap();
+        home.look().await;
+        assert_eq!(home.list(PLACES).await, ["Aliens 60000"]);
+        // It becomes a copy of one that is there already.
+        home.add("The Thing (1982).mkv", b"thing");
+        home.look().await;
+        let to = home.path("The.Thing.1982.720p.mkv");
+        fs::rename(home.path("Aliens (1986).mkv"), to).unwrap();
+        home.look().await;
+        assert_eq!(home.films().await, ["The Thing 1982"]);
+        assert_eq!(home.list(PLACES).await, ["The Thing 60000"]);
+        // One of two gets another name: whoever watched the film stays in it.
+        let from = home.path("The.Thing.1982.720p.mkv");
+        fs::rename(from, home.path("Comet (2005).mkv")).unwrap();
+        home.look().await;
+        assert_eq!(home.films().await, ["Comet 2005", "The Thing 1982"]);
+        assert_eq!(home.list(PLACES).await, ["The Thing 60000"]);
+    }
+
     /// Two files were one film, and the name of one of them says now that it is another.
     #[tokio::test]
     async fn a_file_that_gets_the_name_of_another_film_goes_there_with_who_is_watching_it() {
@@ -1882,6 +2042,119 @@ mod tests {
         assert!(matches!(looked, Looked::CantTell));
     }
 
+    #[tokio::test]
+    async fn a_look_finds_the_subtitles_beside_a_film_and_loses_none_on_doubt() {
+        let mut home = Home::new().await;
+        // Looking into a film again would leave its mark.
+        let programs = tempfile::tempdir().unwrap();
+        let script = "echo x >> \"$home/looks\"";
+        made_up_ffprobe(&mut home.server, programs.path(), script).await;
+        let looks = || {
+            fs::read_to_string(programs.path().join("looks"))
+                .unwrap()
+                .len()
+        };
+        const ALL: &str =
+            "SELECT concat_ws(' ', substr(s.path, length(f.folder) + 2), '|', language, title,
+                 iif(is_forced, 'forced', NULL), iif(is_for_deaf, 'deaf', NULL))
+             FROM subtitle_files s JOIN files f ON f.id = file_id ORDER BY s.path";
+        const IDS: &str = "SELECT id FROM subtitle_files ORDER BY path";
+        home.add("Alien (1979)/Alien (1979).mkv", b"alien");
+        home.add("Heat (1995).mkv", b"heat");
+        home.add("Tron (1982).mkv", b"tron");
+        for (file, bytes) in [
+            ("Alien (1979)/Subs/2_English.srt", &b"one"[..]),
+            ("Heat (1995).de.forced.ASS", b"two"),
+            ("Tron (1982).empty.srt", b""),
+            ("Tron (1982).sub", b"pictures"),
+            ("Another (2001).en.srt", b"no film"),
+        ] {
+            home.add(file, bytes);
+        }
+        let large = File::create(home.path("Tron (1982).large.srt")).unwrap();
+        large.set_len(subtitles::LARGEST + 1).unwrap();
+        let outside = home.server.media().join("outside.srt");
+        fs::write(&outside, "secret").unwrap();
+        symlink(outside, home.path("Tron (1982).en.srt")).unwrap();
+        home.look().await;
+        let first = [
+            "Alien (1979)/Subs/2_English.srt | en",
+            "Heat (1995).de.forced.ASS | de forced",
+        ];
+        assert_eq!(home.list(ALL).await, first);
+
+        // The next look has nothing to do, and one is told of what is new, in the file too.
+        let ids = home.list(IDS).await;
+        let looked = looks();
+        home.look().await;
+        assert_eq!(home.list(IDS).await, ids);
+        let mut news = home.server.app.live.subscribe().unwrap();
+        let mut is_told = async || {
+            let is_it = |event| matches!(event, crate::live::LiveEvent::TitlesChanged);
+            let told = async { while !is_it(news.recv().await.unwrap()) {} };
+            timeout(Duration::from_secs(60), told).await.unwrap();
+        };
+        is_told().await;
+        home.add("Heat (1995).de.forced.ASS", b"two, but longer");
+        home.look().await;
+        is_told().await;
+        assert_eq!(home.list(IDS).await, ids);
+        let size = "SELECT CAST(size AS TEXT) FROM subtitle_files ORDER BY path";
+        assert_eq!(home.list(size).await, ["3", "15"]);
+        home.add("Heat (1995).fr.sdh.vtt", b"three");
+        home.look().await;
+        is_told().await;
+        assert_eq!(home.list(ALL).await[2], "Heat (1995).fr.sdh.vtt | fr deaf");
+        fs::remove_file(home.path("Heat (1995).fr.sdh.vtt")).unwrap();
+        home.look().await;
+        is_told().await;
+        assert_eq!(home.list(ALL).await, first);
+
+        // A folder that can't be read, and a disk that isn't there.
+        let subs = home.path("Alien (1979)/Subs");
+        fs::set_permissions(&subs, fs::Permissions::from_mode(0o000)).unwrap();
+        home.look().await;
+        assert_eq!(home.list(ALL).await, first);
+        fs::set_permissions(&subs, fs::Permissions::from_mode(0o755)).unwrap();
+        let away = home.server.media().join("away");
+        fs::rename(&home.folder, &away).unwrap();
+        fs::create_dir(&home.folder).unwrap();
+        home.look().await;
+        assert_eq!(home.list(ALL).await, first);
+        fs::remove_dir(&home.folder).unwrap();
+        fs::rename(&away, &home.folder).unwrap();
+        home.look().await;
+        assert_eq!(home.list(IDS).await, ids);
+        assert_eq!(looks(), looked, "it looked into a film again");
+
+        // They go along with a film that moves, and one that comes later has its own at once.
+        fs::rename(home.path("Alien (1979)"), home.path("Alien")).unwrap();
+        home.add("Zulu (1964).mkv", b"zulu");
+        home.add("Zulu (1964).en.srt", b"four");
+        home.look().await;
+        assert_eq!(
+            home.list(ALL).await,
+            [
+                "Alien/Subs/2_English.srt | en",
+                "Heat (1995).de.forced.ASS | de forced",
+                "Zulu (1964).en.srt | en",
+            ]
+        );
+
+        // An admin removes the library in the middle of a look.
+        let mut plan = Plan::new(Vec::new(), &[], false);
+        let file = SubtitleFile {
+            path: "film.srt".to_owned(),
+            size: 1,
+            modified_at: 1,
+            says: Beside::default(),
+        };
+        plan.beside.insert("film.mkv".to_owned(), vec![file]);
+        let removed = [("removed".to_owned(), "film.mkv".to_owned())];
+        let mut db = home.server.app.db.acquire().await.unwrap();
+        save_beside(&mut db, &plan, &removed).await.unwrap();
+    }
+
     /// A film comes back, and a copy of it is somewhere else now. One of the two would lose its place.
     #[tokio::test]
     async fn a_copy_of_a_film_that_is_back_has_not_moved() {
@@ -2093,6 +2366,19 @@ mod tests {
         home.add("Blob (1958).mp4", &film);
         home.look().await;
         assert_eq!(home.titles().await[1]["can_play"], "yes");
+
+        // An update has every file looked into again. Without FFmpeg that waits, and nothing is forgotten.
+        let known = home.list(tracks).await;
+        home.sql("UPDATE files SET fingerprint = NULL").await;
+        let again = "SELECT CAST(count(*) AS TEXT) FROM files WHERE tracks IS NOT NULL AND fingerprint IS NULL";
+        let none = crate::ffmpeg::Ffmpeg::none().into();
+        let ffmpeg = std::mem::replace(&mut home.server.app.ffmpeg, none);
+        home.look().await;
+        assert_eq!(home.list(again).await, ["4"]);
+        home.server.app.ffmpeg = ffmpeg;
+        home.look().await;
+        assert_eq!(home.list(tracks).await, known);
+        assert_eq!(home.list(again).await, ["0"]);
     }
 
     #[tokio::test]

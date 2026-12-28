@@ -8,6 +8,8 @@
 import type { ConversionReason } from './conversionReason';
 import type { PlaybackKind } from './playbackKind';
 import type { PlaybackWay } from './playbackWay';
+import type { Sound } from './sound';
+import type { Subtitle } from './subtitle';
 
 /**
  * A playback session with its new pass.
@@ -20,10 +22,29 @@ export interface PlaybackPass {
      * @nullable
      */
   duration_ms?: number | null;
+  /** The film also has subtitles that are pictures, as on discs. The server can't send those. */
+  has_picture_subtitles: boolean;
   /** Of the playback session, for `getPlayback`, `stopPlayback` and `renewPass`. */
   id: string;
   kind: PlaybackKind;
   /** Why it is converted. Empty for `as_is`. */
   reasons: ConversionReason[];
+  /**
+     * The `index` of the one that is heard. None: the film has no sound.
+     * @minimum 0
+     * @nullable
+     */
+  sound?: number | null;
+  /** All that are in the file. */
+  sounds: Sound[];
+  /** Where to begin, in milliseconds. After `renewPass` the last place that was reported. */
+  start_ms: number;
+  /**
+     * The `id` of the ones to show without asking. None: show none until the person picks some.
+     * @nullable
+     */
+  subtitle?: string | null;
+  /** Those that can be shown. */
+  subtitles: Subtitle[];
   way: PlaybackWay;
 }

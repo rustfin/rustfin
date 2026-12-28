@@ -118,7 +118,9 @@ test("all text comes from messages/", () =>
 test("colors and fonts come from theme.css", () =>
   everyFile((source, file) => (file === "lib/theme.css" ? [] : ownStyle(source, file))));
 
-test("only the toolkit talks to the server", () => everyFile(calls));
+// Subtitles come as they are read, at the address of a video pass. That is a player's, and not in the toolkit.
+test("only the toolkit talks to the server", () =>
+  everyFile((source, file) => (file === "lib/films/subtitles.ts" ? [] : calls(source))));
 
 test("the check on text finds what isn't translated, and nothing else", () => {
   const bad = `<svelte:head><title>Hi</title></svelte:head>

@@ -7,7 +7,15 @@
  */
 
 export interface NewPlayback {
+  /** Begin at the start, and not where the person was the last time. */
+  from_start?: boolean;
   /** The film goes to a Chromecast, and not to this device. */
   on_chromecast?: boolean;
+  /**
+     * The `index` of one of the `sounds`. Left out: the server picks one.
+     * @minimum 0
+     * @nullable
+     */
+  sound?: number | null;
   title_id: string;
 }

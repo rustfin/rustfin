@@ -1,11 +1,12 @@
-<!-- The start page: the wall of films, and the field to search it. -->
+<!-- The start page: the films someone started, the wall of all films, and the field to search it. -->
 <script lang="ts">
-  import type { LibraryDetails } from "@rustfin/toolkit";
+  import { background, type LibraryDetails } from "@rustfin/toolkit";
   import { tick, untrack } from "svelte";
   import { innerHeight } from "svelte/reactivity/window";
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
+  import { started } from "../films/started.svelte.ts";
   import Tile from "../films/Tile.svelte";
   import { wall } from "../films/wall.svelte.ts";
   import Frame from "../Frame.svelte";
@@ -39,10 +40,22 @@
     libraries.data?.some(({ folders }) => folders.some(({ state }) => state !== "ready")),
   );
 
+  // Also when someone comes back from a film.
+  let options: typeof background | undefined;
+  $effect(() => {
+    void [session.titlesVersion, session.progressVersion];
+    if (!me) return;
+    untrack(() => void started.load(options));
+    options = background;
+  });
+
   $effect(() => {
     const [search, version] = [asked(), session.titlesVersion];
-    if (me) untrack(() => wall.open(search, version));
+    if (me) untrack(() => wall.open(search, version, started.isComing));
   });
+
+  const rowName = $props.id();
+  let row = $derived((!asked() && !wall.search && started.titles) || []);
 
   function type() {
     clearTimeout(typing);
@@ -107,15 +120,17 @@
     const tile = list?.firstElementChild;
     if (!list || !tile) return;
     const { gridTemplateColumns, rowGap } = getComputedStyle(list);
-    const before = { columns: wall.columns, rowHeight: wall.rowHeight };
+    const before = { columns: wall.columns, rowHeight: wall.rowHeight, top };
     top = list.getBoundingClientRect().top + window.scrollY;
     wall.columns = gridTemplateColumns.split(" ").length;
     wall.rowHeight = tile.getBoundingClientRect().height + parseFloat(rowGap);
     if (before.columns !== wall.columns || before.rowHeight !== wall.rowHeight) void goBack();
+    // The row above them came or went. What is in sight stays where it is.
+    else if (before.top && wall.place) scrollBy(0, top - before.top);
   }
 
   $effect(() => {
-    void wall.titles;
+    void [wall.titles, row];
     untrack(measure);
   });
 
@@ -176,11 +191,33 @@
     await tick();
     const { opened } = wall;
     wall.opened = undefined;
-    if (opened) focus(`[href="/film/${CSS.escape(opened)}"]`);
+    if (opened) focus(`[href="${CSS.escape(opened)}"]`);
   });
 
   const focus = (which: string) =>
-    list?.querySelector<HTMLElement>(which)?.focus({ preventScroll: true });
+    reveal(document.querySelector<HTMLElement>(`main li ${which}`));
+
+  function reveal(tile: HTMLElement | null) {
+    tile?.focus({ preventScroll: true });
+    const list = tile?.closest("section ul");
+    if (!tile || !list) return;
+    // Only the row moves, and not the page.
+    const [at, all] = [tile.getBoundingClientRect(), list.getBoundingClientRect()];
+    if (at.left < all.left || at.right > all.right)
+      list.scrollLeft += at.left - all.left - (all.width - at.width) / 2;
+  }
+
+  // A tile that moves in the row loses the focus: on the way back from a film, its tile goes to the front.
+  $effect.pre(() => {
+    void row;
+    const tile = document.activeElement;
+    if (!(tile instanceof HTMLElement) || !tile.matches("main section li a")) return;
+    void tick().then(() => {
+      if (tile.isConnected) reveal(tile);
+      // That film was seen to its end.
+      else focus("a");
+    });
+  });
 
   // On a TV a film is what people come for, not the name at the top.
   let isStarted = false;
@@ -273,8 +310,26 @@
       {wall.search && wall.next === null ? m.films_count({ count: wall.titles.length }) : ""}
     </p>
     <!-- Safari takes a list without marks for no list. -->
+    {#if row.length}
+      <section aria-labelledby={rowName}>
+        <h2 id={rowName}>{m.films_continue()}</h2>
+        <!-- svelte-ignore a11y_no_redundant_roles -->
+        <ul class="row" role="list">
+          {#each row as progress, i (progress.title.id)}
+            <Tile
+              title={progress.title}
+              {progress}
+              isFirst={i < 8}
+              onopen={(address) => (wall.opened = address)}
+            />
+          {/each}
+        </ul>
+      </section>
+      <h2>{m.films_everything()}</h2>
+    {/if}
     <!-- svelte-ignore a11y_no_redundant_roles -->
     <ul
+      class="wall"
       role="list"
       aria-busy={wall.next === undefined}
       bind:this={list}
@@ -288,7 +343,7 @@
           place={first * columns + i + 1}
           count={wall.next === null ? wall.titles.length : -1}
           isFirst={first * columns + i < 2 * columns}
-          onopen={() => (wall.opened = title.id)}
+          onopen={(address) => (wall.opened = address)}
         />
       {/each}
       {#each { length: wall.next === undefined ? 24 : still } as _, i (i)}
@@ -314,7 +369,36 @@
 {/snippet}
 
 <style>
-  ul {
+  section {
+    gap: var(--rf-space-s);
+    margin-top: var(--rf-space-m);
+    overflow-anchor: none;
+  }
+
+  h2:not(section > *) {
+    margin-top: var(--rf-space-l);
+    overflow-anchor: none;
+  }
+
+  .row {
+    /* Room for the frame around the one with the focus, which would be cut off here. */
+    --frame: calc(var(--rf-focus-width) + var(--rf-focus-gap));
+
+    display: grid;
+    grid-auto-columns: calc(1.15 * var(--rf-poster-width));
+    grid-auto-flow: column;
+    gap: var(--rf-space-m);
+    justify-content: start;
+    padding: var(--frame) var(--rf-edge-x);
+    /* To the edges of the window, so that it shows that it goes on. */
+    margin-inline: calc(-1 * var(--rf-edge-x));
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: var(--rf-edge-x);
+    scrollbar-width: thin;
+  }
+
+  .wall {
     --gap: var(--rf-space-l);
 
     display: grid;

@@ -25,8 +25,10 @@ use crate::{
     accounts::wrong_input,
     api::{ApiError, App, CommonErrors, ErrorCode, Failure, GuardErrors, Id, QueryErrors},
     backup::open_plain,
-    decide::{Device, Reason, Way, decide},
+    decide::{Device, Way, decide},
+    pick,
     probe::Tracks,
+    progress::{self, Progress},
     sessions::{OrKey, SignedIn, Viewer},
 };
 
@@ -60,6 +62,7 @@ macro_rules! select_titles {
         )
     };
 }
+pub(crate) use select_titles;
 
 #[derive(FromRow)]
 pub struct Title {
@@ -154,13 +157,6 @@ pub struct TitleFile {
     pub is_ready: bool,
 }
 
-/// How a title is played.
-pub struct Choice {
-    pub file: TitleFile,
-    pub way: Way,
-    pub reasons: Vec<Reason>,
-}
-
 impl TitleFile {
     /// Another one once something else is in the file.
     pub fn version(&self) -> String {
@@ -168,20 +164,23 @@ impl TitleFile {
     }
 
     pub fn tracks(&self) -> Tracks {
-        let tracks = self.tracks.as_deref();
-        tracks
-            .and_then(|tracks| serde_json::from_str(tracks).ok())
-            .unwrap_or_default()
+        Tracks::read(self.tracks.as_deref())
+    }
+
+    /// How it is played with the sound for someone without a language.
+    fn way(&self) -> Way {
+        let (tracks, container) = (self.tracks(), self.container.as_deref());
+        let sound = pick::sound(&tracks, None);
+        let container = container.unwrap_or_default();
+        decide(&tracks, sound, container, Device::AnyBrowser).0
     }
 
     fn can_play(&self, has_ffmpeg: bool) -> CanPlay {
-        let container = self.container.as_deref().unwrap_or_default();
         if self.is_broken {
             CanPlay::Broken
         } else if !self.is_ready {
             CanPlay::Offline
-        } else if has_ffmpeg || decide(&self.tracks(), container, Device::AnyBrowser).0 == Way::AsIs
-        {
+        } else if has_ffmpeg || self.way() == Way::AsIs {
             CanPlay::Yes
         } else {
             CanPlay::NeedsFfmpeg
@@ -210,24 +209,33 @@ fn can_play<'a>(files: impl Iterator<Item = &'a TitleFile>, has_ffmpeg: bool) ->
 }
 
 /// The file that plays best: the cheapest way, then the largest picture up to 1080p. Otherwise why none does.
-pub fn choose(files: Vec<TitleFile>, has_ffmpeg: bool) -> Result<Choice, CanPlay> {
+///
+/// It is the same whatever sound someone wants, because an app names a sound by its number in this file.
+// ponytail: so a language that only another file of the film has is never heard.
+pub fn choose(files: Vec<TitleFile>, has_ffmpeg: bool) -> Result<TitleFile, CanPlay> {
     let found = can_play(files.iter(), has_ffmpeg);
     let playable = files
         .into_iter()
         .filter(|file| file.can_play(has_ffmpeg) == CanPlay::Yes);
-    let choices = playable.map(|file| {
-        let tracks = file.tracks();
-        let container = file.container.as_deref().unwrap_or_default();
-        let (way, reasons) = decide(&tracks, container, Device::AnyBrowser);
-        let (width, height) = tracks.video.map_or((0, 0), |is| (is.width, is.height));
-        let size = u64::from(width) * u64::from(height);
-        let is_larger = width > 1920 || height > 1920 || size > 1920 * 1080;
-        // Of those above it, the smallest is the least work.
-        let size = if is_larger { size } else { u64::MAX - size };
-        ((way, is_larger, size), Choice { file, way, reasons })
-    });
-    let best = choices.min_by_key(|(order, _)| *order);
-    best.map(|(_, choice)| choice).ok_or(found)
+    playable
+        .min_by_key(|file| {
+            let (width, height) = file
+                .tracks()
+                .video
+                .map_or((0, 0), |is| (is.width, is.height));
+            let size = u64::from(width) * u64::from(height);
+            let is_larger = width > 1920 || height > 1920 || size > 1920 * 1080;
+            // Of those above it, the smallest is the least work.
+            let size = if is_larger { size } else { u64::MAX - size };
+            (file.way(), is_larger, size)
+        })
+        .ok_or(found)
+}
+
+/// How long the film is that `choose` takes, or the longest when none can be played right now.
+pub fn length(files: Vec<TitleFile>, has_ffmpeg: bool) -> Option<i64> {
+    let longest = files.iter().filter_map(|file| file.duration_ms).max();
+    choose(files, has_ffmpeg).map_or(longest, |file| file.duration_ms)
 }
 
 /// A title is there as long as one of its files is. After files came or went, call `group` in `scan.rs` and not this.
@@ -435,7 +443,7 @@ fn page() -> u32 {
 /// A title in a list.
 #[derive(Serialize, ToSchema)]
 #[schema(as = TitleInList)]
-struct Listed {
+pub struct Listed {
     id: String,
     name: String,
     /// The film comes in parts, and this is the title of one of them. Show it beside the name.
@@ -445,6 +453,20 @@ struct Listed {
     /// picture.
     poster: Option<String>,
     can_play: CanPlay,
+}
+
+impl Listed {
+    /// `files`: those of this title.
+    pub fn new(title: Title, files: &[TitleFile], has_ffmpeg: bool) -> Self {
+        Self {
+            can_play: can_play(files.iter(), has_ffmpeg),
+            poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
+            id: title.id,
+            name: title.name,
+            part: title.part,
+            year: title.year,
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -510,16 +532,8 @@ async fn list(
     let has_ffmpeg = app.ffmpeg.is_found();
     let titles = titles.into_iter().map(|title| {
         let start = files.partition_point(|file| file.title_id < title.id);
-        let files = files[start..].iter();
-        let files = files.take_while(|file| file.title_id == title.id);
-        Listed {
-            can_play: can_play(files, has_ffmpeg),
-            poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
-            id: title.id,
-            name: title.name,
-            part: title.part,
-            year: title.year,
-        }
+        let end = files.partition_point(|file| file.title_id <= title.id);
+        Listed::new(title, &files[start..end], has_ffmpeg)
     });
     let titles = titles.collect();
     Ok(Json(TitlePage { titles, next }))
@@ -558,6 +572,8 @@ struct TitleDetails {
     backdrop: Option<String>,
     can_play: CanPlay,
     r#match: Match,
+    /// How far you are. None: you never started it.
+    progress: Option<Progress>,
     /// For admins: the names of its files, without their folders. None for everyone else.
     file_names: Option<Vec<String>>,
 }
@@ -590,8 +606,10 @@ async fn one(
     };
     let names = || files.iter().map(name).collect();
     let longest = files.iter().filter_map(|file| file.duration_ms).max();
+    let progress = progress::find(&mut db, &by.account.id, &title.id).await?;
+    let has_ffmpeg = app.ffmpeg.is_found();
     Ok(Json(TitleDetails {
-        can_play: can_play(files.iter(), app.ffmpeg.is_found()),
+        can_play: can_play(files.iter(), has_ffmpeg),
         file_names: by.account.is_admin().then(names),
         poster: address(&title.id, Picture::Poster, title.poster.as_ref()),
         backdrop: address(&title.id, Picture::Backdrop, title.backdrop.as_ref()),
@@ -604,6 +622,7 @@ async fn one(
         age_rating: title.age_rating,
         runtime_ms: title.runtime_ms.or(longest),
         r#match: title.is_match,
+        progress: progress.map(|is| is.in_file(length(files, has_ffmpeg))),
     }))
 }
 
@@ -726,24 +745,28 @@ mod tests {
     }
 
     fn names(page: &Value) -> Vec<&str> {
-        let titles = page["titles"].as_array().unwrap().iter();
+        let is_started = page.as_array();
+        let titles = is_started.or(page["titles"].as_array()).unwrap().iter();
         titles
+            .map(|title| title.get("title").unwrap_or(title))
             .map(|title| title["name"].as_str().unwrap())
             .collect()
     }
 
     /// A new route with a title in it goes in here.
-    const ROUTES: [&str; 4] = [
+    const ROUTES: [&str; 5] = [
         "GET /v1/titles/{id}",
         "GET /v1/titles/{id}/poster/v1?width=342",
         "GET /v1/titles/{id}/backdrop/v1?width=1280",
         "POST /v1/me/playback",
+        "PUT /v1/titles/{id}/watched",
     ];
     /// And a new list here.
-    const LISTS: [&str; 3] = [
+    const LISTS: [&str; 4] = [
         "GET /v1/titles",
         "GET /v1/titles?search=film",
         "GET /v1/titles?library={library}",
+        "GET /v1/me/continue",
     ];
 
     #[tokio::test]
@@ -811,6 +834,7 @@ mod tests {
                     let ask = async |id: &str| {
                         let body = match route {
                             "POST /v1/me/playback" => json!({"title_id": id}),
+                            "PUT /v1/titles/{id}/watched" => json!({"is_watched": true}),
                             _ => Value::Null,
                         };
                         let answer = server.ask(&token, &route.replace("{id}", id), body).await;
@@ -825,6 +849,9 @@ mod tests {
                     }
                 }
             }
+            // Everyone is in every film, also from before they lost it.
+            let started = "INSERT OR REPLACE INTO progress SELECT a.id, t.id, 60000, 0, 1 FROM accounts a, titles t";
+            sqlx::query(started).execute(&server.app.db).await.unwrap();
             for route in LISTS {
                 let in_one = route.contains("{library}");
                 let what = route.replace("{library}", &films);
@@ -1259,7 +1286,7 @@ mod tests {
                 is_ready: true,
             });
             let best = choose(sizes.into(), true).ok().unwrap();
-            assert_eq!(best.file.id, expected.0.to_string());
+            assert_eq!(best.id, expected.0.to_string());
         }
     }
 }

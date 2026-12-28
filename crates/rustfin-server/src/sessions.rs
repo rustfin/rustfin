@@ -107,6 +107,10 @@ pub struct Anyone(pub Session);
 /// that. It never counts as use, because the page can be one that is out of date.
 pub struct Viewer(pub SignedIn);
 
+/// As `OrKey<SignedIn>`, for what a player sends by itself. It never counts as use, or a player that nobody closed
+/// would keep a profile open for ever.
+pub struct ByItself(pub SignedIn);
+
 /// A device that a household signed in, whoever is watching, and also when nobody is.
 pub struct OnHousehold {
     pub session: Session,
@@ -116,8 +120,8 @@ pub struct OnHousehold {
 /// An admin.
 pub struct Admin(SignedIn);
 
-/// Lets API keys in too: `OrKey<SignedIn>` or `OrKey<Admin>`. Every other guard refuses them, so a
-/// route is closed to keys unless it says this. There is none for the guards that ask for a password.
+/// Lets API keys in too: `OrKey<SignedIn>` or `OrKey<Admin>`. Of the other guards only `Viewer`, `ByItself` and `Anyone`
+/// do, so a route is closed to keys unless it says one of these. There is none for the guards that ask for a password.
 pub struct OrKey<G>(pub G);
 
 /// Someone who typed their own password on this device in the last 15 minutes.
@@ -230,6 +234,18 @@ impl FromRequestParts<App> for OrKey<SignedIn> {
         let session = load(parts, app, false).await?;
         let person = session.into_person().map_err(Failure::into_response)?;
         Ok(Self(person))
+    }
+}
+
+impl FromRequestParts<App> for ByItself {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
+        parts
+            .headers
+            .insert(BACKGROUND, HeaderValue::from_static("1"));
+        let OrKey(by) = OrKey::<SignedIn>::from_request_parts(parts, app).await?;
+        Ok(Self(by))
     }
 }
 
@@ -832,7 +848,7 @@ mod tests {
         "POST /v1/outside-access/check/answer",
     ];
     /// Everyone who is signed in may call these. Everything else is for admins.
-    const FOR_EVERYONE: [&str; 24] = [
+    const FOR_EVERYONE: [&str; 27] = [
         "GET /v1/live",
         "GET /v1/me",
         "POST /v1/me/password",
@@ -855,6 +871,9 @@ mod tests {
         "GET /v1/me/playback/{id}",
         "DELETE /v1/me/playback/{id}",
         "POST /v1/me/playback/{id}/pass",
+        "PUT /v1/me/playback/{id}/position",
+        "GET /v1/me/continue",
+        "PUT /v1/titles/{id}/watched",
         "GET /v1/me/device/abilities",
         "PUT /v1/me/device/abilities",
     ];
@@ -879,7 +898,7 @@ mod tests {
         "GET /v1/titles/{id}/backdrop/{version}",
     ];
     /// An API key may call these, and nothing else.
-    const FOR_KEYS: [&str; 21] = [
+    const FOR_KEYS: [&str; 24] = [
         "GET /v1/live",
         "GET /v1/me",
         "GET /v1/libraries",
@@ -899,6 +918,9 @@ mod tests {
         "GET /v1/me/playback/{id}",
         "DELETE /v1/me/playback/{id}",
         "POST /v1/me/playback/{id}/pass",
+        "PUT /v1/me/playback/{id}/position",
+        "GET /v1/me/continue",
+        "PUT /v1/titles/{id}/watched",
         "GET /v1/playback",
         "DELETE /v1/playback/{id}",
     ];

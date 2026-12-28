@@ -37,6 +37,7 @@ use crate::{
     db, https, jobs,
     logging::Secret,
     pictures::{self, Source},
+    progress,
     ratings::{self, Release},
     scan,
     sessions::{Admin, ConfirmedAdmin},
@@ -1158,6 +1159,7 @@ async fn merge(db: &mut SqliteConnection, title: &Due, film: i64, now: i64) -> s
                 .execute(&mut *db)
                 .await?;
         }
+        progress::bring_along(db, other, first).await?;
         sqlx::query("DELETE FROM titles WHERE id = ?")
             .bind(other)
             .execute(&mut *db)
@@ -2039,8 +2041,32 @@ mod tests {
             )
             .await;
         let address = format!("GET {}", started.body["address"].as_str().unwrap());
+        // For someone who has a place in both, the one that changed last stays, whichever title that is from.
+        for name in ["sam", "robin"] {
+            server.add(&admin, name, "regular").await;
+        }
+        sql(
+            &server,
+            "INSERT INTO progress SELECT a.id, t.id, 60000, 0, iif(a.name = 'sam', 1, 3) FROM accounts a, titles t
+                 WHERE t.id = 'Harbour-Lights' AND a.name <> 'alex';
+             INSERT INTO progress SELECT id, 'Hafenlichter', 0, 1, 2 FROM accounts",
+        )
+        .await;
         run(&server).await.unwrap();
 
+        let places: Vec<(String, String, i64, bool)> = sqlx::query_as(
+            "SELECT name, title_id, position_ms, is_watched FROM progress JOIN accounts ON id = account_id ORDER BY 1",
+        )
+        .fetch_all(&server.app.db)
+        .await
+        .unwrap();
+        let place = |name: &str, position, is| (name.into(), "Harbour-Lights".into(), position, is);
+        let expected = [
+            place("alex", 0, true),
+            place("robin", 60000, false),
+            place("sam", 0, true),
+        ];
+        assert_eq!(places, expected);
         let left: Vec<(String, i64, bool)> = sqlx::query_as(
             "SELECT id, (SELECT count(*) FROM files WHERE title_id = titles.id), missing_since IS NULL
              FROM titles ORDER BY added_at",

@@ -47,7 +47,7 @@ use crate::{
     outside::{self, Outside},
     outside_check,
     passwords::Passwords,
-    playback,
+    playback, progress,
     record::Keeper,
     restore::{self, Restores},
     review,
@@ -56,7 +56,7 @@ use crate::{
     sessions,
     settings::Settings,
     setup::{self, Setup},
-    sign_in, titles,
+    sign_in, subtitles, titles,
     tmdb::{self, Tmdb},
     tries::{Tries, WrongSecrets},
     updates,
@@ -89,6 +89,7 @@ pub struct App {
     pub self_check: Arc<SelfCheck>,
     pub settings: Arc<Running>,
     pub setup: Arc<Setup>,
+    pub subtitles: Arc<subtitles::Runs>,
     pub tmdb: Arc<Tmdb>,
     pub tries: Arc<Tries>,
     pub visitors: Arc<Visitors>,
@@ -124,6 +125,7 @@ impl App {
             self_check: Arc::new(SelfCheck::new(settings)),
             settings: Arc::new(Running::new(settings)),
             setup: Arc::new(Setup::new(&settings.folders.config)),
+            subtitles: Arc::default(),
             tmdb: Arc::new(Tmdb::new(settings)),
             tries: Arc::default(),
             visitors: Arc::new(visitors),
@@ -188,6 +190,7 @@ fn routes() -> OpenApiRouter<App> {
         .merge(api_keys::routes())
         .merge(account_settings::routes())
         .merge(playback::routes())
+        .merge(progress::routes())
         .merge(abilities::routes())
         .merge(activity::routes())
         .merge(jobs::routes())

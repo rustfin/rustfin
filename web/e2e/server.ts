@@ -43,6 +43,8 @@ export type Film = {
   file?: string;
   age?: number;
   description?: string;
+  /** Files with subtitles beside it: what their names say after the film's, and their text. */
+  beside?: Record<string, string>;
   /** Pictures for it, as FFmpeg draws them or from a file. */
   poster?: string;
   backdrop?: string;
@@ -58,6 +60,63 @@ export const PICTURE = "gradients=c0=0x3a2030:c1=0x9a5a30:nb_colors=2:x0=0:y0=0:
 export function runFfmpeg(...args: string[]) {
   const { status, stderr } = spawnSync(ffmpeg, ["-v", "error", "-nostdin", "-y", ...args]);
   if (status) throw new Error(`FFmpeg failed: ${stderr}`);
+}
+
+/**
+ * A film that no browser gets as it is: HEVC with AC-3 in an MKV. The picture is eight stripes, white for the
+ * ones of the second it belongs to as a binary number, the lowest on the left.
+ */
+export function filmToConvert(folder: string, seconds: number) {
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, "clock.mkv");
+  const clock = "geq=lum='if(mod(floor(T/pow(2,floor(X/20))),2),235,16)':cb=128:cr=128";
+  runFfmpeg(
+    ...["-f", "lavfi", "-i", `color=s=160x90:r=10:d=${seconds},format=yuv420p,${clock}`],
+    ...["-f", "lavfi", "-i", `sine=d=${seconds}`],
+    ...["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error"],
+    ...["-c:a", "ac3", "-ac", "2", path],
+  );
+  return path;
+}
+
+/** SubRip that shows from every tenth second on, for four seconds, which second it is. */
+export const linesUpTo = (seconds: number, word = "Second") =>
+  Array.from({ length: Math.floor(seconds / 10) }, (_, i) => {
+    const at = (second: number) => `${new Date(1000 * second).toISOString().slice(11, 19)},000`;
+    return `${i + 1}\n${at(10 * i)} --> ${at(10 * i + 4)}\n${word} ${10 * i}\n`;
+  }).join("\n");
+
+/**
+ * A film that is only converted because it has more than one sound: English with six channels, German, and a
+ * commentary in English. Then subtitles, with `linesUpTo`: English, English for the hard of hearing, and German forced
+ * ones.
+ */
+export function filmWithChoices(folder: string, seconds: number) {
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, "choices.mp4");
+  const lines = join(folder, "lines.srt");
+  writeFileSync(lines, linesUpTo(seconds));
+  runFfmpeg(
+    ...["-f", "lavfi", "-i", `testsrc2=s=320x180:r=10:d=${seconds}`],
+    ...["-f", "lavfi", "-i", `sine=d=${seconds}`, "-i", lines],
+    ...[0, 1, 1, 1, 2, 2, 2].flatMap((input) => ["-map", `${input}`]),
+    ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "10"],
+    ...["-c:a", "aac", "-aac_coder", "fast", "-ar", "24000"],
+    ...["-ac:a:0", "6", "-ac:a:1", "2", "-ac:a:2", "1", "-disposition:a:2", "comment"],
+    ...["eng", "ger", "eng"].flatMap((is, i) => [`-metadata:s:a:${i}`, `language=${is}`]),
+    ...["-c:s", "mov_text", "-disposition:s:1", "hearing_impaired", "-disposition:s:2", "forced"],
+    ...["eng", "eng", "ger"].flatMap((is, i) => [`-metadata:s:s:${i}`, `language=${is}`]),
+    ...["-movflags", "+faststart", path],
+  );
+  return path;
+}
+
+/** The same with only the first sound, so every browser gets the file itself. */
+export function filmWithOneSound(folder: string, seconds: number) {
+  const path = join(folder, "one.mp4");
+  const from = filmWithChoices(folder, seconds);
+  runFfmpeg("-i", from, ...["-map", "0:v", "-map", "0:a:0", "-map", "0:s", "-c", "copy", path]);
+  return path;
 }
 
 /** Where the server is for a browser that goes through `Server.proxy()`: on plain http://, and not this machine. */
@@ -167,11 +226,15 @@ export class Server {
       const from = film.file ?? this.#video(film.seconds ?? 8);
       const year = film.year ? ` (${film.year})` : "";
       const part = film.part ? ` cd${film.part}` : "";
-      const path = join(folder, `${film.name}${year}${part}${extname(from)}`);
+      const name = join(folder, `${film.name}${year}${part}`);
+      const path = name + extname(from);
       if (film.isBroken) writeFileSync(path, "not a video");
       else copyFileSync(from, path);
+      const beside = Object.entries(film.beside ?? {});
+      for (const [rest, text] of beside) writeFileSync(name + rest, text);
       // One that was written a moment ago may still be on its way, and the server waits with it.
-      utimesSync(path, 1_600_000_000, 1_600_000_000);
+      for (const file of [path, ...beside.map(([rest]) => name + rest)])
+        utimesSync(file, 1_600_000_000, 1_600_000_000);
     }
     return folder;
   }

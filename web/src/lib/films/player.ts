@@ -98,6 +98,11 @@ export class Player {
       this.#video.addEventListener("canplay", () => turn === this.#turn && this.#play(), {
         once: true,
       });
+      // To a place in the first part it goes only once that part is there, and then WebKit often hangs.
+      this.#hls.on(Hls.Events.LEVEL_LOADED, (_, { details }) => {
+        if (at && at < (details.fragments[0]?.end ?? 0))
+          this.#video.addEventListener("loadedmetadata", () => (this.#video.currentTime = at), { once: true });
+      });
       this.#hls.loadSource(address);
       this.#hls.attachMedia(this.#video);
     }

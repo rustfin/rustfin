@@ -19,7 +19,7 @@ let wasSignedOut = $state(false);
 let isAsking = $state(false);
 let reloads = $state(0);
 /** How often the server said so since this page was opened. */
-const changes = $state({ titles_changed: 0, libraries_changed: 0 });
+const changes = $state({ titles_changed: 0, libraries_changed: 0, progress_changed: 0 });
 let stopUpdates = () => {};
 /** Goes up when someone comes or goes. */
 let visit = 0;
@@ -48,6 +48,10 @@ export const session = {
   /** Another number whenever the titles on the screen may be old. */
   get titlesVersion() {
     return reloads + changes.titles_changed;
+  },
+  /** The same for where this person is in their films. */
+  get progressVersion() {
+    return changes.progress_changed;
   },
 };
 
@@ -122,6 +126,11 @@ function typePassword() {
 /** For the dialog: the password was right, or the person closed it. */
 export function passwordTyped(isRight: boolean) {
   endTyping?.(isRight ? undefined : new Problem("cancelled"));
+}
+
+/** For what this page changed itself: without waiting for the server to say so, which it can't always. */
+export function progressChanged() {
+  changes.progress_changed += 1;
 }
 
 /** Loads again what is on the screen. */

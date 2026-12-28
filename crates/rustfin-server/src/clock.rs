@@ -4,7 +4,7 @@ use std::time::SystemTime;
 #[cfg(test)]
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicI64, Ordering::SeqCst},
     },
     time::Duration,
@@ -41,6 +41,8 @@ pub fn show(milliseconds: i64) -> String {
 pub struct Clock {
     #[cfg(test)]
     moved: Arc<AtomicI64>,
+    #[cfg(test)]
+    stopped_at: Arc<OnceLock<i64>>,
 }
 
 impl Clock {
@@ -51,11 +53,17 @@ impl Clock {
 
     #[cfg(test)]
     pub fn now(&self) -> i64 {
-        now() + self.moved.load(SeqCst)
+        self.stopped_at.get().copied().unwrap_or_else(now) + self.moved.load(SeqCst)
     }
 
     #[cfg(test)]
     pub fn move_on(&self, by: Duration) {
         self.moved.fetch_add(by.as_millis() as i64, SeqCst);
+    }
+
+    /// From now on it only moves with `move_on`, however long the test takes.
+    #[cfg(test)]
+    pub fn stop(&self) {
+        let _ = self.stopped_at.set(now());
     }
 }

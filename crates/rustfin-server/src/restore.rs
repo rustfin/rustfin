@@ -2318,6 +2318,31 @@ mod tests {
         all_off(&mut server).await;
     }
 
+    #[tokio::test]
+    async fn where_people_are_in_films_comes_back() {
+        let mut full = Full::new().await;
+        let server = &full.server;
+        let films = &full.ids["films"];
+        server.add_title(films, "film", None, b"film").await;
+        for add in [
+            "INSERT INTO progress SELECT id, 'film', 60000, 0, 1 FROM accounts WHERE name = 'sam'",
+            "INSERT INTO subtitle_files SELECT 'beside', id, path || '.srt', 1, 1, 'en', NULL, 0, 0 FROM files",
+        ] {
+            sqlx::query(add).execute(&server.app.db).await.unwrap();
+        }
+        let backup = server.back_up().await;
+        let clear = "DELETE FROM progress; DELETE FROM subtitle_files";
+        sqlx::raw_sql(clear).execute(&server.app.db).await.unwrap();
+        full.restore(&backup, json!(false)).await;
+        let there =
+            "SELECT (SELECT position_ms FROM progress), (SELECT language FROM subtitle_files)";
+        let there: (i64, String) = sqlx::query_as(there)
+            .fetch_one(&full.server.app.db)
+            .await
+            .unwrap();
+        assert_eq!(there, (60_000, "en".to_owned()));
+    }
+
     /// A backup can name any folder, as one that has the server's secrets.
     #[tokio::test]
     async fn only_folders_that_this_machine_had_are_read_after_a_restore() {

@@ -1,12 +1,17 @@
-<!-- One film: its pictures, what it is about, and Play, or why it can't be played. -->
+<!-- One film: its pictures, what it is about, and Play or Carry on, or why it can't be played. -->
 <script lang="ts">
+  import { background } from "@rustfin/toolkit";
+  import { untrack } from "svelte";
   import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { m } from "#messages";
   import { goBack } from "../films/back.ts";
+  import { started } from "../films/started.svelte.ts";
   import { wall } from "../films/wall.svelte.ts";
-  import { lengthOf, partOf } from "../films/words.ts";
+  import { lengthOf, partOf, placeAt } from "../films/words.ts";
   import Frame from "../Frame.svelte";
+  import Menu from "../Menu.svelte";
+  import { refusalOf } from "../problem.ts";
   import { ask, Loaded, session } from "../session.svelte.ts";
   import TopBar from "../TopBar.svelte";
   import TryAgain from "../TryAgain.svelte";
@@ -18,6 +23,11 @@
   );
   /** What the wall knows is there at once. */
   let shown = $derived(film.data ?? (film.problem ? undefined : wall.find(id)));
+  /** Where someone who comes back is. */
+  let place = $derived(
+    (film.data ? film.data.progress : started.find(id))?.position_ms ?? 0,
+  );
+  let isWatched = $derived(!!film.data?.progress?.is_watched);
   let isAdmin = $derived(session.me?.account?.role === "admin");
   let facts = $derived(
     [
@@ -26,6 +36,7 @@
       film.data?.runtime_ms && lengthOf(film.data.runtime_ms),
       film.data?.age_rating != null &&
         (film.data.age_rating ? m.film_age({ age: film.data.age_rating }) : m.film_all_ages()),
+      isWatched && m.film_watched(),
     ].filter(Boolean),
   );
   /** Where the focus was before the film played. */
@@ -37,7 +48,7 @@
     // Kept with this place in the history: the menu leads to the wall too, and from there the way back leads here.
     if (isOpened)
       void goto(page.url.href, { shallow: true, replace: true, state: { isFromWall: true } });
-    if (isOpened || page.state.isFromWall) wall.opened = id;
+    if (isOpened || page.state.isFromWall) wall.opened = `/film/${id}`;
     isBackFromPlaying = from === `/play/${id}`;
   });
   $effect(() => {
@@ -45,6 +56,21 @@
     isBackFromPlaying = false;
     play.focus({ preventScroll: true });
   });
+  // The player's last place can come after the answer that is shown here.
+  const before = session.progressVersion;
+  $effect(() => {
+    if (session.progressVersion !== before) untrack(() => void film.load(background));
+  });
+
+  let refusal = $state("");
+
+  async function mark(is_watched: boolean) {
+    refusal = "";
+    const problem = await refusalOf(() => ask((client) => client.setWatched(id, { is_watched })));
+    refusal = problem?.message ?? "";
+    await Promise.all([film.load(), started.load()]);
+  }
+
   let isMissing = $derived(film.problem?.code === "not_found");
 
   const WHY = {
@@ -87,13 +113,24 @@
           </ul>
         {/if}
         {#if shown.can_play === "yes"}
-          <a class="button play" href="/play/{id}" bind:this={play}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
-            {m.film_play()}
-          </a>
+          <div class="actions">
+            <a class="button play" href="/play/{id}" bind:this={play}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
+              {place ? m.film_carry_on({ time: placeAt(place) }) : m.film_play()}
+            </a>
+            <!-- Together, or the menu could be alone on a line. -->
+            <div class="rest">
+              {#if place}
+                <a class="button second" href="/play/{id}?from=start">{m.film_from_start()}</a>
+              {/if}
+              {@render more(shown.name)}
+            </div>
+          </div>
         {:else}
           <p class="why">{WHY[shown.can_play]()}</p>
+          <div class="actions">{@render more(shown.name)}</div>
         {/if}
+        <p class="error" role="alert">{refusal}</p>
         {#if film.data?.description}<p class="description">{film.data.description}</p>{/if}
         {#if film.data?.file_names?.length}
           <section>
@@ -121,6 +158,17 @@
     </div>
   {/if}
 </Frame>
+
+{#snippet more(name: string)}
+  <Menu label={m.film_more({ name })}>
+    {#if !isWatched}
+      <button type="button" onclick={() => mark(true)}>{m.film_mark_watched()}</button>
+    {/if}
+    {#if isWatched || place}
+      <button type="button" onclick={() => mark(false)}>{m.film_mark_not_watched()}</button>
+    {/if}
+  </Menu>
+{/snippet}
 
 <style>
   article {
@@ -192,10 +240,38 @@
     color: inherit;
   }
 
-  .play {
-    gap: var(--rf-space-s);
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--rf-space-s) var(--rf-space-m);
+    align-items: center;
     width: 100%;
     margin-block: var(--rf-space-s);
+  }
+
+  .play {
+    flex: 1;
+    gap: var(--rf-space-s);
+  }
+
+  .rest {
+    display: flex;
+    gap: var(--rf-space-m);
+    align-items: center;
+  }
+
+  .play:has(+ .rest .second) {
+    flex-basis: 100%;
+  }
+
+  .rest:has(.second),
+  .second {
+    flex: 1;
+  }
+
+  /* It has to be there to be read out, but not the gap around it. */
+  .error:empty {
+    position: absolute;
   }
 
   svg {
@@ -269,8 +345,14 @@
       padding-top: min(9vw, 7rem, 12vh);
     }
 
+    .play,
+    .play:has(+ .rest .second),
+    .rest:has(.second),
+    .second {
+      flex: none;
+    }
+
     .play {
-      width: auto;
       min-width: min(12rem, 100%);
     }
   }

@@ -5,7 +5,10 @@ use std::{fs::File, process::Stdio, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, time::timeout};
 
-use crate::ffmpeg::{Ffmpeg, Program};
+use crate::{
+    ffmpeg::{Ffmpeg, Program},
+    languages,
+};
 
 /// How long one file may take. Then it is broken, and the next one gets its turn.
 pub const LONGEST: Duration = Duration::from_secs(30);
@@ -19,8 +22,8 @@ const LONGEST_TEXT: usize = 200;
 const WANTED: &str = "format=format_name,duration\
     :stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,field_order,avg_frame_rate,\
 r_frame_rate,sample_aspect_ratio,color_transfer,color_primaries,color_space,channels\
-    :stream_disposition=default,forced,attached_pic\
-    :stream_tags=language,title\
+    :stream_disposition=default,forced,attached_pic,comment,hearing_impaired,visual_impaired\
+    :stream_tags=language,title,name\
     :stream_side_data=rotation,dv_profile";
 
 /// What was found in a file.
@@ -115,6 +118,9 @@ struct Disposition {
     default: u8,
     forced: u8,
     attached_pic: u8,
+    comment: u8,
+    hearing_impaired: u8,
+    visual_impaired: u8,
 }
 
 #[derive(Default, Deserialize)]
@@ -122,6 +128,8 @@ struct Disposition {
 struct Tags {
     language: Option<String>,
     title: Option<String>,
+    /// The title in an MP4.
+    name: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -140,7 +148,7 @@ fn read(said: &[u8]) -> Option<Inside> {
         let is_default = stream.disposition.default == 1;
         let codec = short(stream.codec_name).unwrap_or_else(|| "unknown".to_owned());
         let language = short(stream.tags.language).filter(|language| language != "und");
-        let title = short(stream.tags.title);
+        let title = short(stream.tags.title.or(stream.tags.name));
         // A cover doesn't always say that it is one. Only when there is nothing else, it can be an old camera's film.
         let is_moving = !["mjpeg", "png", "bmp", "gif", "webp"].contains(&&*codec);
         let rank = (is_moving, is_default);
@@ -188,6 +196,8 @@ fn read(said: &[u8]) -> Option<Inside> {
                 language,
                 title,
                 is_default,
+                is_commentary: stream.disposition.comment == 1,
+                is_description: stream.disposition.visual_impaired == 1,
             }),
             "subtitle" if tracks.subtitles.len() < MOST_TRACKS => {
                 tracks.subtitles.push(Subtitles {
@@ -197,6 +207,7 @@ fn read(said: &[u8]) -> Option<Inside> {
                     title,
                     is_default,
                     is_forced: stream.disposition.forced == 1,
+                    is_for_deaf: stream.disposition.hearing_impaired == 1,
                 });
             }
             _ => {}
@@ -239,10 +250,32 @@ pub struct Tracks {
 }
 
 impl Tracks {
-    /// The one that people hear: the first that the file itself prefers, or else the first.
+    /// From `files.tracks`. Without any when that has nothing, or something else.
+    pub fn read(tracks: Option<&str>) -> Self {
+        let tracks = tracks.and_then(|tracks| serde_json::from_str(tracks).ok());
+        tracks.unwrap_or_default()
+    }
+
+    /// The main one: the first that the file itself prefers, or else the first. `files.sound_ms` is about it. Which
+    /// one is heard is said by `playbacks.sound`.
     pub fn sound(&self) -> Option<&Audio> {
         let preferred = self.audio.iter().find(|sound| sound.is_default);
         preferred.or(self.audio.first())
+    }
+
+    pub fn is_main(&self, index: u32) -> bool {
+        self.sound().is_some_and(|main| main.index == index)
+    }
+
+    /// The one that is heard when a playback session has this number: the main one, if there is no such number since
+    /// the file was replaced by another version.
+    pub fn heard(&self, index: Option<u32>) -> Option<&Audio> {
+        self.numbered(index?).or(self.sound())
+    }
+
+    /// The sound with this number in the file.
+    pub fn numbered(&self, index: u32) -> Option<&Audio> {
+        self.audio.iter().find(|sound| sound.index == index)
     }
 }
 
@@ -288,6 +321,33 @@ pub struct Audio {
     pub language: Option<String>,
     pub title: Option<String>,
     pub is_default: bool,
+    /// The file marks it as one. Its title can say so too: ask `is_commentary()`.
+    pub is_commentary: bool,
+    /// The same for one that also says what is to be seen, for people who can't see it: ask `is_extra()`.
+    pub is_description: bool,
+}
+
+impl Audio {
+    /// As `Intl.DisplayNames` in a browser takes it. None: unknown.
+    pub fn language(&self) -> Option<String> {
+        self.language.as_deref().and_then(languages::read)
+    }
+
+    /// People talk about the film in it.
+    pub fn is_commentary(&self) -> bool {
+        self.is_commentary || says(self.title.as_deref(), "commentary")
+    }
+
+    /// Only for those who ask for it: a commentary, or a description for people who can't see the film.
+    pub fn is_extra(&self) -> bool {
+        let title = self.title.as_deref();
+        self.is_commentary()
+            || self.is_description
+            || says(title, "audio description")
+            || says(title, "descriptive")
+            // In small letters it is a word.
+            || words(title).any(|word| word == "AD")
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -300,7 +360,43 @@ pub struct Subtitles {
     pub language: Option<String>,
     pub title: Option<String>,
     pub is_default: bool,
+    /// The file marks them so. Their title can say so too: ask `is_forced()`.
     pub is_forced: bool,
+    /// The same: ask `is_for_deaf()`.
+    pub is_for_deaf: bool,
+}
+
+impl Subtitles {
+    /// Only for what someone who understands the sound can't.
+    pub fn is_forced(&self) -> bool {
+        let mut before = "";
+        self.is_forced
+            || words(self.title.as_deref()).any(|word| {
+                // "Non-forced" are all the others.
+                let is_not = ["non", "not"]
+                    .iter()
+                    .any(|no| before.eq_ignore_ascii_case(no));
+                before = word;
+                !is_not && word.eq_ignore_ascii_case("forced")
+            })
+    }
+
+    /// They also say what else is to be heard, for the hard of hearing.
+    pub fn is_for_deaf(&self) -> bool {
+        let title = self.title.as_deref();
+        self.is_for_deaf
+            || words(title).any(|word| ["cc", "sdh"].contains(&&*word.to_ascii_lowercase()))
+    }
+}
+
+/// Of a title, without what is between them, so that "cc" is in "English [CC]" and not in "Accents".
+fn words(title: Option<&str>) -> impl Iterator<Item = &str> {
+    let title = title.unwrap_or_default();
+    title.split(|c: char| !c.is_alphanumeric())
+}
+
+fn says(title: Option<&str>, word: &str) -> bool {
+    title.is_some_and(|title| title.to_lowercase().contains(word))
 }
 
 #[cfg(test)]
@@ -340,7 +436,7 @@ mod tests {
             "-filter:v:1", "setfield=tff,setsar=64/45", "-c:v:1", "libx264", "-preset", "ultrafast", "-flags:v:1", "+ildct+ilme",
             "-profile:v:1", "main", "-level:v:1", "4.1", "-pix_fmt:v:1", "yuv420p",
             "-c:a:0", "aac", "-ac:a:0", "2", "-c:a:1", "ac3", "-ac:a:1", "6", "-c:s", "mov_text",
-            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=deu",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=deu", "-metadata:s:a:1", "title=Ton",
             "-disposition:a:0", "0", "-disposition:a:1", "default", "-disposition:s:0", "forced", &path("film.mp4"),
         ]);
         let look = async |name: &str| {
@@ -358,7 +454,7 @@ mod tests {
         let audio: Vec<_> = film.tracks.audio.iter()
             .map(|is| (&*is.codec, is.channels, is.language.as_deref(), is.title.as_deref(), is.is_default)).collect();
         assert_eq!(audio, [
-            ("aac", 2, Some("eng"), None, false), ("ac3", 6, Some("deu"), None, true),
+            ("aac", 2, Some("eng"), None, false), ("ac3", 6, Some("deu"), Some("Ton"), true),
         ]);
         let subtitles = &film.tracks.subtitles[0];
         assert_eq!((&*subtitles.codec, subtitles.is_forced), ("mov_text", true));
@@ -379,6 +475,25 @@ mod tests {
         assert_eq!((video.color_transfer.as_deref(), video.color_primaries.as_deref(), video.color_space.as_deref()),
             (Some("smpte2084"), Some("bt2020"), Some("bt2020nc")));
         assert!((video.frames_per_second.unwrap() - 23.976).abs() < 0.001);
+        run_ffmpeg(&[
+            "-i", &path("film.mp4"), "-map", "0:a", "-map", "0:a:0", "-map", "0:a:0", "-map", "0:s", "-map", "0:s", "-map", "0:s", "-map", "0:s",
+            "-map", "0:s", "-c:a", "copy", "-c:s", "srt",
+            "-disposition:a:1", "comment", "-metadata:s:a:2", "title=The Director's COMMENTARY",
+            "-disposition:a:3", "visual_impaired",
+            "-disposition:s:0", "forced", "-disposition:s:1", "hearing_impaired",
+            "-disposition:s:2", "0", "-metadata:s:s:2", "title=English (Forced)",
+            "-disposition:s:3", "0", "-metadata:s:s:3", "title=Accents, Non-Forced",
+            "-disposition:s:4", "0", "-metadata:s:s:4", "title=English [CC]", &path("marks.mkv"),
+        ]);
+        let marks = look("marks.mkv").await.ok().unwrap().tracks;
+        let is_commentary: Vec<_> = marks.audio.iter().map(Audio::is_commentary).collect();
+        let is_for_deaf: Vec<_> = marks.subtitles.iter().map(Subtitles::is_for_deaf).collect();
+        assert_eq!(is_commentary, [false, true, true, false]);
+        assert_eq!(is_for_deaf, [false, true, false, false, true]);
+        let is_forced: Vec<_> = marks.subtitles.iter().map(Subtitles::is_forced).collect();
+        assert_eq!(is_forced, [true, false, true, false, false]);
+        let is_extra: Vec<_> = marks.audio.iter().map(Audio::is_extra).collect();
+        assert_eq!(is_extra, [false, true, true, true]);
         run_ffmpeg(&["-i", &path("film.mp4"), "-map", "0:a:0", "-c", "copy", &path("sound.m4v")]);
         let sound = look("sound.m4v").await.ok().unwrap().tracks;
         assert_eq!((sound.video.is_none(), sound.audio.len()), (true, 1));

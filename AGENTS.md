@@ -82,9 +82,10 @@ docker build -t rustfin docker
   | `src/api_keys.rs` | API keys |
   | `src/libraries.rs` | Libraries and their folders, and choosing a folder on the server |
   | `src/titles.rs` | Who may see a title, their list, page and pictures, and opening their files |
-  | `src/scan.rs` | Looking through the libraries for films: what is new, changed, moved and gone |
-  | `src/names.rs` | What the names of a file and its folder say about a film |
+  | `src/scan.rs` | Looking through the libraries for films and the subtitles beside them: what is new, changed, moved and gone |
+  | `src/names.rs` | What the names of a file and its folder say about a film, which film a subtitle file belongs to, and what its name says |
   | `src/probe.rs` | Asking ffprobe what is in a video file, and `files.tracks`, which holds it |
+  | `src/languages.rs` | One way to write each language, whatever a film or the name of a file calls it |
   | `src/pictures.rs` | Keeping the pictures of titles, taking one from a film that has none, and removing those of titles that are gone |
   | `src/tmdb.rs` | The key for TMDb and its routes, and the job that finds films there: what surely is that film, its information and pictures |
   | `src/ratings.rs` | The age that each country's ratings are for |
@@ -93,6 +94,9 @@ docker build -t rustfin docker
   | `src/convert.rs` | How a film is cut in parts, what FFmpeg gets for that, and the life of each conversion |
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
+  | `src/progress.rs` | Where someone is in a film: which places count, the films they started, marking one as watched |
+  | `src/subtitles.rs` | Which subtitles a film has, reading them with FFmpeg, and sending them as WebVTT |
+  | `src/pick.rs` | Which sound and subtitles a film starts with when nobody asked for one |
   | `src/abilities.rs` | What a signed-in device can play, as it says itself |
   | `src/account_settings.rs` | Small values people keep for themselves, such as a subtitle size |
   | `src/passwords.rs` | Hashing passwords and PINs, Jellyfin's old format, which rule each one meets |
@@ -139,7 +143,7 @@ docker build -t rustfin docker
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
   | `src/lib/account/` | The parts of the account page |
   | `src/lib/TopBar.svelte`, `Notice.svelte` | The bar and menu of every signed-in page, and a line about what goes on that moves nothing |
-  | `src/lib/films/` | The films of the wall, kept while the app is open (`wall.svelte.ts`), one tile, their words, and giving a film to the browser's player (`player.ts`) |
+  | `src/lib/films/` | The films of the wall and of the row above it, kept while the app is open (`wall.svelte.ts`, `started.svelte.ts`), one tile, their words. For a film that plays: giving it to the browser's player (`player.ts`), saving where someone is (`place.ts`), its subtitles (`subtitles.ts`, `vtt.ts`), and the list of sounds and subtitles (`Tracks.svelte`, `tracks.ts`) |
   | `src/lib/libraries/` | The parts of the libraries page, and TMDb's logo and notice |
   | `src/lib/setup/` | What the set-up page and the page that restores a backup share, and the parts of that one. `Page.svelte` goes around both, and says when setup is closed, refused or held by a restore |
   | `src/routes/` | One folder per address. It names a screen, and says who may see it |
@@ -166,8 +170,9 @@ docker build -t rustfin docker
    | `Admin` | Any admin |
    | `Confirmed` | Everyone who is signed in and typed their own password on this device in the last 15 minutes |
    | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
-   | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. All other guards refuse a key. Never for accounts, rights, links, API keys, backups or server settings |
+   | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. Of the others only `Viewer`, `ByItself` and `Anyone` let a key in. Never for accounts, rights, links, API keys, backups or server settings |
    | `Viewer` | The person who is watching right now, and their API keys. Only for a `GET` that a page asks for by itself, as with a picture: it can't send the switch number then |
+   | `ByItself` | As `OrKey<SignedIn>`, for what a player sends by itself, as where someone is in a film. It never counts as use, so it keeps no profile open |
    | `OnHousehold` | A device that a household signed in, whoever is watching, and also when nobody is. For the picker |
    | `Anyone` | Every sign-in and API key, also with nobody picked or from a screen that is out of date. Only for `getMe` and `signOut` |
    | none, and `security(())` | Anyone |
@@ -216,6 +221,14 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `playbacks.ended` only keeps a final reason: a stop, one that a request or the conversion ran into, and, by a trigger, that an account was off which is switched on again. Silence and the time limit are never saved: after those `renewPass` gives the same session a new pass, which takes the place of the old one. Neither is `film_gone`, when the person may see the film and all its files are gone right now: once they are back, the pass works again, or can be renewed if it is too old by then.
 - `on_chromecast` skips the switch number and nothing else, and doesn't keep the profile open on the device it came from.
 - **To send a file**, open it with `titles::open_path`, answer with `ServeFile` for what is open (`open_as_path`), and put the body through `while_it_works`. That looks again every 5 seconds, right before a piece goes out, and counts as use. What the web server and the system have already taken over can still arrive.
+- **Where someone is in a film** is saved for the person and the title, never for the file. `Place` in `progress.rs` says what a place means, and `save_place` in `playback.rs` which ones count: only one that is another than the last that this playback session reported (`playbacks.position_ms`, at first where it began), and none after the session is over for good. Otherwise a film that was left paused would take the place of what was watched elsewhere since.
+- `playbacks.sound` is the stream that is heard: the one that was asked for, or what `pick::sound` picks. `with_sound` in `playback.rs` says which, and how the film is played with it. The file is chosen first (`titles::choose`), whatever sound someone wants, because an app names a sound by its number in that file.
+- An app changes the sound with a second playback session and then stops the first. And whoever goes on to another film, or loads the page again, starts the new one before the server has let go of the old one. So a start on a device that has a converted film open may go above the limit of conversions, up to twice as many (`leaves_another` in `playback.rs`).
+- **A language** goes out and into the database only as `languages::read` writes it. It takes what is in a film, the name of a file and what an app saved.
+- **Subtitles** go out as FFmpeg reads them, from 30 seconds before the place to the end: nobody waits for a whole film, and nothing is kept. One FFmpeg for each request, and one for each pass: a newer request ends the older one. It also ends when the answer is closed, when the pass ends, and when it has run for an hour more than the film is long. Where a film has no line for minutes, FFmpeg waits as long as the film takes, so the next one comes only about 5 minutes before it is needed. Until then `with_signs_of_life` sends an empty one every 5 seconds, and `end_of` looks as often whether the pass still works, because `while_it_works` only looks when a line goes out. Neither is a use of the pass, or a paused film would never fall silent.
+- FFmpeg writes them as ASS, and `words` in `subtitles.rs` makes WebVTT of that. FFmpeg's own WebVTT has the drawings of ASS in it as text. Whatever is in the file, only words, line breaks and `<b>`, `<i>` and `<u>` go out.
+- **The times of the lines have to be those of the player.** For `as_is` that is what the file says (`-copyts`), as Chromium and WebKit do it. Firefox begins every file at 0, so there the lines are late in the rare MP4 in which nothing begins at 0. A converted film always begins at 0, and then FFmpeg counts the same way by itself, but from the place it jumped to. A file beside the film counts from where the film begins, which is what ffprobe calls `start_time`: for `as_is` the server adds that. The test `the_lines_come_with_their_picture_however_the_film_begins_and_is_played` compares each with a flash in the picture: add a clip there for a new kind of film.
+- An answer that ends without an error is whole, or has all that fits in 20 MiB (`MOST_SENT`). Everything else cuts it off, so that the app asks again. A file beside a film without a single line is a 404.
 - Everything under `/s` answers any website, without cookies, and never says why an address doesn't work. It is outside `/v1`, so the description of `startPlayback` explains it to people who write apps.
 - `playbacks` keeps the file, the way and the reasons it started with, and a new pass goes on with them. A pass opens only the kind of address its way has: `/video` for `as_is`, `/index.m3u8` and its parts for the others.
 - Tests that aren't about finding films add them with `TestServer::add_title` and `add_film`.
@@ -224,7 +237,8 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - FFmpeg says that a part is ready with the end of its last picture. Of a copied one that can be long before the next part, and a part that is cut off on a full disk looks the same. So such a part only counts once FFmpeg goes on to the next or ends well.
 - **No request for a part may be answered with a 503 for ever.** Whatever goes wrong with FFmpeg has to end in `run_failed`, which tries once more and then ends the playback session with a reason. That includes one that makes nothing for a minute while someone waits.
 - `files.keyframes` and `files.sound_ms` are filled when a film is first played. A trigger empties them when the file's size or time changes, and what was found in an older version is never written. Looking for either takes a turn (`keyframes::Turns`): a few files at once, and each only once however many ask.
-- The sound is `Tracks::sound`, everywhere: the track that the file itself prefers, or else the first.
+- `Tracks::sound` is the main sound of a file, and not always the one that is heard. `files.sound_ms` is about the main one only: the lengths of the others are in `SoundLengths` in memory. A film with more than one sound is never played as it is: by itself Chromium plays the one that the file prefers, Firefox the first, and Safari on an iPhone the one in the language of the phone.
+- Every part needs some sound, or silence. No browser starts a film whose first part has none, though the playlist says that it has sound. So one that begins more than about a second late is never copied: `keyframes::sound_length` says that it ends a moment before the film.
 - The picture stays as it is only when `keyframes.rs` finds where to cut it. ffprobe has to find some of the same keyframes, and each must be one that a player can start at: after a jump to an "open" one, Chrome stops with an error.
 - One task has each conversion (`Work`), and nothing else touches its FFmpeg or its files. Ask it with `Conversions`. It ends by itself when its pass does (it looks every 3 seconds, which is no use of the pass), and after 90 seconds without a request. The next request starts it again, above the limit too, but never more than twice as many, and only with room on the disk. Otherwise that request is refused, the playback session goes on, and `getPlayback` says why in `refused`. Every start of FFmpeg opens the film with `titles::open_again`.
 - A conversion may only be started from an async task, never from a blocking thread: the system ends FFmpeg together with the thread that started it.
@@ -238,7 +252,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Look at a folder before a change begins, never in it: a disk can take any time to answer, and every other write waits.
 - After changing `files.missing_since`, call `group` in `scan.rs`. After changing `titles.name` or `part`, write `sort_name` and `search_name` again.
 - A film in parts (CD1, CD2) is a title for each part, with the same name and its number in `part` and in `key`. Never merge titles with different parts, also when they are the same film at TMDb.
-- Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second.
+- Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second. `progress_changed` goes out at once, and only to that person.
 - **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column and which file it is from, and only then removes the one before. `Source` says where it comes from: one from a file never takes the place of TMDb's, and is only for the title that this file is of by then. It goes when that file goes to another title. One from TMDb is only for a title that is still that film. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
 
 ## Finding films
@@ -249,7 +263,8 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Everything that waits for a disk in a look, or to take a picture, goes through `ask_disk`, with a time limit. A read that hangs can't be ended, so nothing more is started for that folder until it answers. Begin the work inside what you hand over, never before: each one that hangs keeps a thread.
 - A folder is opened first and then read through what is open (`read_folder`), if it really is at its path. Since the folder around it was read, someone can have put a link there.
 - An admin can remove a library or a folder during a look: `save_seen` looks again whether the folder is still there, in the same write.
-- `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first. Its patterns know no upper case but A to Z.
+- `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first, and one to name subtitles in `SUBTITLES`. Its patterns know no upper case but A to Z.
+- Subtitles beside a film are in `subtitle_files`, one line for each video they belong to. `save_beside` in `scan.rs` compares them for every video that is where it was, without looking into it, and for each one that is saved. The rules for doubt count for them too: what is in a folder that is offline or couldn't be read stays. `languages::read` takes thousands of codes with three letters, and many are words: so in a file's name only those in `LONG_CODES` count, and those that also have one with two.
 - **Which files are one title is said once, in `group` in `scan.rs`**, and the rule is its comment. It works with what `names.rs` read, which is kept with each file, because that depends on the files beside it too. Call it after any file came, went, returned or got another name (`name_file`), and after `forget`. A look leaves it out when no file changed (`GROUPED`), so a change that is made elsewhere and not grouped can stay wrong until one does or the server starts again. Never put a file in a title yourself: only `merge` in `tmdb.rs` does, for two titles that TMDb says are one film.
 - `files.known_key` and `known_id` say which film the information of its title is about. As long as they are what its name says, all of it stays. Otherwise it can be about another film, and an age rating of another film must not stay: `group` takes everything away and asks again. So when you change what may stay, let `films_are_the_same_whatever_happened_before` in `tmdb.rs` run with many more seeds.
 
@@ -260,7 +275,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there. So `tmdb_got_at` says how old what is there is, and nothing but new answers changes it.
 - `titles.rated_for` is the country of the age rating. Ratings of another one go at every start, before anyone is answered (`follow_country`), so none may be written without it. One without it or without `tmdb_got_at` goes too, because it would never be asked for again.
 - When TMDb no longer has a film, `drop_match` gives the title its file's name back, takes apart what only TMDb had put together, and then asks for that name.
-- Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
+- Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it, and in `leave` in `scan.rs`, where files go from one title to another: `progress::bring_along` is called in both. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
 - A look can give a title the name of another film while TMDb is asked. So whatever comes from TMDb is written only if `Due::is_unchanged` says so, or for as long as the title has that film's ID.
 - What goes wrong is a `Refused`. `Useless` is an answer about this one film, which then counts as asked, so that it doesn't come first again at every run. `Silent` and `Blocked` can be about all of them: five in a row end the run, and the next one begins with the other films.
 - Every request goes through `Tmdb::send`: 4 at once, 40 a second, as long a wait as TMDb says, no redirect, a limit on size. Its errors have no address, because the short key is in it. The key goes to `api.themoviedb.org` only.
@@ -269,7 +284,7 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 
 ## FFmpeg
 
-- **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file.
+- **Start `ffmpeg` and `ffprobe` only with `Ffmpeg::command`**, with a film from `titles::open_path`. It hands over what is open as standard input, called `file:/proc/self/fd/0`: jumping works, and it doesn't matter what is at the path by then. It allows only files and only the formats in `FORMATS`, because a "film" can be a playlist that names other files. A new format goes there only if it can't name another file. A file with subtitles goes through `Ffmpeg::read_subtitles`, which allows only the formats of those: a film may never be a text file, and what is beside it may be nothing else. Give it UTF-8, as `as_utf8` makes it.
 - It has no environment, a process group of its own, a low priority and a limit on memory, and is killed when it is dropped. You limit the time, and how much of its outputs is read. Never log these: they can have names from inside the film.
 - Each thread counts 2 MiB for its stack and more for its pictures, and FFmpeg takes one for each processor. So set `-threads` for the film and for the result, and `-filter_threads`. Measured with a 4K 10-bit HEVC film: ffprobe needs less than 64 MiB, and converting it from HDR to 1080p with 4 threads takes 0.9 GiB. A conversion may take 512 MiB and 256 MiB for each thread.
 - HDR and other wide colors become normal ones with `normal_colors`.
@@ -342,12 +357,19 @@ The server makes one by itself: the look for updates. With a key for TMDb it als
 Films on screen:
 
 - The wall has only the rows around what is in sight, so every tile has to be as high as the others: room for two lines of the name and one more, and `aspect-ratio` for the picture.
+- What is above the wall may only change its height through `measure` in `Films.svelte`, which keeps the films in sight where they are. The first time, the wall waits for the row "Continue watching" (`wall.open`), or the films would move away from under a finger.
 - Words over a film's picture stand where it has faded into the page. A white picture is the test: 4.5 to 1, or 3 to 1 for a name in the large size.
 - A film is played by the browser's own player. Safari and every browser on an iPhone play HLS themselves, the others with hls.js, which only `player.ts` loads. Its worker is a file of ours, so the page policy needs `blob:` for `media-src` only.
 - When a player fails, ask `getPlayback` before saying anything: after a long pause the film goes on by itself with a new pass. hls.js gets a 503 for a part that isn't ready and asks again by itself, but a 404 means that the pass has ended, and a 409 that this part can't be converted right now: its code says why, which only hls.js hears. Leaving the page stops the playback session, also when the tab closes.
+- **Where someone is in a film** is what the player says only once it has a picture there (`remember` in `Play.svelte`): before that, a converted film is at 0. `Places` sends it, one at a time and in whole milliseconds, because the server refuses a stop with any other number, and then stops nothing. Before another sound the place is saved first: the new playback session takes the next one for old when the person's place was changed after it began.
+- Subtitles are lines that the page adds to tracks of its own (`addTextTrack`), so the browser's menu has them too, also in an iPhone's full screen. Such a track can't be taken away again: a new pass uses the same ones. Safari switches them off while a film loads, so what is on is set after `loadeddata`, and until then a `change` of the tracks isn't someone's choice.
+- `subtitles.ts` is the only file that calls the server without the toolkit, because the address belongs to a pass. It has one request at a time, asks again from where the viewer is and not from the last line, and takes away the old lines once the first new one is there, so that none is there twice. Text from a subtitle only ever goes into a `VTTCue`.
 - TMDb's notice is word for word what its terms ask for, and its logo is their file, unchanged. Both stay on the page with the key and on the About page.
 - **What stays in memory beyond its screen and is about someone** goes with `forgetWithThem` in `session.svelte.ts` when they do, or when they may see less than before, answers on their way included, as the wall and every `Loaded` do. `ask` drops what comes back after someone has gone. An address with a film or a search in it is theirs too: only the same person goes on there.
 - The page handles the keys of a film before the browser's player gets them, or both jump. Those of the player's own buttons stay theirs.
+- What is open over a film closes with a press beside it, which must do nothing else. Firefox's player hears a press also when the page stops the event, so `Play.svelte` puts an empty layer over the film until the click is over.
+- A tile that moves in the row loses the focus, because the browser takes it off whatever is put elsewhere in the page. `Films.svelte` gives it back.
+- `filmWithChoices` in `e2e/server.ts` makes a film with three sounds and with subtitles that say which second it is, and `beside` puts files with subtitles beside a film. No test listens to the sound: without a sound card Firefox gives a page none. So they check which one the server says, and that the film goes on. Only what no test film has is made up in `carry-on.e2e.ts`, in `offer`, and `holdLines` holds back the lines to send them piece by piece.
 - Tests get films with `Server.addFilms` in `e2e/server.ts`: small real files, which the server looks through. Only what would come from TMDb is written into the database by hand.
 
 ## Secrets and logs
