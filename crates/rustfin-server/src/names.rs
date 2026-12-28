@@ -167,7 +167,7 @@ pattern!(INITIALS, r"\b[a-z](?:\.[a-z]\b)+\.?");
 
 // The folder has several films, so its name is none of theirs.
 pattern!(
-    pub COLLECTION,
+    COLLECTION,
     r"\b(?:collection|trilogy|duology|dilogy|quadrilogy|tetralogy|pentalogy|hexalogy|saga|anthology|box ?set|filmography|complete)\b",
     r"|^(?:(?:my|new|old|all|best|top|hd|uhd|4k) )*(?:movies?|films?|filme|cinema|videos?|downloads?|watched|unwatched|classics|favou?rites)(?: (?:hd|uhd|4k))?$"
 );

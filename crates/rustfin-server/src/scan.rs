@@ -64,8 +64,8 @@ const ENDINGS: [&str; 28] = [
     "mp4", "mpeg", "mpg", "mts", "mxf", "ogm", "ogv", "rm", "rmvb", "ts", "vob", "webm", "wmv",
     "wtv", "xvid",
 ];
-/// Folders that hold no films or episodes, in lower case. The last two are copies of discs: a film there is in many pieces,
-/// which play in an order that only a disc player knows.
+/// Folders that hold no films or episodes, in lower case. The last two are copies of discs: a film there is in many
+/// pieces, which play in an order that only a disc player knows.
 const SKIPPED: [&str; 7] = [
     "@eadir",
     "#recycle",
