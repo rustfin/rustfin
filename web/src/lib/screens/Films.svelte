@@ -197,6 +197,18 @@
   const focus = (which: string) =>
     document.querySelector<HTMLElement>(`main li ${which}`)?.focus({ preventScroll: true });
 
+  // A tile that moves in the row loses the focus: on the way back from a film, its tile goes to the front.
+  $effect.pre(() => {
+    void row;
+    const tile = document.activeElement;
+    if (!(tile instanceof HTMLElement) || !tile.matches("main section li a")) return;
+    void tick().then(() => {
+      if (tile.isConnected) tile.focus({ preventScroll: true });
+      // That film was seen to its end.
+      else focus("a");
+    });
+  });
+
   // On a TV a film is what people come for, not the name at the top.
   let isStarted = false;
   $effect(() => {
