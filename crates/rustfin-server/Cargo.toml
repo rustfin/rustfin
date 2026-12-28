@@ -17,11 +17,13 @@ argon2 = "0.6"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
 axum-extra = { version = "0.12", default-features = false, features = ["cookie"] }
 axum-server = { version = "0.9", features = ["tls-rustls"] }
+chardetng = "1"
 clap = { version = "4", features = ["derive", "env"] }
 config = { version = "0.15", default-features = false, features = ["toml"] }
 crab_nat = "0.8"
 data-encoding = "2"
 dns-update = { version = "0.6.6", default-features = false, features = ["aws-lc-rs"] }
+encoding_rs = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio", "ipv6"] }

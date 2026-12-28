@@ -140,7 +140,7 @@ impl Live {
         self.events.lock().expect("no panic while locked").take();
     }
 
-    fn subscribe(&self) -> Option<Receiver<LiveEvent>> {
+    pub fn subscribe(&self) -> Option<Receiver<LiveEvent>> {
         let channel = self.events.lock().expect("no panic while locked");
         channel.as_ref().map(Sender::subscribe)
     }

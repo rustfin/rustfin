@@ -34,7 +34,7 @@ const FILTERS: [&str; 12] = [
     "tpad",
     "zscale",
 ];
-const ENCODERS: [&str; 3] = ["aac", "libx264", "mjpeg"];
+const ENCODERS: [&str; 4] = ["aac", "ass", "libx264", "mjpeg"];
 const LONGEST_LOOK: Duration = Duration::from_secs(30);
 const STACK: u64 = 2 * 1024 * 1024;
 const LOOK_MEMORY: u64 = 256 * 1024 * 1024;
@@ -44,6 +44,8 @@ const FILM: &str = "file:/proc/self/fd/0";
 /// The kinds of file that films come in. None of them reads another file: `mov` could, and only does when it is
 /// told to. All others are refused, because a "film" can be a playlist that names any file on this machine.
 const FORMATS: &str = "asf,avi,dv,flv,matroska,mov,mpeg,mpegts,mxf,ogg,rm,wtv";
+/// And those of subtitles beside a film, which are text and name no other file. Never for a film: a text file is none.
+const SUBTITLES: &str = "ass,srt,webvtt";
 
 /// Why this machine has no good FFmpeg.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
@@ -142,6 +144,22 @@ impl Ffmpeg {
         memory: u64,
         before: &[&str],
     ) -> Result<Command, Problem> {
+        self.start(program, film, FORMATS, memory, before)
+    }
+
+    /// The same for `ffmpeg` with a file of subtitles from beside a film, which has to be in UTF-8.
+    pub fn read_subtitles(&self, file: File, memory: u64) -> Result<Command, Problem> {
+        self.start(Program::Ffmpeg, file, SUBTITLES, memory, &[])
+    }
+
+    fn start(
+        &self,
+        program: Program,
+        file: File,
+        formats: &str,
+        memory: u64,
+        before: &[&str],
+    ) -> Result<Command, Problem> {
         let programs = self.found.as_ref().map_err(|problem| *problem)?;
         let mut command = match program {
             Program::Ffmpeg => bare(&programs.ffmpeg, memory),
@@ -152,10 +170,10 @@ impl Ffmpeg {
             command.arg("-nostdin");
         }
         command
-            .args(["-protocol_whitelist", "file", "-format_whitelist", FORMATS])
+            .args(["-protocol_whitelist", "file", "-format_whitelist", formats])
             .args(before)
             .args(["-i", FILM])
-            .stdin(film);
+            .stdin(file);
         Ok(command)
     }
 }
@@ -659,7 +677,7 @@ mod tests {
             .lines()
             .filter_map(|line| line.split_whitespace().nth(1));
         let known: Vec<&str> = known.flat_map(|names| names.split(',')).collect();
-        for format in FORMATS.split(',') {
+        for format in FORMATS.split(',').chain(SUBTITLES.split(',')) {
             assert!(known.contains(&format), "{format}");
         }
     }
