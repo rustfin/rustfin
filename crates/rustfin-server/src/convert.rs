@@ -2663,7 +2663,7 @@ mod tests {
             fs::create_dir(&place).unwrap();
             let real = ffmpeg();
             let script = format!(
-                "#!/bin/sh\ncd '{}'\ncase \"$*\" in *segment_list*)\n[ -e hangs ] && exec /bin/sleep 1000\n\
+                "#!/bin/sh\ncd '{}'\ncase \"$*\" in *segment_list*)\n[ -e hangs ] && printf 1 >>hangs && exec /bin/sleep 1000\n\
                  [ -e 'makes nothing' ] && exit 0\n\
                  [ -e 'is cut off' ] && {{ echo '100.ts,400.000000,401.000000'; exit 1; }}\nesac\nexec '{}' \"$@\"\n",
                 place.display(),
@@ -2675,14 +2675,17 @@ mod tests {
             let mut server = TestServer::with_ffmpeg().await;
             server.use_ffmpeg(place.join("ffmpeg")).await;
             let player = Player::on(server, &film).await;
-            until(async || player.is_waiting()).await;
+            player.part(0).await;
             fs::write(place.join(how), "").unwrap();
             let time = async {
-                until(async || {
-                    player.server.app.clock.move_on(Duration::from_secs(5));
-                    player.ended().await != Value::Null
-                })
-                .await;
+                // It gets two starts, and only one that hangs needs the time to go on. Not a moment more: the pass
+                // ends too, after 2 hours.
+                for starts in 1..=2 {
+                    if how == "hangs" {
+                        until(async || fs::read(place.join(how)).unwrap().len() == starts).await;
+                        player.server.app.clock.move_on(Duration::from_secs(60));
+                    }
+                }
             };
             let (status, ()) = tokio::join!(player.status(100), time);
             assert_eq!(status, 404, "{how}");
@@ -2698,17 +2701,18 @@ mod tests {
         let first = player.started.clone();
         let second = player.press_play().await;
         assert_eq!(second.status, 201);
+        // Each has its own place in the film. And both go on for sure: a new one ends when it looks for its playback
+        // session before that is saved, and the first request for a part starts it again.
+        player.watch(second.body.clone());
+        player.part(100).await;
+        player.watch(first.clone());
+        player.part(50).await;
         let refused = player.press_play().await;
         assert_eq!(
             (refused.status, &refused.body["error"]),
             (409, &json!("too_many_conversions"))
         );
-        // Each has its own place in the film.
-        player.watch(second.body.clone());
-        player.part(100).await;
-        player.watch(first.clone());
-        player.part(50).await;
-        assert_eq!(player.programs().len(), 2);
+        until(async || player.programs().len() == 2).await;
 
         // The first pauses for long, and someone else takes the place. Then it goes on all the same.
         let clock = player.server.app.clock.clone();
@@ -2718,10 +2722,18 @@ mod tests {
         clock.move_on(Duration::from_secs(40));
         until(async || player.programs().len() == 1).await;
         // Its place is free once its files are gone too.
-        until(async || player.press_play().await.status == 201).await;
+        let mut third = Value::Null;
+        until(async || {
+            let answer = player.press_play().await;
+            third = answer.body;
+            answer.status == 201
+        })
+        .await;
+        player.watch(third);
+        player.part(0).await;
         player.watch(first);
         player.part(51).await;
-        assert_eq!(player.programs().len(), 3);
+        until(async || player.programs().len() == 3).await;
 
         // But not without end: at most twice as many. These only wait for a first request.
         let mut db = player.server.app.db.acquire().await.unwrap();
