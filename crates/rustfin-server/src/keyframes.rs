@@ -165,8 +165,9 @@ async fn find(app: &App, file: &TitleFile) -> sqlx::Result<io::Result<Option<Vec
 }
 
 /// How long this sound of a film goes on, in microseconds. As long as the film, if it stops less than a second sooner.
-/// Found the first time that someone plays it, and then kept: that of the main sound in `files.sound_ms`, and the others
-/// in `SoundLengths`.
+/// One that begins later than the film always ends a moment sooner here: it has to be converted, because browsers never
+/// start when the first part has no sound. Found the first time that someone plays it, and then kept: that of the main
+/// sound in `files.sound_ms`, and the others in `SoundLengths`.
 pub async fn sound_length(
     app: &App,
     file: &TitleFile,
@@ -254,13 +255,22 @@ async fn find_sound_length(app: &App, film: &File, sound: u32, length: i64) -> i
         let place = format!("{}%{}", seconds(from), seconds(to));
         Ok(look(place).await?.1.map(|last| last - start))
     };
+    // Up to two, because a piece of sound can be a second long.
+    let is_there_first = last(0, SECOND)
+        .await?
+        .is_some_and(|last| last <= 2 * SECOND);
+    let whole = if is_there_first {
+        length
+    } else {
+        length - ROUNDING
+    };
     const AT_THE_END: i64 = 5 * SECOND;
     let tail = (length - AT_THE_END).max(0);
     let found = last(tail, 2 * AT_THE_END).await?;
     // An MP4 also says the last piece it has when that is long before.
     if let Some(found) = found.filter(|found| *found >= tail - AT_THE_END) {
         return Ok(if length - found < SECOND {
-            length
+            whole
         } else {
             found
         });

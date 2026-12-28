@@ -1743,6 +1743,11 @@ mod tests {
                 (first - start.max(self.begins)).abs() < 0.002,
                 "{name} starts at {first} and not {start}"
             );
+            // Browsers never start when the first part has none, and wait for ever at a later one.
+            assert!(
+                self.clip.sound.is_none() || !seen.sound.is_empty(),
+                "{name} has no sound, not even silence"
+            );
             let last = seen.pictures[seen.pictures.len() - 1].0;
             assert!(
                 (0.01..0.1 + self.stays).contains(&(end - last)),
@@ -2057,6 +2062,8 @@ mod tests {
             // And the other way round.
             ("short.mp4", "sound", (0.0, 5.5), two(17.4, &format!("{x264} -c:a:0 aac -c:a:1 ac3 -ac:a:1 1"))),
             ("late.mkv", "sound", (2.5, f64::MAX), two(17.4, &format!("{x264} -c:a:0 aac -ac:a:0 6 -c:a:1 flac"))),
+            // It could stay as it is, but then the first part would have no sound at all.
+            ("later.mkv", "sound", (7.0, f64::MAX), two(17.4, &format!("{x264} -c:a aac"))),
             ("late.mp4", "both", (6.5, 12.8), two(17.4, &format!("{x265} -c:a:0 aac -c:a:1 eac3 -ac:a:1 6"))),
             ("last.mkv", "both", whole, two(5.5, &format!("{x265} -c:a:0 ac3 -ac:a:0 6 -c:a:1 libopus"))),
             ("film.ts", "both", whole, two(17.4, old)),
