@@ -55,11 +55,11 @@ export class Player {
     this.close();
     const turn = this.#turn;
     this.#willPlay = !isPaused;
+    // At once would be too early for Safari: it only knows its length after this. hls.js goes there by itself, but to a
+    // place in the first part only when that is there already, and then WebKit often hangs.
+    const begin = () => at && turn === this.#turn && (this.#video.currentTime = at);
+    this.#video.addEventListener("loadedmetadata", begin, { once: true });
     if (kind === "file" || playsHls(this.#video)) {
-      // At once would be too early for Safari: it only knows its length after this.
-      this.#video.addEventListener("loadedmetadata", () => at && (this.#video.currentTime = at), {
-        once: true,
-      });
       this.#video.src = address;
       // At once, because an iPhone loads nothing more before that.
       this.#play();
