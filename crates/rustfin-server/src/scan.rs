@@ -1437,15 +1437,6 @@ pub async fn leave(
 /// Forgets everything that is known about a title, because it is or can be another film. With a series its seasons and
 /// episodes. Its files keep it only until `group` is called, which then also gives it a name.
 pub async fn forget(db: &mut SqliteConnection, title: &str) -> sqlx::Result<()> {
-    forget_information(db, title).await?;
-    let files = "UPDATE files SET known_key = NULL, known_id = NULL
-         WHERE title_id = ?1 OR title_id IN (SELECT id FROM titles WHERE series_id = ?1)";
-    sqlx::query(files).bind(title).execute(db).await?;
-    Ok(())
-}
-
-/// The same, but it is still known which names it was about.
-pub async fn forget_information(db: &mut SqliteConnection, title: &str) -> sqlx::Result<()> {
     for query in [
         // The picture that an episode has from its own file is right whatever it is called.
         "UPDATE titles SET match = 'none', tmdb_id = NULL, tmdb_at = NULL, tmdb_got_at = NULL, rated_for = NULL,
@@ -1455,6 +1446,8 @@ pub async fn forget_information(db: &mut SqliteConnection, title: &str) -> sqlx:
          WHERE id = ?1 OR series_id = ?1",
         // No file says what a season is called.
         "UPDATE titles SET name = '', sort_name = '', search_name = '' WHERE series_id = ?1 AND kind = 'season'",
+        "UPDATE files SET known_key = NULL, known_id = NULL
+         WHERE title_id = ?1 OR title_id IN (SELECT id FROM titles WHERE series_id = ?1)",
     ] {
         sqlx::query(query).bind(title).execute(&mut *db).await?;
     }
@@ -1499,6 +1492,7 @@ async fn finish(app: &App, library: &str, plan: &Plan, mut has_news: bool) -> Re
         let forget = sqlx::query(query).bind(library).bind(now - KEPT_FOR);
         forgotten += forget.execute(&mut *db).await?.rows_affected();
     }
+    group_series::remove_empty(&mut db, library).await?;
     sqlx::query("UPDATE libraries SET looked_at = ? WHERE id = ?")
         .bind(now)
         .bind(library)

@@ -8,7 +8,7 @@ use crate::{
     db, jobs,
     names::Name,
     pictures,
-    scan::{InSeries, forget, forget_information, leave, name_title},
+    scan::{InSeries, forget, leave, name_title},
     titles::{self, fold, sort_name},
     tmdb,
 };
@@ -137,14 +137,8 @@ pub async fn group(
     let series = grouping.find_series(db).await?;
     grouping.find_episodes(db, &series).await?;
     let has_changed = grouping.has_changed;
+    remove_empty(db, library).await?;
     for query in [
-        // Nothing brings them back.
-        "DELETE FROM titles WHERE library_id = ?1 AND kind = 'episode'
-             AND id NOT IN (SELECT title_id FROM files WHERE library_id = ?1)",
-        "DELETE FROM titles WHERE library_id = ?1 AND kind = 'season' AND NOT EXISTS (SELECT 1 FROM titles e
-             WHERE e.series_id = titles.series_id AND e.kind = 'episode' AND e.season IS titles.season)",
-        "DELETE FROM titles WHERE library_id = ?1 AND kind = 'series' AND NOT EXISTS (SELECT 1 FROM titles e
-             WHERE e.series_id = titles.id AND e.kind = 'episode')",
         // A picture from an episode that is of another series now.
         "UPDATE titles SET poster = NULL, poster_from = NULL WHERE library_id = ?1 AND kind = 'series'
              AND EXISTS (SELECT 1 FROM files f JOIN titles e ON e.id = f.title_id
@@ -162,6 +156,21 @@ pub async fn group(
         }
     }
     Ok(has_changed)
+}
+
+/// Removes episodes without files, and seasons and series without episodes. Nothing brings them back.
+pub async fn remove_empty(db: &mut SqliteConnection, library: &str) -> sqlx::Result<()> {
+    for query in [
+        "DELETE FROM titles WHERE library_id = ?1 AND kind = 'episode'
+             AND id NOT IN (SELECT title_id FROM files WHERE library_id = ?1)",
+        "DELETE FROM titles WHERE library_id = ?1 AND kind = 'season' AND NOT EXISTS (SELECT 1 FROM titles e
+             WHERE e.series_id = titles.series_id AND e.kind = 'episode' AND e.season IS titles.season)",
+        "DELETE FROM titles WHERE library_id = ?1 AND kind = 'series' AND NOT EXISTS (SELECT 1 FROM titles e
+             WHERE e.series_id = titles.id AND e.kind = 'episode')",
+    ] {
+        sqlx::query(query).bind(library).execute(&mut *db).await?;
+    }
+    Ok(())
 }
 
 struct Grouping<'a> {
@@ -311,7 +320,8 @@ impl<'a> Grouping<'a> {
                 None => self.add_title(db, "episode", Some(series), None).await?,
             };
             if free.is_some() {
-                forget_information(db, &title).await?;
+                // A missing file of it can be of another series, and must not lead there from now on.
+                forget(db, &title).await?;
             }
             let is_new = free.is_some() || of.is_none();
             *seasons.entry((series, season)).or_default() |= is_new;
@@ -344,7 +354,7 @@ impl<'a> Grouping<'a> {
             if !is_named {
                 self.has_changed |= name_episode(db, &title, name).await?;
             }
-            self.put(db, &title, &files).await?;
+            self.put(db, &title, &files, free.is_some()).await?;
         }
         for ((series, season), is_due) in seasons {
             let ask = "UPDATE titles SET tmdb_at = iif(?3, NULL, tmdb_at)
@@ -358,17 +368,19 @@ impl<'a> Grouping<'a> {
         Ok(())
     }
 
-    /// These files are this title.
+    /// These files are this title. `is_forgotten`: it was one of theirs until now, and everything about it is gone.
     async fn put(
         &mut self,
         db: &mut SqliteConnection,
         title: &str,
         files: &[&Filed],
+        is_forgotten: bool,
     ) -> sqlx::Result<()> {
         for file in files {
             let before = file.title_id.as_deref();
             let has_moved = before != Some(title);
-            if !has_moved && file.is_known() && file.known_id == file.name.tmdb_id {
+            if !has_moved && !is_forgotten && file.is_known() && file.known_id == file.name.tmdb_id
+            {
                 continue;
             }
             self.has_changed |= has_moved;
@@ -884,6 +896,17 @@ mod tests {
             db.commit().await.unwrap();
             assert_eq!(room.list(all).await, before, "{at}");
         }
+        // All at once get the name of another series. Nothing of the one before may be seen even for a moment.
+        room.sql("UPDATE files SET name = 'Comet', year = NULL, series_key = 'comet||'")
+            .await;
+        let mut db = db::change(&room.server.app.db).await.unwrap();
+        group(&mut db, &room.library, &HashMap::new(), 1)
+            .await
+            .unwrap();
+        db.commit().await.unwrap();
+        let about = "SELECT concat_ws(' ', kind, name, year, match, tmdb_id, age_rating, description) FROM titles GROUP BY 1 ORDER BY 1";
+        let expected = ["episode  none", "season  none", "series Comet none"];
+        assert_eq!(room.list(about).await, expected);
     }
 
     /// xorshift64*, so that a seed always gives the same.
@@ -914,7 +937,7 @@ mod tests {
                 "Comet/Season 1/",
                 "Comet (2005)/Specials/",
                 "Hafenlichter (1994)/Season 1/",
-                "Harbour Lights (1994)/Season 1/",
+                "Hafenlichter (1994)/",
                 "Stuff/",
             ]);
             let name = self.pick(&[
@@ -977,7 +1000,8 @@ mod tests {
                 (101, "Orbit", 2001, 0, "orbit"),
                 (202, "Orbit", 2001, 18, "orbit"),
             ] {
-                // Orbit is two series, and only an ID says which.
+                // Orbit is two series, and only an ID says which. None has two names here: to make one series of
+                // those is up to `merge` in `tmdb.rs`.
                 let by_name = id < 100;
                 let set = format!(
                     "UPDATE titles SET match = 'matched', tmdb_id = {id}, name = '{name}', year = {year},
