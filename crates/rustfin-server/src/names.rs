@@ -28,19 +28,20 @@ pub struct Name {
 }
 
 /// Films are older than this only by a few minutes.
-const FIRST_YEAR: i32 = 1888;
+pub const FIRST_YEAR: i32 = 1888;
 
 macro_rules! pattern {
-    ($name:ident, $($text:expr),+ $(,)?) => {
-        static $name: LazyLock<Regex> =
+    ($vis:vis $name:ident, $($text:expr),+ $(,)?) => {
+        $vis static $name: LazyLock<Regex> =
             // Only plain letters have an upper case: the crate is built without the tables for others.
             // `(?u-i:...)` is for what can be any sign.
             LazyLock::new(|| Regex::new(concat!("(?i-u)", $($text),+)).expect("it is tested"));
     };
 }
+pub(crate) use pattern;
 
 /// Folders and endings of what comes beside a film.
-const EXTRAS: [&str; 12] = [
+pub const EXTRAS: [&str; 12] = [
     "behind the scenes",
     "bonus",
     "deleted scenes",
@@ -55,29 +56,29 @@ const EXTRAS: [&str; 12] = [
     "trailers",
 ];
 /// The same, but someone can also keep films in one: only inside another folder.
-const EXTRAS_INSIDE: [&str; 6] = ["interviews", "other", "others", "scenes", "short", "shorts"];
+pub const EXTRAS_INSIDE: [&str; 6] = ["interviews", "other", "others", "scenes", "short", "shorts"];
 pattern!(
-    EXTRA_FILE,
+    pub EXTRA_FILE,
     r"^(?:trailers?|sample)[-._ ]?\d{0,2}$|-[-._ ]*(?:trailers?|sample)[-._ ]?\d{0,2}$|^sample-",
     r"|-(?:featurette|behindthescenes|deleted(?:scene)?)[-._ ]?\d{0,2}$"
 );
 // These are in the names of films too, such as "Free Sample" and "The.Big-Short": see `is_extra_file`. "The-Big-Short"
 // is always one, because all its words are joined the same way.
-pattern!(TRAILER_AT_END, r"[._ ](?:trailers?|sample)[-._ ]?\d{0,2}$");
-pattern!(SAMPLE_FIRST, r"^sample[._ ]");
+pattern!(pub TRAILER_AT_END, r"[._ ](?:trailers?|sample)[-._ ]?\d{0,2}$");
+pattern!(pub SAMPLE_FIRST, r"^sample[._ ]");
 pattern!(
-    SCENE_AT_END,
+    pub SCENE_AT_END,
     r"[ .)_](?u-i:.*[^- ])-(?:interview|scene|short|other)[-._ ]?\d{0,2}$"
 );
 
 pattern!(
-    IDS,
+    pub IDS,
     r"[\[({]?\b(?:(tmdb)|imdb|tvdb)(?:id)?[-=: ]*(?:tt)?(\d{1,9})\b[\])}]?",
     r"|[\[({] *tt\d{7,9} *[\])}]|\{edition-(?u-i:[^}]*)\}"
 );
 // What only the makers of files write. None of it is in the name of a film, but for the start of a few.
 pattern!(
-    TECHNICAL,
+    pub TECHNICAL,
     r"\b(?:",
     r"(?:480|576|720|1080|1440|2160|4320)[pi](?:\d\d)?|[48]k|uhd|fhd|full[-. ]?hd|\d{3,4}x\d{3,4}",
     r"|blu[- ]?ray|bd[-. ]?(?:rip|remux|25|50|66|100)|br[-. ]?rip|remux",
@@ -91,7 +92,7 @@ pattern!(
 );
 // Words that are in the names of films too. They only say where a year ends the name.
 pattern!(
-    LOOSE,
+    pub LOOSE,
     r"^(?:the +)?(?:",
     r"extended|full movie|480|576|720|1080|2160|unrated|uncut|uncensored|remastered|restored|theatrical|director|final cut|special|ultimate|collector",
     r"|criterion|anniversary|\d+th anniversary|imax|open matte|colou?ri[sz]ed|proper|repack|rerip|multi|dual|internal|limited|complete",
@@ -102,7 +103,7 @@ pattern!(
 );
 // Which cut of the film it is: the film stays the same.
 pattern!(
-    EDITION,
+    pub EDITION,
     r"[-(\[{:, ]*\b(?:the +)?(?:",
     r"director(?u-i:['’])?s(?u-i:['’])? +(?:cut|edition|version)|final +cut|(?:extended|theatrical|unrated)(?: +(?:director(?u-i:['’])?s +)?(?:cut|edition|version|release))?",
     r"|(?:digitally +)?(?:remastered|restored)(?: +(?:edition|version))?",
@@ -117,31 +118,31 @@ pattern!(
     r"[-(\[{ ]+(?:full +movie|hd|1080|2160)[)\]} ]*$"
 );
 
-pattern!(YEARS, r"\b(18[89]\d|19\d\d|20\d\d)\b");
+pattern!(pub YEARS, r"\b(18[89]\d|19\d\d|20\d\d)\b");
 // A day, or the first and the last year of several films.
 pattern!(
-    DATES,
+    pub DATES,
     r"\b(?:\d{4}[-. ][01]\d[-. ][0-3]\d|\d{4} ?- ?\d{4}|[0-3]\d[-.][01]\d[-.]\d{4})\b"
 );
 pattern!(YEAR_AND_DASH, r"^[\[( ]*\d{4}[\]) ]* - ");
-pattern!(IN_BRACKETS, r"[\[({] *(?:18[89]|19\d|20\d)\d\b");
+pattern!(pub IN_BRACKETS, r"[\[({] *(?:18[89]|19\d|20\d)\d\b");
 pattern!(OF, r"\bof[ ._-]+$");
 
 pattern!(
-    PART,
+    pub PART,
     r"[-. (\[]+(?:(?:cd|disc|disk)[-. ]?([1-9]\d?)|dvd[-. ]?([1-4]))\b[)\]]?"
 );
 // Also in the names of films, so only behind the year, or at the end and written like this.
 pattern!(
-    PART_AT_END,
+    pub PART_AT_END,
     r"[-. (\[]+(?:part|pt)([1-9]\d?)[)\]]?$|[-. (\[]+(?:(?:part|pt)[-. ]?)?([1-9]) ?of ?[2-9][)\]]?$"
 );
 pattern!(
-    PART_BEHIND,
+    pub PART_BEHIND,
     r"\b(?:part|pt)[-. ]?([1-9]\d?)\b|\b([1-9]) ?of ?[2-9]\b"
 );
 pattern!(
-    PART_FOLDER,
+    pub PART_FOLDER,
     r"^(?:cd|disc|disk|dvd|part|pt)[-. ]?([1-9]\d?)$"
 );
 pattern!(PART_JOINED, r"\b(part)(\d{1,2})\b");
@@ -156,7 +157,7 @@ pattern!(
     NUMBER,
     r"^ *(?:0\d{1,2}(?: *- *|[. ]+)|\d{1,2}(?: +- +|\. +|\) *))"
 );
-pattern!(GROUPS, r"\[((?u-i:[^\]]*))\]|\{(?u-i:[^}]*)\}");
+pattern!(pub GROUPS, r"\[((?u-i:[^\]]*))\]|\{(?u-i:[^}]*)\}");
 pattern!(ALSO_KNOWN_AS, r"^((?u-i:.+?))[ (]+(?:aka|a\.k\.a\.?) +");
 pattern!(
     ARTICLE_LAST,
@@ -166,7 +167,7 @@ pattern!(INITIALS, r"\b[a-z](?:\.[a-z]\b)+\.?");
 
 // The folder has several films, so its name is none of theirs.
 pattern!(
-    COLLECTION,
+    pub COLLECTION,
     r"\b(?:collection|trilogy|duology|dilogy|quadrilogy|tetralogy|pentalogy|hexalogy|saga|anthology|box ?set|filmography|complete)\b",
     r"|^(?:(?:my|new|old|all|best|top|hd|uhd|4k) )*(?:movies?|films?|filme|cinema|videos?|downloads?|watched|unwatched|classics|favou?rites)(?: (?:hd|uhd|4k))?$"
 );
@@ -245,6 +246,32 @@ pub fn subtitles(
     videos: &[(&Path, Option<Name>)],
     this_year: i32,
 ) -> Vec<(Vec<usize>, Beside)> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let film = |name: &Name| (fold(&name.name), name.year, name.part);
+    let films = videos
+        .iter()
+        .map(|(path, name)| (*path, name.as_ref().map(film)));
+    let read_rest = |name: &str, rest: &str| read_rest(rest, YEARS.is_match(name));
+    let read_any = |file: &str, film: &(String, Option<i32>, Option<u8>)| {
+        let is_film = |parts: &[&str]| fold(&parse(&parts.join("."), this_year).name) == film.0;
+        read_any(file, &film.0, is_film)
+    };
+    let films: Vec<_> = films.collect();
+    belongs(files, &films, read_rest, read_any, |_| None)
+}
+
+/// The same for films and for episodes. `videos`: each with what is the same for all files of one film or episode.
+/// `read_rest`: what is behind the name of a video says this, or that it is another one. `read_any`: what the whole name
+/// says. `told`: the one that the name of a file with subtitles says by itself, and then it belongs to no other.
+pub fn belongs<T: PartialEq>(
+    files: &[&Path],
+    videos: &[(&Path, Option<T>)],
+    read_rest: impl Fn(&str, &str) -> Option<Beside>,
+    read_any: impl Fn(&str, &T) -> Beside,
+    told: impl Fn(&str) -> Option<T>,
+) -> Vec<(Vec<usize>, Beside)> {
     let stem = |path: &Path| plain(&path.file_stem().unwrap_or_default().to_string_lossy());
     let mut inside: HashMap<&Path, Videos> = HashMap::new();
     for (at, (path, _)) in videos.iter().enumerate() {
@@ -278,20 +305,22 @@ pub fn subtitles(
         ends.push((name.len(), ""));
         let mut fits = ends.into_iter().rev().filter_map(|(end, rest)| {
             let same = here.by_name.get(&name[..end])?;
-            Some((same, read_rest(rest, YEARS.is_match(&name[..end]))?))
+            Some((same, read_rest(&name[..end], rest)?))
         });
         if let Some((same, beside)) = fits.next() {
             // Nobody sees the subtitles of a trailer.
             return (same.iter().copied().filter(is_film).collect(), beside);
         }
         let films: Vec<usize> = here.all.iter().copied().filter(is_film).collect();
-        let film = |at: usize| {
-            let name = videos[at].1.as_ref()?;
-            Some((fold(&name.name), name.year, name.part))
-        };
-        match films.first().map(|first| film(*first)) {
-            Some(Some(first)) if films.iter().all(|at| film(*at).as_ref() == Some(&first)) => {
-                let beside = read_any(&file, &first.0, this_year);
+        if let Some(told) = told(&file) {
+            let is_it = |at: &usize| videos[*at].1.as_ref() == Some(&told);
+            let same = films.into_iter().filter(is_it).collect();
+            return (same, read_any(&file, &told));
+        }
+        let film = |at: &usize| videos[*at].1.as_ref();
+        match films.first().and_then(film) {
+            Some(first) if films.iter().all(|at| film(at) == Some(first)) => {
+                let beside = read_any(&file, first);
                 (films, beside)
             }
             _ => (Vec::new(), Beside::default()),
@@ -316,7 +345,7 @@ fn comparable(sign: char) -> ToLowercase {
 /// What is behind the name of the video. None: that is only the start of another film's name, such as "Alien 3",
 /// "Rocky II" or "Alien.Resurrection.1997" beside "Alien" or "Rocky". `has_year`: that name does, and then a number
 /// behind it is no other film's.
-fn read_rest(rest: &str, has_year: bool) -> Option<Beside> {
+pub fn read_rest(rest: &str, has_year: bool) -> Option<Beside> {
     let first = rest.split(|c: char| !c.is_alphanumeric());
     let first = first.into_iter().find(|word| !word.is_empty());
     let is_number = |word: &str| {
@@ -345,9 +374,8 @@ fn read_rest(rest: &str, has_year: bool) -> Option<Beside> {
 }
 
 /// What the whole name of a file says that belongs to the only film in its folder. What is known is at its end: in front
-/// is often the name of the film, or who released it.
-fn read_any(file: &str, film: &str, this_year: i32) -> Beside {
-    let is_film = |parts: &[&str]| fold(&parse(&parts.join("."), this_year).name) == film;
+/// is often the name of the film, or who released it. `is_film`: these parts have that name, and maybe more.
+pub fn read_any(file: &str, film: &str, is_film: impl Fn(&[&str]) -> bool) -> Beside {
     let mut words = Words::default();
     let parts = parts_of(file);
     let mut parts: Vec<&str> = parts.iter().map(|part| &**part).collect();
@@ -601,7 +629,7 @@ fn is_extra_file(stem: &str, file: &Name, around: &Around) -> bool {
 }
 
 /// With one kind of brackets and spaces, however it was typed.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let plain = text.nfc().map(|c| match c {
         '（' => '(',
         '）' => ')',
@@ -619,20 +647,20 @@ fn plain(text: &str) -> String {
     plain.collect()
 }
 
-fn with_single_spaces(text: &str) -> String {
+pub fn with_single_spaces(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn has_word(text: &str) -> bool {
+pub fn has_word(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric)
 }
 
-fn number(found: &Captures) -> Option<u8> {
+pub fn number(found: &Captures) -> Option<u8> {
     found.iter().skip(1).flatten().next()?.as_str().parse().ok()
 }
 
 /// What one name says. `name` is empty if there is nothing in it but technical words.
-fn parse(text: &str, this_year: i32) -> Name {
+pub fn parse(text: &str, this_year: i32) -> Name {
     let text = plain(text);
     let mut tmdb_id = None;
     let text = IDS.replace_all(&text, |found: &Captures| {
@@ -790,7 +818,7 @@ fn is_loose(text: &str) -> bool {
 }
 
 /// The name as people write it. `is_cut`: something came behind it.
-fn clean(name: &str, is_cut: bool) -> String {
+pub fn clean(name: &str, is_cut: bool) -> String {
     let without = GROUPS.replace_all(name, |group: &Captures| {
         let text = group.get(1).map_or("", |text| text.as_str());
         if is_rec(text) {
