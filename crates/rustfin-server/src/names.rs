@@ -310,6 +310,14 @@ fn read_rest(rest: &str) -> Option<Beside> {
         return None;
     }
     let mut words = Words::default();
+    // A part that is only a language counts before one with other words, and the last of them: "Latin America.spa" is
+    // in Spanish.
+    let alone = |part| {
+        let mut words = Words::default();
+        let is_all = words.read(part, true).is_none();
+        words.beside.language.filter(|_| is_all)
+    };
+    words.beside.language = rest.split('.').rev().find_map(alone);
     let left = rest.split('.').filter_map(|part| words.read(part, true));
     let left: Vec<String> = left.collect();
     // "Alien Covenant". But "Alien - Commentary" and "Alien.Commentary" say more about "Alien".
@@ -825,6 +833,10 @@ mod tests {
         ("Film (2010).English Commentary.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "en 'Commentary'"),
         ("Film (2010) - Commentary.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'Commentary'"),
         ("Film (2010).Spanish (Latin America).srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
+        ("Film (2010).Latin America.spa.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
+        ("Film (2010).Latin American.spa.forced.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es forced 'Latin American'"),
+        ("Film (2010).spa.Latin America.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "es 'Latin America'"),
+        ("Film (2010).en.fr.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "fr 'en'"),
         ("Film (2010).zh-Hant.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "zh-Hant"),
         ("Film (2010).So Long.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'So Long'"),
         ("Film (2010).The Long One.srt", &["Film (2010).mkv", "Other.mkv"], &[0], "'The Long One'"),
@@ -858,6 +870,7 @@ mod tests {
         ("Film (2010)/hi.srt", &["Film (2010)/Film (2010).mkv"], &[0], "hi"),
         ("Film (2010)/2_English.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en"),
         ("Film (2010)/3_English SDH.srt", &["Film (2010)/Film (2010).mkv"], &[0], "en deaf"),
+        ("Film (2010)/Latin America.spa.srt", &["Film (2010)/Film (2010).mkv"], &[0], "es 'Latin America'"),
         ("Film (2010)/Signs & Songs.eng.ass", &["Film (2010)/Film (2010).mkv"], &[0], "en 'Signs & Songs'"),
         ("Film (2010)/film.srt", &["Film (2010)/Film (2010).mkv"], &[0], ""),
         ("Film (2010)/Film.2010.720p.BluRay.x264-GRP.srt", &["Film (2010)/Film (2010).mkv"], &[0], ""),
