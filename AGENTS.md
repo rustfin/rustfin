@@ -46,7 +46,7 @@ bun run dev             # shows changes while you type; start the server too (`c
 bunx --bun playwright install --with-deps   # once, the browsers for e2e
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`, `scripts/check-https.sh`, `scripts/made-up-home.sh`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `browser` (everything for the web app above, once for each browser), `web` (passes when all three did), `audit` and `deny`.
+CI (`.github/workflows/ci.yml`) runs on every pull request, on every push to `main`, and weekly. Its jobs are `check` (format, clippy, `cargo test`, `scripts/check-https.sh`, `scripts/made-up-home.sh`), `toolkit` (`bun audit`, everything for the toolkit above, `scripts/check-api.sh`; it also fails when `src/generated/` doesn't match the description), `browser` (everything for the web app above, for each browser on a machine of its own, and on two for WebKit), `web` (passes when all of those did), `audit` and `deny`.
 
 `.github/workflows/build.yml` builds the web app, then the Linux program with it inside and the Docker image on Intel/AMD and ARM and runs `docker/smoke.sh` on both, on every pull request and push to `main`. From `main` it also publishes the signed `edge` image, kept private until the beta. To build the image yourself, on Intel/AMD:
 
@@ -82,19 +82,22 @@ docker build -t rustfin docker
   | `src/api_keys.rs` | API keys |
   | `src/libraries.rs` | Libraries and their folders, and choosing a folder on the server |
   | `src/titles.rs` | Who may see a title, their list, page and pictures, and opening their files |
-  | `src/scan.rs` | Looking through the libraries for films and the subtitles beside them: what is new, changed, moved and gone |
+  | `src/series.rs` | The seasons and episodes of a series, and which episode comes next for someone |
+  | `src/scan.rs` | Looking through the libraries for films, episodes and the subtitles beside them: what is new, changed, moved and gone |
+  | `src/group_series.rs` | Which files are one episode, and which episodes one series: `group` for libraries of series |
   | `src/names.rs` | What the names of a file and its folder say about a film, which film a subtitle file belongs to, and what its name says |
+  | `src/episodes.rs` | What the names of an episode's file and folders say, and which episode a subtitle file belongs to |
   | `src/probe.rs` | Asking ffprobe what is in a video file, and `files.tracks`, which holds it |
   | `src/languages.rs` | One way to write each language, whatever a film or the name of a file calls it |
-  | `src/pictures.rs` | Keeping the pictures of titles, taking one from a film that has none, and removing those of titles that are gone |
-  | `src/tmdb.rs` | The key for TMDb and its routes, and the job that finds films there: what surely is that film, its information and pictures |
-  | `src/ratings.rs` | The age that each country's ratings are for |
+  | `src/pictures.rs` | Keeping the pictures of titles, taking one from the file of a film or an episode that has none, and removing those of titles that are gone |
+  | `src/tmdb.rs` | The key for TMDb and its routes, and the job that finds films and series there: what surely is that one, its information and pictures. One question for each season, and none for an episode |
+  | `src/ratings.rs` | The age that each country's ratings are for. Series have a table of their own |
   | `src/decide.rs` | How a file is played, and why |
   | `src/keyframes.rs` | Where the picture of an MP4 or MKV can be cut as it is, from its index, and when its sound ends |
   | `src/convert.rs` | How a film is cut in parts, what FFmpeg gets for that, and the life of each conversion |
   | `src/ffmpeg.rs` | Finding a good FFmpeg at the start, and the one way to start it or ffprobe with a film |
   | `src/playback.rs` | Playback sessions, video passes, sending a file, who is watching what |
-  | `src/progress.rs` | Where someone is in a film: which places count, the films they started, marking one as watched |
+  | `src/progress.rs` | Where someone is in a film or an episode: which places count, what they can carry on with, marking as watched |
   | `src/subtitles.rs` | Which subtitles a film has, reading them with FFmpeg, and sending them as WebVTT |
   | `src/pick.rs` | Which sound and subtitles a film starts with when nobody asked for one |
   | `src/abilities.rs` | What a signed-in device can play, as it says itself |
@@ -142,8 +145,9 @@ docker build -t rustfin docker
   | `src/lib/link-secret.ts`, `OpenedLink.svelte` | The secret of a link, and what the page of an invite or a reset link says when it doesn't work |
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
   | `src/lib/account/` | The parts of the account page |
+  | `src/lib/Tabs.svelte` | Names in a line, one of them open. Each is an address |
   | `src/lib/TopBar.svelte`, `Notice.svelte` | The bar and menu of every signed-in page, and a line about what goes on that moves nothing |
-  | `src/lib/films/` | The films of the wall and of the row above it, kept while the app is open (`wall.svelte.ts`, `started.svelte.ts`), one tile, their words. For a film that plays: giving it to the browser's player (`player.ts`), saving where someone is (`place.ts`), its subtitles (`subtitles.ts`, `vtt.ts`), and the list of sounds and subtitles (`Tracks.svelte`, `tracks.ts`) |
+  | `src/lib/films/` | The films of the wall and of the row above it, kept while the app is open (`wall.svelte.ts`, `started.svelte.ts`), one tile, their words. The top that the pages of films and series share (`Page.svelte`), a season and its episodes (`Season.svelte`, `Episode.svelte`), and marking as watched (`watched.ts`). For a film that plays: what comes between two episodes (`Next.svelte`), giving it to the browser's player (`player.ts`), saving where someone is (`place.ts`), its subtitles (`subtitles.ts`, `vtt.ts`), and the list of sounds and subtitles (`Tracks.svelte`, `tracks.ts`) |
   | `src/lib/libraries/` | The parts of the libraries page, and TMDb's logo and notice |
   | `src/lib/setup/` | What the set-up page and the page that restores a backup share, and the parts of that one. `Page.svelte` goes around both, and says when setup is closed, refused or held by a restore |
   | `src/routes/` | One folder per address. It names a screen, and says who may see it |
@@ -252,8 +256,10 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - Look at a folder before a change begins, never in it: a disk can take any time to answer, and every other write waits.
 - After changing `files.missing_since`, call `group` in `scan.rs`. After changing `titles.name` or `part`, write `sort_name` and `search_name` again.
 - A film in parts (CD1, CD2) is a title for each part, with the same name and its number in `part` and in `key`. Never merge titles with different parts, also when they are the same film at TMDb.
+- **Series, seasons and episodes are titles too** (`titles.kind`). Everything about who may see one, pictures, playing and places is as for films, so a query over `titles` has to say which kinds it means. The age rating is the series' alone: `select_titles!` reads it from there. `season` 0 has the specials, and the season without a number the videos whose names say none.
+- **What comes next** is `go_on` in `series.rs`, and goes by `progress.seen_at`: when someone last watched an episode, or marked it. A short look doesn't change that. Specials are only followed by specials, and after the last one the series goes on where it was.
 - Say that something changed with `titles_changed` and `libraries_changed` in `live.rs`, as often as you like: each goes out at most once a second. `progress_changed` goes out at once, and only to that person.
-- **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column and which file it is from, and only then removes the one before. `Source` says where it comes from: one from a file never takes the place of TMDb's, and is only for the title that this file is of by then. It goes when that file goes to another title. One from TMDb is only for a title that is still that film. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
+- **Keep a picture with `pictures::keep`** and nothing else, in all of `Picture::widths`. It checks the picture, writes the files, sets the title's column and which file it is from, and only then removes the one before. `Source` says where it comes from: one from a file never takes the place of TMDb's, and is only for the title that this file is of by then. For a series it is a file of one of its episodes. It goes when that file goes to another title. One from TMDb is only for a title that is still that film. Its file name comes from `picture_file`, because its title's ID and its version can be made up too.
 
 ## Finding films
 
@@ -266,6 +272,8 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `names.rs` only reads names, never a disk. A new way to name a film goes in the table `NAMES` there first, and one to name subtitles in `SUBTITLES`. Its patterns know no upper case but A to Z.
 - Subtitles beside a film are in `subtitle_files`, one line for each video they belong to. `save_beside` in `scan.rs` compares them for every video that is where it was, without looking into it, and for each one that is saved. The rules for doubt count for them too: what is in a folder that is offline or couldn't be read stays. `languages::read` takes thousands of codes with three letters, and many are words: so in a file's name only those in `LONG_CODES` count, and those that also have one with two.
 - **Which files are one title is said once, in `group` in `scan.rs`**, and the rule is its comment. It works with what `names.rs` read, which is kept with each file, because that depends on the files beside it too. Call it after any file came, went, returned or got another name (`name_file`), and after `forget`. A look leaves it out when no file changed (`GROUPED`), so a change that is made elsewhere and not grouped can stay wrong until one does or the server starts again. Never put a file in a title yourself: only `merge` in `tmdb.rs` does, for two titles that TMDb says are one film.
+- For a library of series `group` calls the one in `group_series.rs`, with its own rule. `files.known_key` is then the `series_key` it had when it was put in its series. After a change of what may stay, let `series_are_the_same_whatever_happened_before` run with many more seeds.
+- A new way to name an episode goes in `NAMES` in `episodes.rs` first. In doubt it says no number: two files with the same one are one episode, and people see only one of them.
 - `files.known_key` and `known_id` say which film the information of its title is about. As long as they are what its name says, all of it stays. Otherwise it can be about another film, and an age rating of another film must not stay: `group` takes everything away and asks again. So when you change what may stay, let `films_are_the_same_whatever_happened_before` in `tmdb.rs` run with many more seeds.
 
 ## Film information
@@ -274,8 +282,10 @@ A film goes out through a **playback session**: one sign-in or API key, one pers
 - `titles.tmdb_id` comes from the name of a file as long as `match` isn't `matched`, and from TMDb after that. It is asked for first either way. A film is only sure when TMDb gave its details, and not only a line in a search.
 - `titles.tmdb_at` is written last, after the pictures: until then a stop makes the server ask again. None means "ask now", whatever else is there. So `tmdb_got_at` says how old what is there is, and nothing but new answers changes it.
 - `titles.rated_for` is the country of the age rating. Ratings of another one go at every start, before anyone is answered (`follow_country`), so none may be written without it. One without it or without `tmdb_got_at` goes too, because it would never be asked for again.
+- IDs of films and of series are different numbers at TMDb: never compare a `tmdb_id` without the `kind`.
+- A season is asked for as a whole, with all of its episodes. Whoever adds an episode or gives it another number sets the `tmdb_at` of its season to none, and asks for the job. It is written last, and only if the episodes are still those that were asked about.
 - When TMDb no longer has a film, `drop_match` gives the title its file's name back, takes apart what only TMDb had put together, and then asks for that name.
-- Two titles can become one at any time, in one write (`merge`). A new table that names a title has to be in it, and in `leave` in `scan.rs`, where files go from one title to another: `progress::bring_along` is called in both. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
+- Two titles can become one at any time, in one write (`merge`), and two series with all of their seasons and episodes. A new table that names a title has to be in it, and in `leave` in `scan.rs`, where files go from one title to another: `progress::bring_along` is called in both. So don't keep the ID of a title in memory over a wait without looking whether it is still there.
 - A look can give a title the name of another film while TMDb is asked. So whatever comes from TMDb is written only if `Due::is_unchanged` says so, or for as long as the title has that film's ID.
 - What goes wrong is a `Refused`. `Useless` is an answer about this one film, which then counts as asked, so that it doesn't come first again at every run. `Silent` and `Blocked` can be about all of them: five in a row end the run, and the next one begins with the other films.
 - Every request goes through `Tmdb::send`: 4 at once, 40 a second, as long a wait as TMDb says, no redirect, a limit on size. Its errors have no address, because the short key is in it. The key goes to `api.themoviedb.org` only.
@@ -366,11 +376,14 @@ Films on screen:
 - `subtitles.ts` is the only file that calls the server without the toolkit, because the address belongs to a pass. It has one request at a time, asks again from where the viewer is and not from the last line, and takes away the old lines once the first new one is there, so that none is there twice. Text from a subtitle only ever goes into a `VTTCue`.
 - TMDb's notice is word for word what its terms ask for, and its logo is their file, unchanged. Both stay on the page with the key and on the About page.
 - **What stays in memory beyond its screen and is about someone** goes with `forgetWithThem` in `session.svelte.ts` when they do, or when they may see less than before, answers on their way included, as the wall and every `Loaded` do. `ask` drops what comes back after someone has gone. An address with a film or a search in it is theirs too: only the same person goes on there.
+- **The next episode plays in the same `<video>`**, which stays on the page as long as someone goes on: an iPhone lets only that one play without a press, and only then stays in its full screen ([trial 9](docs/trials/09-next-episode.md)). So `play/[id]/+page.svelte` has no `{#key}`, and `turnTo` in `Play.svelte` lets go of everything about the one before: put new state about one film there. `Player.open` leaves the old source until the new one takes its place.
+- After four episodes without a touch the player asks whether someone is there. A jump or a pause with the browser's own buttons is a touch too, so tests let videos end by themselves.
+- A text that is about films, series or both takes `kind` or `what` as a variant in `en.json`.
 - The page handles the keys of a film before the browser's player gets them, or both jump. Those of the player's own buttons stay theirs.
 - What is open over a film closes with a press beside it, which must do nothing else. Firefox's player hears a press also when the page stops the event, so `Play.svelte` puts an empty layer over the film until the click is over.
 - A tile that moves in the row loses the focus, because the browser takes it off whatever is put elsewhere in the page. `Films.svelte` gives it back.
 - `filmWithChoices` in `e2e/server.ts` makes a film with three sounds and with subtitles that say which second it is, and `beside` puts files with subtitles beside a film. No test listens to the sound: without a sound card Firefox gives a page none. So they check which one the server says, and that the film goes on. Only what no test film has is made up in `carry-on.e2e.ts`, in `offer`, and `holdLines` holds back the lines to send them piece by piece.
-- Tests get films with `Server.addFilms` in `e2e/server.ts`: small real files, which the server looks through. Only what would come from TMDb is written into the database by hand.
+- Tests get films with `Server.addFilms` in `e2e/server.ts`, and series with `addSeries`, by names such as `Comet/Season 1/Comet S01E01.mp4`: small real files, which the server looks through. Only what would come from TMDb is written into the database by hand.
 
 ## Secrets and logs
 

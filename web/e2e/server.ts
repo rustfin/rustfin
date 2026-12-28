@@ -298,8 +298,6 @@ export class Server {
    * of an episode by that, of a season by `Comet/Season 1`, and of a series by `Comet`. A video without a number is
    * one of the "Other videos". `about` is by the name of a series.
    */
-  // ponytail: the server only looks for films so far. So it looks at the files as if they were some, and what is known
-  // about them is written by hand. Once it finds series, only the pictures and what TMDb would say are left to write.
   async addSeries(
     app: Client,
     library: string,
@@ -313,54 +311,37 @@ export class Server {
       copyFileSync(episode.file ?? this.#video(episode.seconds ?? 8), path);
       utimesSync(path, 1_600_000_000, 1_600_000_000);
     }
-    const added = await app.addLibrary({ name: library, kind: "films", folders: [folder] });
+    const added = await app.addLibrary({ name: library, kind: "series", folders: [folder] });
     if (added.status !== 201) throw new Error(`refused: ${added.data.error}`);
     const { id } = added.data;
-    // With their pictures, or it would still be at that below.
-    const isDone = `SELECT count(*) AS count FROM files JOIN titles ON titles.id = title_id
-      WHERE files.library_id = ? AND poster IS NOT NULL AND backdrop IS NOT NULL`;
+    // With their pictures, or one that is on its way would take the place of those below.
+    const isDone = `SELECT (SELECT count(*) FROM files JOIN titles ON titles.id = title_id
+        WHERE files.library_id = ?1 AND still IS NOT NULL) AS episodes,
+      (SELECT count(*) FROM titles WHERE library_id = ?1 AND kind = 'series' AND backdrop IS NULL) AS waiting`;
     await expect
       .poll(() => this.change((db) => db.query(isDone).get(id)), { timeout: 60_000 })
-      .toEqual({ count: Object.keys(episodes).length });
+      .toEqual({ episodes: Object.keys(episodes).length, waiting: 0 });
 
     const ids: Record<string, string> = {};
     this.change((db) => {
-      db.run("UPDATE libraries SET kind = 'series' WHERE id = ?", [id]);
-      const add = db.prepare(
-        `INSERT INTO titles (id, library_id, kind, name, series_id, season, episode, last_episode, sort_name,
-           search_name, key, added_at, year, last_year, age_rating, description)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, lower(?4), lower(?4), ?1, 0, ?9, ?10, ?11, ?12)`,
+      const find = db.query<{ episode: string; season: string; series: string }, [string, string]>(
+        `SELECT e.id AS episode, s.id AS season, e.series_id AS series
+         FROM files f JOIN titles e ON e.id = f.title_id
+         JOIN titles s ON s.series_id = e.series_id AND s.kind = 'season' AND s.season IS e.season
+         WHERE f.library_id = ? AND f.path = ?`,
       );
-      const none = [null, null, null, null];
-      for (const [path, episode] of Object.entries(episodes)) {
-        const [series, file] = [path.split("/")[0]!, path.split("/").at(-1)!.replace(/\.\w+$/, "")];
-        const said = /S(\d+)E(\d+)(?:E(\d+))?(?: - (.+))?$/.exec(file);
-        const [season, first, last] = said
-          ? [Number(said[1]), Number(said[2]), Number(said[3] ?? said[2])]
-          : [null, null, null];
-        const { year = null, lastYear = null, age = null, description = null } = about[series] ?? {};
-        if (!ids[series]) {
-          ids[series] = crypto.randomUUID();
-          const known = [year, lastYear, age, description];
-          add.run(ids[series], id, "series", series, null, null, null, null, ...known);
-        }
-        const part = path.split("/").slice(0, -1).join("/");
-        const key = part === series ? `${series}/${season ?? "Other videos"}` : part;
-        if (!ids[key]) {
-          ids[key] = crypto.randomUUID();
-          add.run(ids[key], id, "season", "", ids[series], season, null, null, ...none);
-        }
-        const name = said ? (said[4] ?? "") : file;
-        ids[path] = crypto.randomUUID();
-        const text = episode.description ?? null;
-        add.run(ids[path], id, "episode", name, ids[series], season, first, last, null, null, null, text);
-        db.run("UPDATE files SET title_id = ? WHERE library_id = ? AND path = ?", [
-          ids[path],
-          id,
-          join(folder, path),
-        ]);
+      for (const [path, { description = null }] of Object.entries(episodes)) {
+        const found = find.get(id, join(folder, path))!;
+        ids[path] = found.episode;
+        ids[path.split("/")[0]!] = found.series;
+        ids[path.split("/").slice(0, 2).join("/")] = found.season;
+        db.run("UPDATE titles SET description = ? WHERE id = ?", [description, found.episode]);
       }
-      db.run("DELETE FROM titles WHERE library_id = ? AND kind = 'film'", [id]);
+      const know = db.prepare(
+        "UPDATE titles SET year = ?, last_year = ?, age_rating = ?, description = ? WHERE id = ?",
+      );
+      for (const [series, is] of Object.entries(about))
+        know.run(is.year ?? null, is.lastYear ?? null, is.age ?? null, is.description ?? null, ids[series]!);
     });
     for (const [path, { still }] of Object.entries(episodes))
       if (still) this.#addPicture(ids[path]!, "still", still, [300]);

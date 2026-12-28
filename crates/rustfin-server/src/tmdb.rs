@@ -4107,6 +4107,94 @@ mod tests {
         assert_eq!(films.films().await.len(), 3);
     }
 
+    /// Everything together for a series: two folders that TMDb says are one, and then TMDb takes it out.
+    #[tokio::test]
+    async fn two_folders_are_one_series_as_long_as_tmdb_says_so_and_no_place_is_lost() {
+        let names = json!({"alternative_titles": {"results": [{"title": "Komet"}]}});
+        let comet = with(
+            series(1, "Comet", "2008-01-20", 9000, &[(1, 3), (2, 1)]),
+            names,
+        );
+        let stand = Stand::with(vec![comet]).await;
+        let (server, admin, library) = stand.server().await;
+        sql(&server, "UPDATE libraries SET kind = 'series'").await;
+        let folder = server.folder_of(&library).await;
+        let mut films = Films {
+            stand,
+            server,
+            admin,
+            library,
+            folder,
+        };
+        for name in [
+            "Comet (2008)/Season 1/Comet S01E01.mkv",
+            "Comet (2008)/Season 1/Comet S01E02.mkv",
+            "Comet (2008)/Interview.mkv",
+            "Komet (2008)/Staffel 1/Komet S01E02.mkv",
+            "Komet (2008)/Staffel 2/Komet S02E01.mkv",
+        ] {
+            films.add(name, name.as_bytes());
+        }
+        films.look().await;
+        // Everyone is somewhere in each episode.
+        let places = "INSERT INTO progress SELECT a.id, t.id, 60000, 0, 1, 1 FROM accounts a, titles t WHERE t.kind = 'episode'";
+        sql(&films.server, places).await;
+        let all = "SELECT concat_ws(' ', s.name, s.match, e.season || 'x' || e.episode, e.name, count(f.id),
+                 (SELECT position_ms FROM progress WHERE title_id = e.id))
+             FROM titles e JOIN titles s ON s.id = e.series_id LEFT JOIN files f ON f.title_id = e.id
+             WHERE e.kind = 'episode' AND e.missing_since IS NULL GROUP BY e.id ORDER BY 1";
+        let apart = [
+            "Comet none 1x1  1 60000",
+            "Comet none 1x2  1 60000",
+            "Comet none Interview 1 60000",
+            "Komet none 1x2  1 60000",
+            "Komet none 2x1  1 60000",
+        ];
+        assert_eq!(list(&films.server, all).await, apart);
+
+        films.run().await;
+        let one = [
+            "Comet matched 1x1 1x1 1 60000",
+            "Comet matched 1x2 1x2 2 60000",
+            "Comet matched 2x1 2x1 1 60000",
+            "Comet matched Interview 1 60000",
+        ];
+        assert_eq!(list(&films.server, all).await, one);
+        // A look, also the first one after a start, leaves it so, and a new episode comes in.
+        scan::GROUPED.lock().unwrap().clear();
+        films.look().await;
+        assert_eq!(list(&films.server, all).await, one);
+        films.add("Komet (2008)/Staffel 1/Komet S01E03.mkv", b"three");
+        films.look().await;
+        films.stand.heard();
+        films.run().await;
+        assert_eq!(seasons_heard(&films.stand), ["1 1"]);
+        let three = list(&films.server, all).await;
+        assert!(
+            three.contains(&"Comet matched 1x3 1x3 1".to_owned()),
+            "{three:?}"
+        );
+
+        films
+            .stand
+            .says(|what| what.starts_with("/tv/").then(|| says(404, "{}")).flatten());
+        films.server.app.clock.move_on(days(151));
+        films.admin = films.server.admin().await;
+        films.run().await;
+        // The one that had two files had one place. It stays with the first.
+        let expected = [
+            "Comet none 1x1  1 60000",
+            "Comet none 1x2  1 60000",
+            "Comet none Interview 1 60000",
+            "Komet none 1x2  1",
+            "Komet none 1x3  1",
+            "Komet none 2x1  1 60000",
+        ];
+        assert_eq!(list(&films.server, all).await, expected);
+        films.look().await;
+        assert_eq!(list(&films.server, all).await, expected);
+    }
+
     /// Programs that tidy up write it there. Nothing new is said by that, so nothing goes, not even for a moment.
     #[tokio::test]
     async fn the_id_that_tmdb_found_changes_nothing_when_it_comes_in_the_name() {
