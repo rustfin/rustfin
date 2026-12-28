@@ -9,9 +9,9 @@
   import Page from "../films/Page.svelte";
   import { started } from "../films/started.svelte.ts";
   import { wall } from "../films/wall.svelte.ts";
+  import { mark } from "../films/watched.ts";
   import { ageOf, lengthOf, partOf, placeAt } from "../films/words.ts";
   import Frame from "../Frame.svelte";
-  import { refusalOf } from "../problem.ts";
   import { ask, Loaded, session } from "../session.svelte.ts";
   import TopBar from "../TopBar.svelte";
   import TryAgain from "../TryAgain.svelte";
@@ -58,12 +58,7 @@
 
   let refusal = $state("");
 
-  async function mark(is_watched: boolean) {
-    refusal = "";
-    const problem = await refusalOf(() => ask((client) => client.setWatched(id, { is_watched })));
-    refusal = problem?.message ?? "";
-    await Promise.all([film.load(), started.load()]);
-  }
+  const set = async (isWatched: boolean) => (refusal = await mark(id, isWatched));
 
   let isMissing = $derived(film.problem?.code === "not_found");
 
@@ -102,10 +97,10 @@
     >
       {#snippet menu()}
         {#if !isWatched}
-          <button type="button" onclick={() => mark(true)}>{m.film_mark_watched()}</button>
+          <button type="button" onclick={() => set(true)}>{m.film_mark_watched()}</button>
         {/if}
         {#if isWatched || place}
-          <button type="button" onclick={() => mark(false)}>{m.film_mark_not_watched()}</button>
+          <button type="button" onclick={() => set(false)}>{m.film_mark_not_watched()}</button>
         {/if}
       {/snippet}
       {#if film.data?.file_names?.length}
