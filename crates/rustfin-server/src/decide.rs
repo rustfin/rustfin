@@ -45,7 +45,7 @@ pub enum ReasonCode {
     Hdr,
     /// The picture can't be cut in parts as it is.
     Keyframes,
-    /// The form of the sound, such as DTS, or that the film's own choice isn't the first in its file.
+    /// The form of the sound, such as DTS, or that it isn't the first in the file.
     SoundFormat,
 }
 
@@ -56,17 +56,27 @@ pub enum Device {
     AnyBrowser,
 }
 
-/// How to play a file with these tracks. `container`: as ffprobe names it. No reasons for `AsIs`.
+/// How to play a file with these tracks. `sound`: the one of them that is heard. `container`: as ffprobe names it.
+/// No reasons for `AsIs`.
 ///
 /// `Sound` also needs a picture that can be cut without converting it, which only its file can tell: see
 /// `keyframes.rs`.
-pub fn decide(tracks: &Tracks, container: &str, device: Device) -> (Way, Vec<Reason>) {
+pub fn decide(
+    tracks: &Tracks,
+    sound: Option<&Audio>,
+    container: &str,
+    device: Device,
+) -> (Way, Vec<Reason>) {
     let Device::AnyBrowser = device;
     let mut reasons = tracks.video.as_ref().map_or_else(Vec::new, picture_reasons);
     let has_to_convert_picture = !reasons.is_empty();
     let is_mp4 = container.split(',').any(|name| name == "mp4");
-    let sound = tracks.sound();
-    reasons.extend(sound.filter(|sound| !plays(sound)).map(sound_reason));
+    let first = tracks.audio.first();
+    let is_first = sound.map(|sound| sound.index) == first.map(|first| first.index);
+    // Then the choice is why.
+    let is_picked = !is_first && first.is_some_and(plays);
+    let unplayable = sound.filter(|sound| !plays(sound));
+    reasons.extend(unplayable.map(|sound| sound_reason(sound, is_picked)));
     if !is_mp4 {
         reasons.push(ReasonCode::Container.because(format!(
             "Browsers can't open {}.",
@@ -77,12 +87,11 @@ pub fn decide(tracks: &Tracks, container: &str, device: Device) -> (Way, Vec<Rea
         return (Way::Both, reasons);
     }
     if reasons.is_empty() {
-        let first = tracks.audio.first();
-        if sound.map(|sound| sound.index) == first.map(|first| first.index) {
+        if is_first {
             return (Way::AsIs, reasons);
         }
         reasons.push(ReasonCode::SoundFormat.because(
-            "The film has more than one sound track, and browsers would not play the main one.",
+            "Browsers only play the first sound track of a file, and another one is picked.",
         ));
     }
     // What a player gets then has no place to say these.
@@ -168,7 +177,7 @@ fn picture_reasons(video: &Video) -> Vec<Reason> {
     reasons
 }
 
-fn sound_reason(sound: &Audio) -> Reason {
+fn sound_reason(sound: &Audio, is_picked: bool) -> Reason {
     let name = match &*sound.codec {
         "aac" => "this kind of AAC",
         "ac3" => "Dolby Digital",
@@ -182,7 +191,11 @@ fn sound_reason(sound: &Audio) -> Reason {
         name if name.starts_with("pcm") => "uncompressed",
         _ => "this kind of",
     };
-    ReasonCode::SoundFormat.because(format!("Not every browser plays {name} sound."))
+    ReasonCode::SoundFormat.because(if is_picked {
+        format!("Not every browser plays {name} sound, which the picked track has.")
+    } else {
+        format!("Not every browser plays {name} sound.")
+    })
 }
 
 fn picture_name(codec: &str) -> &str {
@@ -221,7 +234,7 @@ mod tests {
     fn way(container: &str, change: impl FnOnce(&mut Tracks)) -> (Way, Vec<ReasonCode>) {
         let mut tracks = Film::default().tracks;
         change(&mut tracks);
-        let (way, reasons) = decide(&tracks, container, Device::AnyBrowser);
+        let (way, reasons) = decide(&tracks, tracks.sound(), container, Device::AnyBrowser);
         for reason in &reasons {
             assert!(reason.message.ends_with('.'), "{}", reason.message);
         }
@@ -370,6 +383,21 @@ mod tests {
             tracks.audio[1].is_default = true;
         };
         assert_eq!(way(MP4, chosen), (Sound, vec![SoundFormat]));
+        // Someone picks the second, which would have to be converted in any file. Then that is why.
+        let mut tracks = Film::default().tracks;
+        second(&mut tracks);
+        tracks.audio[1].codec = "ac3".into();
+        for (first, expected) in [
+            (
+                "aac",
+                "Not every browser plays Dolby Digital sound, which the picked track has.",
+            ),
+            ("dts", "Not every browser plays Dolby Digital sound."),
+        ] {
+            tracks.audio[0].codec = first.into();
+            let (way, reasons) = decide(&tracks, tracks.numbered(2), MP4, Device::AnyBrowser);
+            assert_eq!((way, &*reasons[0].message), (Sound, expected));
+        }
         let silent = |tracks: &mut Tracks| tracks.audio.clear();
         assert_eq!(way(MP4, silent), (AsIs, vec![]));
         assert_eq!(way("mpegts", silent), (Sound, vec![Container]));

@@ -1950,9 +1950,12 @@ const setMyPin = (pinChange: PinChange, options?: CallOptions) =>
  *
  * **Sound.** Without `sound`, the server picks one: the first in the person's language that is no commentary, and of
  * those one that the file itself prefers. When there is none in that language, the one that the file prefers, or else
- * the first, but a commentary only when there is nothing else. To change it while the film plays, start another
- * playback session with the `sound` that was picked, go on in it at your own place and not at `start_ms`, and stop
- * the first.
+ * the first, but a commentary only when there is nothing else. A server without FFmpeg can only play the first sound of
+ * a film, so it picks as if the person had no language when theirs is another.
+ *
+ * To change the sound while the film plays, start another playback session with the `sound` that was picked, go on in
+ * it at your own place and not at `start_ms`, and then stop the first. For that moment the server may convert more
+ * films than its limit says. When it refuses the second, the first goes on.
  *
  * **Subtitles.** Those with the ID `3` are at `/s/{pass}/subtitles/3.vtt`, with the pass from `address`, for every
  * `kind`. That is WebVTT, sent as it is read from the file, so show the lines as they come. With `?from=` and a

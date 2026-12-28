@@ -10,10 +10,6 @@ use crate::{
 
 /// The settings in which an app keeps the language that someone picked last (`account_settings.rs`). The description
 /// of `startPlayback` names them.
-#[expect(
-    dead_code,
-    reason = "until another sound than the main one can be played"
-)]
 pub const SOUND_LANGUAGE: &str = "playback.sound_language";
 pub const SUBTITLE_LANGUAGE: &str = "playback.subtitle_language";
 
@@ -33,13 +29,6 @@ pub async fn language(
 }
 
 /// The sound for someone who wants to hear this language. A commentary only when there is nothing else.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "until another sound than the main one can be played"
-    )
-)]
 pub fn sound<'a>(tracks: &'a Tracks, wanted: Option<&str>) -> Option<&'a Audio> {
     // The smallest is the best, and the first of those.
     tracks.audio.iter().min_by_key(|sound| {
