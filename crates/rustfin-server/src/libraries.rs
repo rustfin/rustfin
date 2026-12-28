@@ -5,6 +5,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use axum::{
@@ -26,7 +27,7 @@ use crate::{
         QueryErrors,
     },
     db, jobs, pictures,
-    scan::{self, Look},
+    scan::{self, Look, ask_disk},
     sessions::{Admin, ConfirmedAdmin, OrKey, SignedIn},
     tmdb,
 };
@@ -34,6 +35,8 @@ use crate::{
 const MOST_FOLDERS: usize = 20;
 /// How many folders one answer of `listServerFolders` has at most.
 const MOST_SHOWN: usize = 1000;
+/// How long someone waits for a disk before the list of folders opens at `/`.
+const LONGEST_LOOK: Duration = Duration::from_secs(3);
 
 pub fn routes() -> OpenApiRouter<App> {
     OpenApiRouter::new()
@@ -46,11 +49,11 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(server_folders))
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, sqlx::Type, ToSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, sqlx::Type, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(rename_all = "snake_case")]
 #[schema(as = LibraryKind)]
-enum Kind {
+pub enum Kind {
     Films,
     Series,
 }
@@ -93,7 +96,10 @@ struct LibraryDetails {
     folders: Vec<LibraryFolder>,
     /// How many films people can see in it.
     films: i64,
-    /// How many of those TMDB was asked about and gave no information.
+    /// How many series, and how many episodes and other videos in them.
+    series: i64,
+    episodes: i64,
+    /// How many of the films and series TMDB was asked about and gave no information.
     unmatched: i64,
     /// How many files the server can't read.
     broken: i64,
@@ -108,7 +114,7 @@ struct LibraryDetails {
 struct LibraryFolder {
     path: String,
     state: FolderState,
-    /// How many films' files are in it, as of the last look.
+    /// How many files of films and episodes are in it, as of the last look.
     files: i64,
 }
 
@@ -136,8 +142,10 @@ async fn details(_by: Admin, State(app): State<App>) -> Result<Json<Vec<LibraryD
     let mut db = app.db.begin().await?;
     let mut all: Vec<LibraryDetails> = sqlx::query_as(
         "SELECT id, name, kind, looked_at,
-             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL) AS films,
-             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND kind = 'film') AS films,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND kind = 'series') AS series,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND kind = 'episode') AS episodes,
+             (SELECT count(*) FROM titles WHERE library_id = l.id AND missing_since IS NULL AND series_id IS NULL
                  AND match <> 'matched' AND tmdb_at IS NOT NULL) AS unmatched,
              (SELECT count(*) FROM files WHERE library_id = l.id AND missing_since IS NULL
                  AND broken IS NOT NULL) AS broken
@@ -170,7 +178,7 @@ struct NewLibrary {
     folders: Vec<String>,
 }
 
-/// Add a library, and look for films in its folders. For admins, after their own password.
+/// Add a library, and look for films or series in its folders. For admins, after their own password.
 ///
 /// When a folder is refused, `names` says which. A link is followed once, now: the library has the folder it
 /// leads to.
@@ -229,8 +237,8 @@ struct LibraryChange {
 /// Change the name or the folders of a library. With folders, the server looks through it again. For admins,
 /// after their own password.
 ///
-/// A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
-/// does the film, with what is known about it.
+/// A film or an episode that is only in a folder that is taken out disappears. If that folder comes back within 90
+/// days, so does the film, with what is known about it.
 #[utoipa::path(
     patch,
     path = "/libraries/{id}",
@@ -329,7 +337,7 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Look for new, changed and missing films. For admins.
+/// Look for new, changed and missing films and episodes. For admins.
 ///
 /// The server also does this every hour. It looks through all libraries, one after another, and one that
 /// hasn't changed takes a moment. When an admin asks, it also tries the files again that FFmpeg couldn't
@@ -365,8 +373,8 @@ struct FolderOfLibrary {
     path: String,
 }
 
-/// Let the server read a folder that came with a backup, and look for films in it. For admins, after their own
-/// password.
+/// Let the server read a folder that came with a backup, and look for films or series in it. For admins, after their
+/// own password.
 ///
 /// A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.
 #[utoipa::path(
@@ -445,11 +453,11 @@ fn no_folder() -> Failure {
     Failure::from(ErrorCode::NotFound).message("There is no such folder in this library.")
 }
 
-/// Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own
-/// password.
+/// Say that a folder that counts as offline really is empty: its films or episodes are gone. For admins, after their
+/// own password.
 ///
 /// A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by
-/// itself. If the films come back within 90 days, what is known about them is still there.
+/// itself. If they come back within 90 days, what is known about them is still there.
 #[utoipa::path(
     post,
     path = "/libraries/{id}/empty-folder",
@@ -457,7 +465,7 @@ fn no_folder() -> Failure {
     params(("id" = String, Path)),
     request_body = FolderOfLibrary,
     responses(
-        (status = 204, description = "Its films are gone"),
+        (status = 204, description = "What was in it is gone"),
         (status = 404, description = "No such library, or it has no such folder", body = ApiError),
         (status = 409, description = "The folder isn't offline", body = ApiError),
         GuardErrors,
@@ -520,7 +528,8 @@ async fn empty_folder(
 #[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 struct Where {
-    /// The full path of a folder. Without it: `/`.
+    /// The full path of a folder. Without it: the one around the folder of the newest library, because others are most
+    /// often beside it, or `/` when there is none that can be read right now.
     path: Option<String>,
 }
 
@@ -556,8 +565,14 @@ struct ServerFolder {
 )]
 async fn server_folders(
     _by: ConfirmedAdmin,
+    State(app): State<App>,
     Query(wanted): Query<Where>,
 ) -> Result<Json<ServerFolder>, Failure> {
+    if wanted.path.is_none()
+        && let Some(folder) = beside_the_others(&app).await?
+    {
+        return Ok(Json(folder));
+    }
     let path = PathBuf::from(wanted.path.unwrap_or_else(|| "/".to_owned()));
     if !path.is_absolute() {
         return Err(wrong_input(NOT_FULL));
@@ -568,6 +583,25 @@ async fn server_folders(
         Failure::from(ErrorCode::NotFound)
             .message("There is no such folder on the server, or the server may not see it.")
     })
+}
+
+/// The folder around that of the newest library. None: there is no library, or that can't be read right now.
+async fn beside_the_others(app: &App) -> sqlx::Result<Option<ServerFolder>> {
+    let newest: Option<String> = sqlx::query_scalar(
+        "SELECT f.path FROM library_folders f JOIN libraries l ON l.id = f.library_id
+         WHERE f.confirmed AND f.offline_since IS NULL ORDER BY l.rowid DESC, f.path LIMIT 1",
+    )
+    .fetch_optional(&app.db)
+    .await?;
+    let Some(newest) = newest else {
+        return Ok(None);
+    };
+    let around = Path::new(&newest).parent().map(Path::to_owned);
+    // A disk that went away since must not keep the list from opening.
+    let read = || spawn_blocking(move || read_folder(&around?));
+    let folder = ask_disk(&newest, LONGEST_LOOK, read).await;
+    let folder = folder.and_then(Result::ok).flatten();
+    Ok(folder.filter(|folder| folder.is_readable))
 }
 
 fn read_folder(path: &Path) -> Option<ServerFolder> {
@@ -596,7 +630,7 @@ fn read_folder(path: &Path) -> Option<ServerFolder> {
     })
 }
 
-/// Nobody keeps films in these, and they would hide the few that count. Not `run`: some desktops put disks there.
+/// Nobody keeps films or series in these, and they would hide the few that count. Not `run`: some desktops put disks there.
 fn is_of_system(name: &str) -> bool {
     #[rustfmt::skip]
     const THEIRS: [&str; 17] = [
@@ -903,7 +937,7 @@ mod tests {
             json!([{
                 "id": library, "name": "Movies", "kind": "films",
                 "folders": [folder(&first, "ready", 2), folder(&second, "ready", 0)],
-                "films": 2, "unmatched": 1, "broken": 1,
+                "films": 2, "series": 0, "episodes": 0, "unmatched": 1, "broken": 1,
                 "looking": {"found": 3, "done": 2}, "looked_at": null
             }])
         );
@@ -1109,6 +1143,19 @@ mod tests {
                 "{wrong}"
             );
         }
+        // Beside the newest library, as long as that is there.
+        let begins = async || {
+            let answer = server.ask(&admin, "GET /v1/server-folders", Value::Null);
+            answer.await.body["path"].clone()
+        };
+        server.add_library(&admin, "Films").await;
+        assert_eq!(begins().await, json!(media));
+        let new = json!({"name": "Series", "kind": "series", "folders": [media.join("c/deeper")]});
+        let added = server.ask(&admin, "POST /v1/libraries", new).await;
+        assert_eq!(added.status, 201);
+        assert_eq!(begins().await, json!(media.join("c")));
+        fs::remove_dir_all(media.join("c")).unwrap();
+        assert_eq!(begins().await, "/");
         for n in 0..1001 {
             fs::create_dir(media.join(format!("b/{n:04}"))).unwrap();
         }

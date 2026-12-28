@@ -1,6 +1,6 @@
-<!-- Shows the screen +page.ts names. A new one for another film: it only knows the one it began with. -->
+<!-- Shows the screen +page.ts names. The same one for another film: it goes on with the next episode in its player. -->
 <script lang="ts">
-  let { data, params } = $props();
+  let { data } = $props();
 </script>
 
-{#key params.id}<data.Screen />{/key}
+<data.Screen />

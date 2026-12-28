@@ -1,8 +1,8 @@
-<!-- One film on the wall, or in the row above it: its poster, or its name on a plain tile, and a word about it below. -->
+<!-- A film, series or episode on the wall, or in the row above it: its poster, or its name on a plain tile, and a word about it below. -->
 <script lang="ts">
   import type { StartedTitle, TitleInList } from "@rustfin/toolkit";
   import { m } from "#messages";
-  import { lengthOf, partOf, STATES } from "./words.ts";
+  import { lengthOf, nameOf, partOf, placeIn, STATES, yearsOf } from "./words.ts";
 
   type Props = {
     title: TitleInList;
@@ -23,13 +23,22 @@
   let broken = $state<string>();
   let poster = $derived(title.poster === broken ? undefined : title.poster);
   let away = $derived(STATES[title.can_play]?.());
-  let length = $derived(progress?.duration_ms);
+  let series = $derived(title.in_series);
+  /** In the row it stands for its series. */
+  let isSeries = $derived(progress && series);
+  let name = $derived(isSeries ? series!.series_name : nameOf(title));
+  /** None for an episode that they haven't begun: it comes after the last one they saw. */
+  let length = $derived(progress?.position_ms ? progress.duration_ms : undefined);
   let left = $derived(
     progress && length && m.film_left({ time: lengthOf(length - progress.position_ms) }),
   );
-  let about = $derived([partOf(title), away ?? (left || title.year)].filter(Boolean).join(" · "));
-  /** The film's page says why one can't be played. */
-  let address = $derived(`/${progress && !away ? "play" : "film"}/${title.id}`);
+  let about = $derived(away ?? (left || yearsOf(title)));
+  /** The page of the film or the series says why one can't be played. */
+  let address = $derived.by(() => {
+    if (progress && !away) return `/play/${title.id}`;
+    if (series) return `/series/${series.series_id}?episode=${title.id}`;
+    return `/${title.kind}/${title.id}`;
+  });
 </script>
 
 <li aria-posinset={place} aria-setsize={count}>
@@ -47,7 +56,7 @@
           onerror={() => (broken = title.poster ?? undefined)}
         />
       {:else}
-        <span class="plain" aria-hidden="true"><span>{title.name}</span></span>
+        <span class="plain" aria-hidden="true"><span>{series?.series_name ?? name}</span></span>
       {/if}
       {#if progress && length}
         <!-- The words below say it too. -->
@@ -56,9 +65,17 @@
         </span>
       {/if}
     </span>
-    <span class="words">
-      <span class="name">{title.name}</span>
-      <span class="about">{about}</span>
+    <span class={{ words: true, isSeries }}>
+      <span class="name">{name}</span>
+      {#if isSeries}
+        <span class="about">{placeIn(series!) ?? title.name}</span>
+        <span class="about">{about}</span>
+      {:else if series}
+        <!-- A long name leaves room for the number. -->
+        <span class="about of"><span>{series.series_name}</span><span>{placeIn(series)}</span></span>
+      {:else}
+        <span class="about">{[partOf(title), about].filter(Boolean).join(" · ")}</span>
+      {/if}
     </span>
   </a>
 </li>
@@ -160,6 +177,30 @@
     color: var(--rf-quiet);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* It has a line more below its name. */
+  .isSeries .name {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+
+  .of {
+    display: flex;
+  }
+
+  .of span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .of span + span:not(:empty) {
+    flex: none;
+
+    &::before {
+      white-space: pre;
+      content: " · ";
+    }
   }
 
   /* Not a plain one: its name has to stay readable. */

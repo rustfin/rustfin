@@ -8,17 +8,17 @@
 import type { TitleInList } from './titleInList';
 
 /**
- * A film you can carry on with.
+ * A film or an episode you can carry on with.
  */
 export interface StartedTitle {
-  /** When you were there, in milliseconds since 1970. */
+  /** When you last watched it, or its series, in milliseconds since 1970. */
   changed_at: number;
   /**
-     * How long the film is, in milliseconds. None: its file doesn't say.
+     * How long it is, in milliseconds. None: its file doesn't say.
      * @nullable
      */
   duration_ms?: number | null;
-  /** Where you are, in milliseconds. */
+  /** Where you are, in milliseconds. 0: at the start of an episode that comes after the last one you saw. */
   position_ms: number;
   title: TitleInList;
 }

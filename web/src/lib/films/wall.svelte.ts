@@ -1,5 +1,5 @@
-// The films on the wall and where someone was in them. It outlives the screen, so the way back from a film is short.
-import { background, type TitleInList } from "@rustfin/toolkit";
+// The films and series on the wall and where someone was in them. It outlives the screen, so the way back from a film is short.
+import { background, type TitleInList, type TitleKind } from "@rustfin/toolkit";
 import { type Problem, refusalOf } from "../problem.ts";
 import { ask, forgetWithThem } from "../session.svelte.ts";
 
@@ -24,6 +24,10 @@ class Wall {
   problem = $state.raw<Problem>();
   /** What these were found with. The next search has its own films only once they are here. */
   search = $state.raw("");
+  /** Which of films and series they are. None: a search has both, and episodes too. */
+  kind = $state.raw<TitleKind>();
+  /** Which of films and series this person has at all. None: nobody knows yet. */
+  kinds = $state.raw<readonly TitleKind[]>();
 
   /** The first film in sight, and how far the page was scrolled past its top. None: the page was at its start. */
   place: { id: string; past: number } | undefined;
@@ -34,6 +38,7 @@ class Wall {
   rowHeight = $state(0);
 
   #search = "";
+  #kind: TitleKind | undefined;
   /** None: nobody looked at them yet. */
   #version: number | undefined;
   #turn = 0;
@@ -50,6 +55,7 @@ class Wall {
     this.#isBusy = this.#isOld = false;
     this.#notBefore = 0;
     this.#version = this.place = this.opened = undefined;
+    this.kinds = undefined;
     this.#clear();
   }
 
@@ -58,12 +64,18 @@ class Wall {
     this.next = this.problem = undefined;
   }
 
-  /** Shows these films, but not before `first` is there: the row above them would push them down. */
-  open(search: string, version: number, first?: Promise<void>) {
-    if (this.#version !== undefined && search === this.#search) return this.follow(version);
+  /**
+   * Shows what was found, or everything of this kind. But not before `first` is there: the row above them would push
+   * them down.
+   */
+  open(search: string, kind: TitleKind, version: number, first?: Promise<void>) {
+    const wanted = search ? undefined : kind;
+    if (this.#version !== undefined && search === this.#search && wanted === this.#kind)
+      return this.follow(version);
     // Until the answer comes nobody knows whether there are any.
     if (!this.titles.length) this.#clear();
     this.#search = search;
+    this.#kind = wanted;
     this.#version = version;
     this.place = this.opened = undefined;
     void this.#load({ count: FIRST_PAGE, isFresh: true, first });
@@ -104,22 +116,36 @@ class Wall {
     this.#isBusy = true;
     if (isFresh) this.#isOld = false;
     const search = this.#search;
+    let kind = isFresh ? this.#kind : this.kind;
+    let kinds = this.kinds;
     let titles = isFresh ? [] : this.titles;
     let next = isFresh ? undefined : this.next;
     let pages = 0;
     const problem = await refusalOf(async () => {
-      do {
+      while (true) {
         const limit = titles.length || count > FIRST_PAGE ? LONGEST_PAGE : FIRST_PAGE;
         const page = await ask((client) =>
-          client.listTitles({ search, limit, ...(next && { after: next }) }, options),
+          client.listTitles(
+            { search, limit, ...(kind && { kind }), ...(next && { after: next }) },
+            options,
+          ),
         );
         if (turn !== this.#turn) return;
         pages += 1;
+        kinds = page.kinds;
+        // They only have the other one, and then that is what the wall shows.
+        if (kind && kinds.length && !kinds.includes(kind)) {
+          [kind] = kinds;
+          titles = [];
+          next = undefined;
+          continue;
+        }
         // One that got another name in the meantime can come twice.
         const known = new Set(titles.map((title) => title.id));
         titles = [...titles, ...page.titles.filter((title) => !known.has(title.id))];
         next = page.next ?? null;
-      } while (next && titles.length < count);
+        if (!next || titles.length >= count) break;
+      }
     });
     await first;
     if (turn !== this.#turn) return;
@@ -129,8 +155,10 @@ class Wall {
     // What is on the screen stays there while the server is away.
     if (problem && options && problem.code === "no_answer") return;
     this.problem = problem;
-    const isSame = search === this.search;
+    const isSame = search === this.search && kind === this.kind;
     this.search = search;
+    this.kind = kind;
+    this.kinds = kinds;
     if (problem && isSame && (!isFresh || problem.code === "no_answer")) return;
     this.titles = titles;
     this.next = problem ? null : next;

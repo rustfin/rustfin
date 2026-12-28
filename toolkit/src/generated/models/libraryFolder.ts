@@ -8,7 +8,7 @@
 import type { FolderState } from './folderState';
 
 export interface LibraryFolder {
-  /** How many films' files are in it, as of the last look. */
+  /** How many files of films and episodes are in it, as of the last look. */
   files: number;
   path: string;
   state: FolderState;

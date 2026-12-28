@@ -1011,7 +1011,7 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
                 folders = sqlx::query_as(confirmed).fetch_all(&mut *old).await?;
                 let all = "SELECT json_group_array(json_array(id, library_id, key, age_rating,
                      (SELECT iif(count(DISTINCT tmdb_id) = 1, max(tmdb_id), NULL) FROM files WHERE title_id = titles.id)))
-                     FROM titles";
+                     FROM titles WHERE series_id IS NULL";
                 ratings = sqlx::query_scalar(all).fetch_one(&mut *old).await?;
                 old.rollback().await?;
                 db.close().await;
@@ -1035,7 +1035,8 @@ async fn apply_ready(settings: &Settings, work: &Path) -> Result<Swap> {
     narrow_ratings(&mut change, &ratings).await?;
     // No backup has the pictures, and a rating can be missing now. The jobs have to get them again.
     sqlx::query(
-        "UPDATE titles SET poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL, tmdb_at = NULL",
+        "UPDATE titles SET poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL,
+             still = NULL, still_from = NULL, tmdb_at = NULL",
     )
     .execute(&mut *change)
     .await?;
@@ -1078,7 +1079,7 @@ async fn confirm_folders(
 
 /// Gives each title that this machine had only the age rating that both sides allow: none, so that nobody with a
 /// rating cap sees it, if either has none, or else the higher one. `before` has the ID, library, key and rating of
-/// every title here, and the ID at TMDb if the names of its files say one, as JSON.
+/// every film and series here, and the ID at TMDb if the names of its files say one, as JSON.
 async fn narrow_ratings(db: &mut SqliteConnection, before: &str) -> sqlx::Result<()> {
     for query in [
         "UPDATE titles SET age_rating = max(age_rating, was.rating)
@@ -1090,7 +1091,7 @@ async fn narrow_ratings(db: &mut SqliteConnection, before: &str) -> sqlx::Result
                  value ->> 4 AS told FROM json_each(?)),
              again AS (SELECT t.id, iif(count(*) = count(was.rating), max(was.rating), NULL) AS rating
                  FROM titles t JOIN was ON was.library = t.library_id AND was.key = t.key
-                 WHERE (t.id, t.key) NOT IN (SELECT id, key FROM was)
+                 WHERE t.series_id IS NULL AND (t.id, t.key) NOT IN (SELECT id, key FROM was)
                      AND (was.told <> (SELECT iif(count(DISTINCT tmdb_id) = 1, max(tmdb_id), NULL) FROM files
                          WHERE title_id = t.id)) IS NOT TRUE
                  GROUP BY t.id)
@@ -2325,7 +2326,7 @@ mod tests {
         let films = &full.ids["films"];
         server.add_title(films, "film", None, b"film").await;
         for add in [
-            "INSERT INTO progress SELECT id, 'film', 60000, 0, 1 FROM accounts WHERE name = 'sam'",
+            "INSERT INTO progress SELECT id, 'film', 60000, 0, 1, 1 FROM accounts WHERE name = 'sam'",
             "INSERT INTO subtitle_files SELECT 'beside', id, path || '.srt', 1, 1, 'en', NULL, 0, 0 FROM files",
         ] {
             sqlx::query(add).execute(&server.app.db).await.unwrap();

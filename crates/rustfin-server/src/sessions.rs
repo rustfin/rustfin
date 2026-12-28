@@ -848,7 +848,7 @@ mod tests {
         "POST /v1/outside-access/check/answer",
     ];
     /// Everyone who is signed in may call these. Everything else is for admins.
-    const FOR_EVERYONE: [&str; 27] = [
+    const FOR_EVERYONE: [&str; 29] = [
         "GET /v1/live",
         "GET /v1/me",
         "POST /v1/me/password",
@@ -860,8 +860,10 @@ mod tests {
         "GET /v1/libraries",
         "GET /v1/titles",
         "GET /v1/titles/{id}",
+        "GET /v1/titles/{id}/episodes",
         "GET /v1/titles/{id}/poster/{version}",
         "GET /v1/titles/{id}/backdrop/{version}",
+        "GET /v1/titles/{id}/still/{version}",
         "GET /v1/me/settings",
         "PATCH /v1/me/settings",
         "GET /v1/me/api-keys",
@@ -893,19 +895,22 @@ mod tests {
     /// These work without the switch number, and for a household also while nobody is picked.
     const FROM_ANY_SCREEN: [&str; 2] = ["GET /v1/me", "POST /v1/sign-out"];
     /// These work without the switch number too, but not while nobody is picked: they are for pictures in a page.
-    const PICTURES: [&str; 2] = [
+    const PICTURES: [&str; 3] = [
         "GET /v1/titles/{id}/poster/{version}",
         "GET /v1/titles/{id}/backdrop/{version}",
+        "GET /v1/titles/{id}/still/{version}",
     ];
     /// An API key may call these, and nothing else.
-    const FOR_KEYS: [&str; 24] = [
+    const FOR_KEYS: [&str; 26] = [
         "GET /v1/live",
         "GET /v1/me",
         "GET /v1/libraries",
         "GET /v1/titles",
         "GET /v1/titles/{id}",
+        "GET /v1/titles/{id}/episodes",
         "GET /v1/titles/{id}/poster/{version}",
         "GET /v1/titles/{id}/backdrop/{version}",
+        "GET /v1/titles/{id}/still/{version}",
         "GET /v1/me/settings",
         "PATCH /v1/me/settings",
         "GET /v1/jobs",

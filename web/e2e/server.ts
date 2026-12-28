@@ -50,6 +50,17 @@ export type Film = {
   backdrop?: string;
 };
 
+/** An episode for `Server.addSeries`. */
+export type Episode = Pick<Film, "seconds" | "file" | "description"> & {
+  /** Its picture. */
+  still?: string;
+};
+
+/** What would come from TMDb about a series. */
+export type AboutSeries = Pick<Film, "year" | "age" | "description" | "poster" | "backdrop"> & {
+  lastYear?: number;
+};
+
 const HAVE_PICTURES = `SELECT count(*) AS count FROM titles
   WHERE library_id = ? AND poster IS NOT NULL AND backdrop IS NOT NULL`;
 
@@ -282,6 +293,65 @@ export class Server {
     return ids;
   }
 
+  /**
+   * Adds a library with these episodes, called as `Comet/Season 1/Comet S01E02 - Its name.mp4`, and returns the IDs:
+   * of an episode by that, of a season by `Comet/Season 1`, and of a series by `Comet`. A video without a number is
+   * one of the "Other videos". `about` is by the name of a series.
+   */
+  async addSeries(
+    app: Client,
+    library: string,
+    episodes: Record<string, Episode>,
+    about: Record<string, AboutSeries> = {},
+  ) {
+    const folder = this.#newFolder();
+    for (const [name, episode] of Object.entries(episodes)) {
+      const path = join(folder, name);
+      mkdirSync(join(path, ".."), { recursive: true });
+      copyFileSync(episode.file ?? this.#video(episode.seconds ?? 8), path);
+      utimesSync(path, 1_600_000_000, 1_600_000_000);
+    }
+    const added = await app.addLibrary({ name: library, kind: "series", folders: [folder] });
+    if (added.status !== 201) throw new Error(`refused: ${added.data.error}`);
+    const { id } = added.data;
+    // With their pictures, or one that is on its way would take the place of those below.
+    const isDone = `SELECT (SELECT count(*) FROM files JOIN titles ON titles.id = title_id
+        WHERE files.library_id = ?1 AND still IS NOT NULL) AS episodes,
+      (SELECT count(*) FROM titles WHERE library_id = ?1 AND kind = 'series' AND backdrop IS NULL) AS waiting`;
+    await expect
+      .poll(() => this.change((db) => db.query(isDone).get(id)), { timeout: 60_000 })
+      .toEqual({ episodes: Object.keys(episodes).length, waiting: 0 });
+
+    const ids: Record<string, string> = {};
+    this.change((db) => {
+      const find = db.query<{ episode: string; season: string; series: string }, [string, string]>(
+        `SELECT e.id AS episode, s.id AS season, e.series_id AS series
+         FROM files f JOIN titles e ON e.id = f.title_id
+         JOIN titles s ON s.series_id = e.series_id AND s.kind = 'season' AND s.season IS e.season
+         WHERE f.library_id = ? AND f.path = ?`,
+      );
+      for (const [path, { description = null }] of Object.entries(episodes)) {
+        const found = find.get(id, join(folder, path))!;
+        ids[path] = found.episode;
+        ids[path.split("/")[0]!] = found.series;
+        ids[path.split("/").slice(0, 2).join("/")] = found.season;
+        db.run("UPDATE titles SET description = ? WHERE id = ?", [description, found.episode]);
+      }
+      const know = db.prepare(
+        "UPDATE titles SET year = ?, last_year = ?, age_rating = ?, description = ? WHERE id = ?",
+      );
+      for (const [series, is] of Object.entries(about))
+        know.run(is.year ?? null, is.lastYear ?? null, is.age ?? null, is.description ?? null, ids[series]!);
+    });
+    for (const [path, { still }] of Object.entries(episodes))
+      if (still) this.#addPicture(ids[path]!, "still", still, [300]);
+    for (const [series, { poster, backdrop }] of Object.entries(about)) {
+      if (poster) this.#addPicture(ids[series]!, "poster", poster, [342, 780]);
+      if (backdrop) this.#addPicture(ids[series]!, "backdrop", backdrop, [1280]);
+    }
+    return ids;
+  }
+
   /** Makes each one once. */
   #video(seconds: number) {
     const path = join(this.#folder, `${seconds}.mp4`);
@@ -294,7 +364,7 @@ export class Server {
     return path;
   }
 
-  #addPicture(id: string, name: "poster" | "backdrop", from: string, widths: number[]) {
+  #addPicture(id: string, name: "poster" | "backdrop" | "still", from: string, widths: number[]) {
     const folder = join(this.#folder, "cache/pictures", id);
     mkdirSync(folder, { recursive: true });
     const shape = name === "poster" ? "3/2" : "9/16";
@@ -398,7 +468,8 @@ export class Server {
     const db = new Database(join(this.#folder, "config/rustfin.db"));
     db.run("PRAGMA busy_timeout = 5000");
     try {
-      return db.transaction(() => work(db))();
+      // It waits for its turn first: one that reads and then writes is refused at once when the server wrote in between.
+      return db.transaction(() => work(db)).immediate();
     } finally {
       db.close();
     }
@@ -518,7 +589,7 @@ export async function reachedByArrows(page: Page) {
 }
 
 /** Holds back every answer from this address until the returned function is called. */
-export async function hold(page: Page, address: string) {
+export async function hold(page: Page, address: string | RegExp) {
   let free = () => {};
   const held = new Promise<void>((resolve) => (free = resolve));
   await page.route(address, async (route) => {

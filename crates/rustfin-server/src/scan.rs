@@ -1,4 +1,4 @@
-//! Looking through the libraries for films: what is new, changed, moved and gone.
+//! Looking through the libraries for films and episodes: what is new, changed, moved and gone.
 
 use std::{
     borrow::Cow,
@@ -27,7 +27,10 @@ use utoipa::ToSchema;
 use crate::{
     api::App,
     clock::{DAY, SECOND},
-    db, jobs,
+    db,
+    episodes::{self, Episode, Place},
+    group_series, jobs,
+    libraries::Kind,
     names::{self, Beside, Name},
     pictures,
     probe::{self, Broken, Inside, look_into},
@@ -39,7 +42,7 @@ use crate::{
 /// The job, for `jobs::want`.
 pub const JOB: &str = "look through the libraries";
 
-/// How long a film is kept whose files are gone, with what is known about it.
+/// How long a film or an episode is kept whose files are gone, with what is known about it.
 const KEPT_FOR: i64 = 90 * DAY;
 /// How many files are looked into at once.
 const AT_ONCE: usize = 4;
@@ -55,14 +58,14 @@ const AGAIN_AFTER: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 
 /// How much of each end of a file its fingerprint is made from.
 const END: u64 = 64 * 1024;
 
-/// What a film's file is called. The formats inside are in `FORMATS` in `ffmpeg.rs`.
+/// What the file of a film or an episode is called. The formats inside are in `FORMATS` in `ffmpeg.rs`.
 const ENDINGS: [&str; 28] = [
     "3g2", "3gp", "asf", "avi", "divx", "dv", "f4v", "flv", "m2ts", "m4v", "mk3d", "mkv", "mov",
     "mp4", "mpeg", "mpg", "mts", "mxf", "ogm", "ogv", "rm", "rmvb", "ts", "vob", "webm", "wmv",
     "wtv", "xvid",
 ];
-/// Folders that hold no films, in lower case. The last two are copies of discs: a film there is in many pieces,
-/// which play in an order that only a disc player knows.
+/// Folders that hold no films or episodes, in lower case. The last two are copies of discs: a film there is in many
+/// pieces, which play in an order that only a disc player knows.
 const SKIPPED: [&str; 7] = [
     "@eadir",
     "#recycle",
@@ -77,7 +80,7 @@ const SKIPPED: [&str; 7] = [
 #[derive(Clone, Copy, Debug, Default, Serialize, ToSchema)]
 #[schema(as = LibraryLook)]
 pub struct Look {
-    /// How many films' files were found so far.
+    /// How many files of films and episodes were found so far.
     pub found: u64,
     /// How many of those are done.
     pub done: u64,
@@ -118,11 +121,9 @@ impl Drop for Progress {
 
 /// One library after another. The job.
 pub async fn look_through_all(app: App) -> Result<()> {
-    // Nothing fills a library for series yet.
-    let libraries: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM libraries WHERE kind = 'films' ORDER BY rowid")
-            .fetch_all(&app.db)
-            .await?;
+    let libraries: Vec<String> = sqlx::query_scalar("SELECT id FROM libraries ORDER BY rowid")
+        .fetch_all(&app.db)
+        .await?;
     let mut all = Ok(());
     let mut is_unsettled = false;
     for library in libraries {
@@ -161,9 +162,23 @@ struct Known {
     #[sqlx(flatten)]
     name: Name,
     key: String,
+    #[sqlx(flatten)]
+    of: InSeries,
 }
 
-/// A film's file as it is in the folder.
+/// What the name of an episode's file says beside its series. All none: it is a film's. Then `Name` is the film's too, and
+/// not the one of the series.
+#[derive(Clone, Default, FromRow, PartialEq)]
+pub struct InSeries {
+    /// The same for all files of the series.
+    pub series_key: Option<String>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub last_episode: Option<u32>,
+    pub episode_name: Option<String>,
+}
+
+/// The file of a film or an episode as it is in the folder.
 #[derive(Clone)]
 struct Found {
     folder: String,
@@ -172,6 +187,7 @@ struct Found {
     modified_at: i64,
     name: Name,
     key: String,
+    of: InSeries,
 }
 
 /// Libraries in which `group` has nothing to do until a file changes. Not in the database, so that it is called once
@@ -181,6 +197,10 @@ pub static GROUPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Looks through one library, and saves what is new, changed and gone. Only `look_through_all` calls it, so
 /// there are never two at once. Returns whether some file may still change, so that another look is needed soon.
 async fn look(app: &App, library: &str) -> Result<bool> {
+    let Some(kind) = kind_of(&mut *app.db.acquire().await?, library).await? else {
+        // An admin has removed it since.
+        return Ok(false);
+    };
     let progress = Progress::start(app, library);
     app.live.libraries_changed();
     let folders: Vec<String> = sqlx::query_scalar(
@@ -197,7 +217,8 @@ async fn look(app: &App, library: &str) -> Result<bool> {
     let known: Vec<Known> = sqlx::query_as(
         "SELECT f.id, f.folder, f.path, f.size, f.modified_at, f.fingerprint,
              f.broken, f.tracks IS NOT NULL OR ifnull(f.broken_by = ?, 0) AS is_looked_into,
-             f.missing_since IS NOT NULL AS is_missing, f.name, f.year, f.part, f.tmdb_id, f.key
+             f.missing_since IS NOT NULL AS is_missing, f.name, f.year, f.part, f.tmdb_id, f.key,
+             f.series_key, f.season, f.episode, f.last_episode, f.episode_name
          FROM files f WHERE f.library_id = ?",
     )
     .bind(app.ffmpeg.id())
@@ -206,7 +227,7 @@ async fn look(app: &App, library: &str) -> Result<bool> {
     .await?;
     let has_ffmpeg = app.ffmpeg.is_found();
     let (plan, known) =
-        spawn_blocking(move || (Plan::new(walks, &known, has_ffmpeg), known)).await?;
+        spawn_blocking(move || (Plan::new(kind, walks, &known, has_ffmpeg), known)).await?;
     let grouped = || GROUPED.lock().expect("no panic while locked");
     let is_grouped = grouped().iter().any(|is| is == library);
     // Until the end, because an error can come first.
@@ -222,6 +243,12 @@ async fn look(app: &App, library: &str) -> Result<bool> {
     finish(app, library, &plan, has_news).await?;
     grouped().push(library.to_owned());
     Ok(is_unsettled)
+}
+
+/// None: there is no such library.
+pub async fn kind_of(db: &mut SqliteConnection, library: &str) -> sqlx::Result<Option<Kind>> {
+    let kind = sqlx::query_scalar("SELECT kind FROM libraries WHERE id = ?");
+    kind.bind(library).fetch_optional(db).await
 }
 
 /// What has to be done about a library, from what is in its folders and what is known.
@@ -273,7 +300,12 @@ enum State {
 }
 
 impl Plan {
-    fn new(walks: Vec<(String, Option<Walk>)>, known: &[Known], has_ffmpeg: bool) -> Self {
+    fn new(
+        kind: Kind,
+        walks: Vec<(String, Option<Walk>)>,
+        known: &[Known],
+        has_ffmpeg: bool,
+    ) -> Self {
         let this_year = OffsetDateTime::now_utc().year();
         let by_path: HashMap<&str, usize> = known
             .iter()
@@ -310,9 +342,11 @@ impl Plan {
                 files.iter().map(below).map(Path::new).collect()
             }
             let paths = below(&walk.files, &folder);
-            let names = names::read(&paths, this_year);
-            let videos: Vec<_> = paths.into_iter().zip(names).collect();
-            let beside = names::subtitles(&below(&walk.subtitles, &folder), &videos, this_year);
+            let subtitles = below(&walk.subtitles, &folder);
+            let (names, beside) = match kind {
+                Kind::Films => read_films(paths, &subtitles, this_year),
+                Kind::Series => read_episodes(paths, &subtitles, &folder, this_year),
+            };
             for (file, (belongs, says)) in walk.subtitles.iter().zip(beside) {
                 for at in belongs {
                     let video = plan.beside.entry(walk.files[at].path.clone());
@@ -324,16 +358,27 @@ impl Plan {
                     });
                 }
             }
-            let names: Vec<Option<Name>> = videos.into_iter().map(|(_, name)| name).collect();
             for (file, name) in walk.files.into_iter().zip(names) {
                 let Some(name) = name else { continue };
+                let (name, key, of) = match name {
+                    Says::Film(name) => {
+                        let key = key(&name, &file.path);
+                        (name, key, InSeries::default())
+                    }
+                    Says::Episode(episode) => {
+                        let key = episode.key(&file.path);
+                        let (series, of) = in_series(episode);
+                        (series, key, of)
+                    }
+                };
                 let found = Found {
                     folder: folder.clone(),
-                    key: key(&name, &file.path),
+                    key,
                     path: file.path,
                     size: file.size,
                     modified_at: file.modified_at,
                     name,
+                    of,
                 };
                 let at = by_path.get(&*found.path).copied();
                 let id = at.map(|at| known[at].id.clone());
@@ -360,7 +405,7 @@ impl Plan {
                 if known.is_missing || known.folder != found.folder {
                     plan.back.push((known.id.clone(), found.folder.clone()));
                 }
-                if (&known.name, &known.key) != (&found.name, &found.key) {
+                if (&known.name, &known.key, &known.of) != (&found.name, &found.key, &found.of) {
                     plan.renamed.push((known.id.clone(), found));
                 }
             }
@@ -386,6 +431,62 @@ impl Plan {
             .iter()
             .any(|part| Path::new(path).starts_with(part))
     }
+}
+
+/// What the name of a video says.
+enum Says {
+    Film(Name),
+    Episode(Episode),
+}
+
+/// For each video what its name says, and for each file with subtitles the videos it belongs to.
+type Read = (Vec<Option<Says>>, Vec<(Vec<usize>, Beside)>);
+
+fn read_films(paths: Vec<&Path>, subtitles: &[&Path], this_year: i32) -> Read {
+    let names = names::read(&paths, this_year);
+    let videos: Vec<_> = paths.into_iter().zip(names).collect();
+    let beside = names::subtitles(subtitles, &videos, this_year);
+    let names = videos.into_iter().map(|(_, name)| name.map(Says::Film));
+    (names.collect(), beside)
+}
+
+fn read_episodes(paths: Vec<&Path>, subtitles: &[&Path], folder: &str, this_year: i32) -> Read {
+    let root = Path::new(folder).file_name().unwrap_or_default();
+    let episodes = episodes::read(&paths, &root.to_string_lossy(), this_year);
+    let videos: Vec<_> = paths.into_iter().zip(episodes).collect();
+    let beside = episodes::subtitles(subtitles, &videos);
+    let episodes = videos.into_iter().map(|(_, is)| is.map(Says::Episode));
+    (episodes.collect(), beside)
+}
+
+fn in_series(episode: Episode) -> (Name, InSeries) {
+    let Episode {
+        series,
+        place,
+        name,
+    } = episode;
+    let number = |of: fn(&Place) -> u32| place.as_ref().map(of);
+    let of = InSeries {
+        series_key: Some(series_key(&series)),
+        season: number(|place| place.season),
+        episode: number(|place| place.first),
+        last_episode: number(|place| place.last),
+        episode_name: Some(name),
+    };
+    (series, of)
+}
+
+/// What the files of one series have in common, whatever folder they are in.
+fn series_key(name: &Name) -> String {
+    let folded = fold(&name.name);
+    let text = if folded.is_empty() {
+        &name.name
+    } else {
+        &folded
+    };
+    let year = name.year.map(|year| year.to_string()).unwrap_or_default();
+    let id = name.tmdb_id.map(|id| id.to_string()).unwrap_or_default();
+    format!("{text}|{year}|{id}")
 }
 
 /// What groups files into one film. Without a year two films can have the same name, so only the files in one
@@ -1011,8 +1112,20 @@ async fn save_seen(
 }
 
 /// Writes down what the name of a file says now. What is known about its title stays only when it still says what it
-/// said, or what TMDb calls that film: otherwise it can be another film.
+/// said, or what TMDb calls that film: otherwise it can be another film. For a series `group_series.rs` decides that.
 async fn name_file(db: &mut SqliteConnection, file: &str, found: &Found) -> sqlx::Result<()> {
+    let of = &found.of;
+    sqlx::query(
+        "UPDATE files SET series_key = ?, season = ?, episode = ?, last_episode = ?, episode_name = ? WHERE id = ?",
+    )
+    .bind(&of.series_key)
+    .bind(of.season)
+    .bind(of.episode)
+    .bind(of.last_episode)
+    .bind(&of.episode_name)
+    .bind(file)
+    .execute(&mut *db)
+    .await?;
     let Name {
         name,
         year,
@@ -1027,9 +1140,10 @@ async fn name_file(db: &mut SqliteConnection, file: &str, found: &Found) -> sqlx
     .bind(file)
     .fetch_all(&mut *db)
     .await?;
-    let is_same = names
-        .iter()
-        .any(|(is, in_year, of)| fold(is) == fold(name) && (in_year, of) == (year, part));
+    let is_same = of.series_key.is_some()
+        || names
+            .iter()
+            .any(|(is, in_year, of)| fold(is) == fold(name) && (in_year, of) == (year, part));
     sqlx::query(
         "UPDATE files SET name = ?, year = ?, part = ?, tmdb_id = ?, key = ?, known_key = iif(?, known_key, NULL)
          WHERE id = ?",
@@ -1105,6 +1219,8 @@ type Film<'a> = (Cow<'a, str>, Option<i64>);
 ///
 /// `gone`: files that aren't at these paths any more, but can have moved. Their IDs still count until that is known,
 /// but they keep no title from being taken over. Returns whether anything changed, and then asks for what is missing.
+///
+/// Episodes have a rule of their own, in `group_series.rs`.
 // ponytail: it reads all files of the library each time. That takes about a second for 100,000. Read only those with
 // the same keys and titles if a look gets slow because of it.
 pub async fn group(
@@ -1113,6 +1229,9 @@ pub async fn group(
     gone: &Gone,
     now: i64,
 ) -> sqlx::Result<bool> {
+    if kind_of(db, library).await? == Some(Kind::Series) {
+        return group_series::group(db, library, gone, now).await;
+    }
     let mut files: Vec<Filed> = sqlx::query_as(
         "SELECT f.id, f.path, f.name, f.year, f.part, f.tmdb_id, f.key, f.known_key, f.known_id,
              f.missing_since IS NOT NULL AS is_missing, f.title_id, t.added_at, t.missing_since IS NULL AS is_shown,
@@ -1215,7 +1334,7 @@ pub async fn group(
                     && of.title_tmdb_id == film.1)
         });
         if !is_named {
-            name_title(db, &title, first, film.1).await?;
+            name_title(db, &title, &first.name, &first.key, film.1).await?;
             has_changed = true;
         }
         for file in files {
@@ -1265,15 +1384,16 @@ async fn add_title(db: &mut SqliteConnection, library: &str, now: i64) -> sqlx::
 }
 
 /// Gives a title that nothing is known about the name of its file.
-async fn name_title(
+pub async fn name_title(
     db: &mut SqliteConnection,
     id: &str,
-    file: &Filed,
+    name: &Name,
+    key: &str,
     told: Option<i64>,
 ) -> sqlx::Result<()> {
     let Name {
         name, year, part, ..
-    } = &file.name;
+    } = name;
     sqlx::query(
         "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = ?, part = ?, tmdb_id = ?, key = ?
          WHERE id = ?",
@@ -1284,7 +1404,7 @@ async fn name_title(
     .bind(year)
     .bind(part)
     .bind(told)
-    .bind(&file.key)
+    .bind(key)
     .bind(id)
     .execute(db)
     .await
@@ -1293,7 +1413,12 @@ async fn name_title(
 
 /// Whoever watches a file goes on in its new title, also later when it was the last one of the title before. The title
 /// before loses a picture that was from it.
-async fn leave(db: &mut SqliteConnection, file: &str, from: &str, to: &str) -> sqlx::Result<()> {
+pub async fn leave(
+    db: &mut SqliteConnection,
+    file: &str,
+    from: &str,
+    to: &str,
+) -> sqlx::Result<()> {
     let watch = "UPDATE playbacks SET title_id = ? WHERE file_id = ?";
     let watch = sqlx::query(watch).bind(to).bind(file);
     watch.execute(&mut *db).await?;
@@ -1301,6 +1426,7 @@ async fn leave(db: &mut SqliteConnection, file: &str, from: &str, to: &str) -> s
     for picture in [
         "UPDATE titles SET poster = NULL, poster_from = NULL WHERE id = ? AND poster_from = ?",
         "UPDATE titles SET backdrop = NULL, backdrop_from = NULL WHERE id = ? AND backdrop_from = ?",
+        "UPDATE titles SET still = NULL, still_from = NULL WHERE id = ? AND still_from = ?",
     ] {
         let forget = sqlx::query(picture).bind(from).bind(file);
         forget.execute(&mut *db).await?;
@@ -1308,15 +1434,20 @@ async fn leave(db: &mut SqliteConnection, file: &str, from: &str, to: &str) -> s
     Ok(())
 }
 
-/// Forgets everything that is known about a title, because it is or can be another film. Its files keep it only until
-/// `group` is called, which then also gives it a name.
+/// Forgets everything that is known about a title, because it is or can be another film. With a series its seasons and
+/// episodes. Its files keep it only until `group` is called, which then also gives it a name.
 pub async fn forget(db: &mut SqliteConnection, title: &str) -> sqlx::Result<()> {
     for query in [
+        // The picture that an episode has from its own file is right whatever it is called.
         "UPDATE titles SET match = 'none', tmdb_id = NULL, tmdb_at = NULL, tmdb_got_at = NULL, rated_for = NULL,
-             age_rating = NULL, description = NULL, runtime_ms = NULL,
-             poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL
-         WHERE id = ?",
-        "UPDATE files SET known_key = NULL, known_id = NULL WHERE title_id = ?",
+             age_rating = NULL, description = NULL, runtime_ms = NULL, last_year = NULL,
+             poster = NULL, poster_from = NULL, backdrop = NULL, backdrop_from = NULL,
+             still = iif(still_from IS NULL, NULL, still)
+         WHERE id = ?1 OR series_id = ?1",
+        // No file says what a season is called.
+        "UPDATE titles SET name = '', sort_name = '', search_name = '' WHERE series_id = ?1 AND kind = 'season'",
+        "UPDATE files SET known_key = NULL, known_id = NULL
+         WHERE title_id = ?1 OR title_id IN (SELECT id FROM titles WHERE series_id = ?1)",
     ] {
         sqlx::query(query).bind(title).execute(&mut *db).await?;
     }
@@ -1361,6 +1492,7 @@ async fn finish(app: &App, library: &str, plan: &Plan, mut has_news: bool) -> Re
         let forget = sqlx::query(query).bind(library).bind(now - KEPT_FOR);
         forgotten += forget.execute(&mut *db).await?.rows_affected();
     }
+    group_series::remove_empty(&mut db, library).await?;
     sqlx::query("UPDATE libraries SET looked_at = ? WHERE id = ?")
         .bind(now)
         .bind(library)
@@ -1383,7 +1515,7 @@ async fn finish(app: &App, library: &str, plan: &Plan, mut has_news: bool) -> Re
     if forgotten > 0 {
         tracing::info!(
             forgotten,
-            "forgot films and files that were gone for 90 days"
+            "forgot films, episodes and files that were gone for 90 days"
         );
     }
     Ok(())
@@ -1608,11 +1740,6 @@ mod tests {
             .await;
         home.look().await;
         assert!(home.films().await.contains(&"Another name 1979".to_owned()));
-        // Nothing fills a library for series.
-        home.sql("DELETE FROM titles; UPDATE libraries SET kind = 'series'")
-            .await;
-        look_through_all(home.server.app.clone()).await.unwrap();
-        assert_eq!(home.films().await, [""; 0]);
     }
 
     #[tokio::test]
@@ -1753,6 +1880,7 @@ mod tests {
                 modified_at: 0,
                 key: key(&name, ""),
                 name,
+                of: InSeries::default(),
             };
             let mut db = home.server.app.db.acquire().await.unwrap();
             name_file(&mut db, file, &found).await.unwrap();
@@ -1789,8 +1917,10 @@ mod tests {
         const PLACES: &str = "SELECT name || ' ' || position_ms FROM progress JOIN titles ON id = title_id ORDER BY 1";
         home.add("Alien (1979).mkv", b"alien");
         home.look().await;
-        home.sql("INSERT INTO progress SELECT a.id, t.id, 60000, 0, 1 FROM accounts a, titles t")
-            .await;
+        home.sql(
+            "INSERT INTO progress SELECT a.id, t.id, 60000, 0, 1, 1 FROM accounts a, titles t",
+        )
+        .await;
         fs::rename(
             home.path("Alien (1979).mkv"),
             home.path("Aliens (1986).mkv"),
@@ -2037,6 +2167,7 @@ mod tests {
             modified_at: 0,
             name: Name::default(),
             key: String::new(),
+            of: InSeries::default(),
         };
         let looked = look_at(&home.server.app, &home.library, 0, found, None).await;
         assert!(matches!(looked, Looked::CantTell));
@@ -2142,7 +2273,7 @@ mod tests {
         );
 
         // An admin removes the library in the middle of a look.
-        let mut plan = Plan::new(Vec::new(), &[], false);
+        let mut plan = Plan::new(Kind::Films, Vec::new(), &[], false);
         let file = SubtitleFile {
             path: "film.srt".to_owned(),
             size: 1,

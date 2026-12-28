@@ -3,6 +3,8 @@
   import type { Snippet } from "svelte";
   import { page } from "$app/state";
   import { m } from "#messages";
+  import { wall } from "./films/wall.svelte.ts";
+  import { WHAT, whatOf } from "./films/words.ts";
   import Menu from "./Menu.svelte";
   import { refusalOf } from "./problem.ts";
   import { session, signOut } from "./session.svelte.ts";
@@ -35,7 +37,7 @@
       {m.menu()}
       {#if note}<span class="dot"></span><span class="unseen">{m.menu_note()}</span>{/if}
     {/snippet}
-    <a href="/" aria-current={isHere("/")}>{m.films_title()}</a>
+    <a href="/" aria-current={isHere("/")}>{WHAT[whatOf(wall.kinds ?? [])]()}</a>
     {#if isAdmin}
       <a href="/libraries" aria-current={isHere("/libraries")}>
         {m.libraries_title()}

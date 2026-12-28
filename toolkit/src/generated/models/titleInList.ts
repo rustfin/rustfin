@@ -6,13 +6,24 @@
  * OpenAPI spec version: 1
  */
 import type { CanPlay } from './canPlay';
+import type { InSeries } from './inSeries';
+import type { TitleKind } from './titleKind';
 
 /**
  * A title in a list.
  */
 export interface TitleInList {
+  /** For a series, `yes` as long as one of its episodes can be reached. */
   can_play: CanPlay;
   id: string;
+  in_series?: InSeries | null;
+  kind: TitleKind;
+  /**
+     * When a series ended. None: it hasn't, or nobody knows.
+     * @nullable
+     */
+  last_year?: number | null;
+  /** Empty for an episode whose name nobody knows. Then show its number. */
   name: string;
   /**
      * The film comes in parts, and this is the title of one of them. Show it beside the name.
@@ -22,10 +33,18 @@ export interface TitleInList {
   part?: number | null;
   /**
      * What comes after the server's address. Put `?width=342` or `?width=780` behind it. None: there is no
-     * picture.
+     * picture. An episode has that of its series.
      * @nullable
      */
   poster?: string | null;
-  /** @nullable */
+  /**
+     * The picture of an episode, the same way with `?width=300`.
+     * @nullable
+     */
+  still?: string | null;
+  /**
+     * Of a series: when it began.
+     * @nullable
+     */
   year?: number | null;
 }

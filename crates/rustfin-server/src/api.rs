@@ -53,7 +53,7 @@ use crate::{
     review,
     scan::Looking,
     self_check::{self, SelfCheck},
-    sessions,
+    series, sessions,
     settings::Settings,
     setup::{self, Setup},
     sign_in, subtitles, titles,
@@ -185,6 +185,7 @@ fn routes() -> OpenApiRouter<App> {
         .merge(households::routes())
         .merge(libraries::routes())
         .merge(titles::routes())
+        .merge(series::routes())
         .merge(tmdb::routes())
         .merge(links::routes())
         .merge(api_keys::routes())

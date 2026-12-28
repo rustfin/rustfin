@@ -159,13 +159,13 @@ export class Loaded<T> {
       void this.load(options);
       options = background;
     });
-    $effect(() =>
-      forgetWithThem(() => {
-        // Also the answers that are on their way.
-        this.#answered = ++this.#turn;
-        this.data = this.problem = undefined;
-      }),
-    );
+    $effect(() => forgetWithThem(() => this.forget()));
+  }
+
+  forget() {
+    // Also the answers that are on their way.
+    this.#answered = ++this.#turn;
+    this.data = this.problem = undefined;
   }
 
   async load(options?: typeof background) {

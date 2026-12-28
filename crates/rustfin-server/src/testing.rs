@@ -514,6 +514,56 @@ impl TestServer {
         .unwrap();
     }
 
+    /// Adds a series without episodes. Its ID is its name.
+    pub async fn add_series(&self, library: &str, name: &str, rating: Option<u8>) {
+        sqlx::query(
+            "INSERT INTO titles (id, library_id, kind, name, sort_name, search_name, age_rating, key, added_at)
+             VALUES (?1, ?2, 'series', ?1, ?3, ?4, ?5, ?4, ?6)",
+        )
+        .bind(name)
+        .bind(library)
+        .bind(titles::sort_name(name, None))
+        .bind(titles::fold(name))
+        .bind(rating)
+        .bind(self.app.clock.now())
+        .execute(&self.app.db)
+        .await
+        .unwrap();
+    }
+
+    /// Adds an episode of 100 minutes to a series, and its season. `place`: the season, and the first and the last
+    /// episode in its file. None: a video whose name says no episode.
+    pub async fn add_episode(&self, series: &str, id: &str, place: Option<(i64, i64, i64)>) {
+        let library = "SELECT library_id FROM titles WHERE id = ?";
+        let library: String = sqlx::query_scalar(library)
+            .bind(series)
+            .fetch_one(&self.app.db)
+            .await
+            .unwrap();
+        self.add_title(&library, id, None, b"film").await;
+        let season = place.map(|(season, ..)| season);
+        let set = "UPDATE titles SET kind = 'episode', series_id = ?, season = ?, episode = ?, last_episode = ? WHERE id = ?";
+        sqlx::query(set)
+            .bind(series)
+            .bind(season)
+            .bind(place.map(|(_, first, _)| first))
+            .bind(place.map(|(.., last)| last))
+            .bind(id)
+            .execute(&self.app.db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT OR IGNORE INTO titles (id, library_id, kind, series_id, season, name, sort_name, search_name, key, added_at)
+             VALUES (?1 || '-' || ifnull(?2, 'other'), ?3, 'season', ?1, ?2, '', '', '', '', 1)",
+        )
+        .bind(series)
+        .bind(season)
+        .bind(&library)
+        .execute(&self.app.db)
+        .await
+        .unwrap();
+    }
+
     /// Makes an API key for whoever `token` belongs to, and returns it with its ID.
     pub async fn add_key(&self, token: &str) -> (String, String) {
         let new = json!({"name": "a script"});

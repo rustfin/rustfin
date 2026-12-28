@@ -42,7 +42,7 @@ use crate::{
     progress,
     sessions::{self, Admin, ByItself, OrKey, SignedIn, TokenHash},
     subtitles::{self, Offer, Subtitle},
-    titles::{self, CanPlay, Title, TitleFile, open_as_path},
+    titles::{self, CanPlay, Kind as TitleKind, Title, TitleFile, open_as_path},
 };
 
 /// A pass nobody used for so long has ended.
@@ -802,6 +802,11 @@ async fn start(
         let mut db = app.db.begin().await?;
         let title = titles::find(&mut db, &by.account.id, &new.title_id).await?;
         let title = title.ok_or_else(titles::no_title)?;
+        if matches!(title.kind, TitleKind::Series | TitleKind::Season) {
+            return Err(accounts::wrong_input(
+                "Only films and episodes play. Start one of its episodes.",
+            ));
+        }
         let files = titles::files_of(&mut db, &[&title.id]).await?;
         let file = titles::choose(files, app.ffmpeg.is_found()).map_err(cant_play)?;
         let wanted = pick::language(&mut db, &by.account.id, pick::SOUND_LANGUAGE).await?;
@@ -875,7 +880,8 @@ async fn start(
         Conversions::start(&app, film, is_change).map_err(refused)?;
     }
     let pass = PlaybackPass::new(&mut change, &id, &pass).await?;
-    let about = (&*new.title_id, &*title.name);
+    let name = title.full_name();
+    let about = (&*new.title_id, &*name);
     change.save(What::PlaybackStarted, about).await?;
     Ok((StatusCode::CREATED, Json(pass)))
 }
@@ -1244,7 +1250,7 @@ async fn playing(
         playing.push(NowPlaying {
             id: playback.id,
             title_id: playback.title_id,
-            title_name: title.name,
+            title_name: title.full_name(),
             person_id: playback.person_id,
             person_name,
             device,

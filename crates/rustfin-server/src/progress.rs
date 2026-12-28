@@ -1,4 +1,6 @@
-//! Where someone is in a film: which places count, the films they can carry on with, and marking one as watched.
+//! Where someone is in a film or an episode: which places count, what they can carry on with, and marking as watched.
+
+use std::{cmp::Reverse, collections::HashMap};
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
@@ -10,8 +12,9 @@ use crate::{
     api::{ApiError, App, CommonErrors, Failure, GuardErrors, Id, Input, InputErrors},
     clock::MINUTE,
     db,
+    series::{self, Seen, UpNext},
     sessions::{OrKey, SignedIn},
-    titles::{self, Listed, Title, select_titles},
+    titles::{self, Kind, Listed, Title, select_titles},
 };
 
 pub fn routes() -> OpenApiRouter<App> {
@@ -20,7 +23,7 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(set_watched))
 }
 
-/// How many films the row "Continue watching" has.
+/// How many films and series the row "Continue watching" has.
 const MOST_STARTED: usize = 20;
 
 /// What a place in a film means.
@@ -56,7 +59,7 @@ pub fn is_started(position: i64, length: Option<i64>) -> bool {
 #[derive(FromRow, Serialize, ToSchema)]
 pub struct Progress {
     /// Where to carry on, in milliseconds. 0: from the start.
-    position_ms: i64,
+    pub position_ms: i64,
     /// You saw it to the end, or marked it as watched.
     is_watched: bool,
     /// Milliseconds since 1970.
@@ -124,9 +127,10 @@ pub async fn save(
             return Ok(());
         }
     };
-    write(db, person, title, position, is_watched, now).await
+    write(db, person, title, position, is_watched, now, Some(now)).await
 }
 
+/// `seen_at`: which of a series was the last one says what comes next in it. None: they didn't see it.
 async fn write(
     db: &mut SqliteConnection,
     person: &str,
@@ -134,17 +138,20 @@ async fn write(
     position: i64,
     is_watched: bool,
     now: i64,
+    seen_at: Option<i64>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO progress (account_id, title_id, position_ms, is_watched, changed_at) VALUES (?, ?, ?, ?, ?)
+        "INSERT INTO progress (account_id, title_id, position_ms, is_watched, changed_at, seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms, is_watched = excluded.is_watched,
-             changed_at = excluded.changed_at",
+             changed_at = excluded.changed_at, seen_at = excluded.seen_at",
     )
     .bind(person)
     .bind(title)
     .bind(position)
     .bind(is_watched)
     .bind(now)
+    .bind(seen_at)
     .execute(db)
     .await?;
     Ok(())
@@ -154,11 +161,11 @@ async fn write(
 /// other one. For someone who has a place in both, the one that changed last stays.
 pub async fn bring_along(db: &mut SqliteConnection, from: &str, to: &str) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO progress (account_id, title_id, position_ms, is_watched, changed_at)
-         SELECT account_id, ?2, position_ms, is_watched, changed_at FROM progress
+        "INSERT INTO progress (account_id, title_id, position_ms, is_watched, changed_at, seen_at)
+         SELECT account_id, ?2, position_ms, is_watched, changed_at, seen_at FROM progress
          WHERE title_id = ?1 AND NOT EXISTS (SELECT 1 FROM files WHERE title_id = ?1 AND missing_since IS NULL)
          ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms, is_watched = excluded.is_watched,
-             changed_at = excluded.changed_at WHERE excluded.changed_at > changed_at",
+             changed_at = excluded.changed_at, seen_at = excluded.seen_at WHERE excluded.changed_at > changed_at",
     )
     .bind(from)
     .bind(to)
@@ -167,21 +174,24 @@ pub async fn bring_along(db: &mut SqliteConnection, from: &str, to: &str) -> sql
     Ok(())
 }
 
-/// A film you can carry on with.
+/// A film or an episode you can carry on with.
 #[derive(Serialize, ToSchema)]
 struct StartedTitle {
     title: Listed,
-    /// Where you are, in milliseconds.
+    /// Where you are, in milliseconds. 0: at the start of an episode that comes after the last one you saw.
     position_ms: i64,
-    /// How long the film is, in milliseconds. None: its file doesn't say.
+    /// How long it is, in milliseconds. None: its file doesn't say.
     duration_ms: Option<i64>,
-    /// When you were there, in milliseconds since 1970.
+    /// When you last watched it, or its series, in milliseconds since 1970.
     changed_at: i64,
 }
 
-/// The films you started and didn't finish, for a row "Continue watching".
+/// The films you started and didn't finish, and the series you are in, for a row "Continue watching".
 ///
-/// The first minute of a film doesn't count as started, and in its last twentieth it counts as watched: see
+/// A series is in it once, with the episode to go on with: the one you stopped in, or the one after the last that you
+/// saw. After its last episode it isn't in it any more.
+///
+/// The first minute of a film or an episode doesn't count as started, and in its last twentieth it counts as watched: see
 /// `savePosition`. A film you may not see any more isn't in it, and neither is one whose files are all gone right now.
 #[utoipa::path(
     get,
@@ -200,7 +210,7 @@ async fn started(
     let person = &by.account.id;
     let mut db = app.db.begin().await?;
     let titles: Vec<Title> = sqlx::query_as(select_titles!(
-        "AND t.id IN (SELECT title_id FROM progress WHERE account_id = ?1 AND position_ms > 0 AND NOT is_watched)
+        "AND t.kind = 'film' AND t.id IN (SELECT title_id FROM progress WHERE account_id = ?1 AND position_ms > 0 AND NOT is_watched)
          ORDER BY (SELECT changed_at FROM progress WHERE (account_id, title_id) = (?1, t.id)) DESC, t.id"
     ))
     .bind(person)
@@ -229,6 +239,40 @@ async fn started(
             changed_at: progress.changed_at,
         });
     }
+    // ponytail: reads all episodes that someone has ever seen, a few thousand rows. Keep the last one for each series
+    // in a table if that gets slow.
+    let mut all: Vec<Vec<Seen>> = Vec::new();
+    let mut places = HashMap::new();
+    for seen in series::seen(&mut db, person, None).await? {
+        let at = *places.entry(seen.series_id.clone()).or_insert(all.len());
+        if at == all.len() {
+            all.push(Vec::new());
+        }
+        all[at].push(seen);
+    }
+    let films = started.len();
+    for seen in all {
+        if started.len() - films == MOST_STARTED {
+            break;
+        }
+        let Some(next) = series::go_on(&mut db, person, &seen, has_ffmpeg).await? else {
+            continue;
+        };
+        let UpNext {
+            episode,
+            position_ms,
+            duration_ms,
+            ..
+        } = next;
+        started.push(StartedTitle {
+            title: episode,
+            position_ms,
+            duration_ms,
+            changed_at: seen[0].seen_at,
+        });
+    }
+    started.sort_by_key(|one| Reverse(one.changed_at));
+    started.truncate(MOST_STARTED);
     Ok(Json(started))
 }
 
@@ -238,7 +282,9 @@ struct Watched {
     is_watched: bool,
 }
 
-/// Mark a title as watched or not watched, for yourself.
+/// Mark a title as watched or not watched, for yourself. For a season or a series that is all of its episodes.
+///
+/// After the last episode that you mark as watched the next one comes, unless you are further on in the series already.
 ///
 /// Either way it starts from the beginning the next time, and isn't in `listStarted` any more. A player that is still
 /// going on with it changes that again, but not with its next `savePosition`: see there.
@@ -267,7 +313,29 @@ async fn set_watched(
     let person = by.again(&mut db, now).await?.account.id;
     let title = titles::find(&mut db, &person, &id).await?;
     let title = title.ok_or_else(titles::no_title)?;
-    write(&mut db, &person, &title.id, 0, new.is_watched, now).await?;
+    let mut seen_at = new.is_watched.then_some(now);
+    let (series, marked) = match title.kind {
+        Kind::Film => (None, vec![title]),
+        Kind::Episode => (title.series_id.clone(), vec![title]),
+        Kind::Series | Kind::Season => {
+            let series = title.series_id.clone().unwrap_or(title.id.clone());
+            let marked = series::episodes_of(&mut db, &person, &title).await?;
+            (Some(series), marked)
+        }
+    };
+    if let Some(series) = series.filter(|_| new.is_watched) {
+        let seen = series::seen(&mut db, &person, Some(&series)).await?;
+        let before = series::go_on(&mut db, &person, &seen, app.ffmpeg.is_found()).await?;
+        let places = marked.iter().map(|is| (is.season, is.last_episode));
+        let last = places.max().unwrap_or_default();
+        if before.is_some_and(|before| before.is_after(last)) {
+            // They go on there all the same, so these come right before what they saw last.
+            seen_at = seen.first().map(|last| last.seen_at - 1);
+        }
+    }
+    for title in &marked {
+        write(&mut db, &person, &title.id, 0, new.is_watched, now, seen_at).await?;
+    }
     db.commit().await?;
     app.live.progress_changed(&person);
     Ok(StatusCode::NO_CONTENT)
