@@ -91,7 +91,11 @@ export class Subtitles {
     const found = offered.find(([, ours]) => ours === track);
     if (found) return found[0];
     const ours = [...this.#tracks.values()];
-    const others = [...this.#video.textTracks].filter((track) => !ours.includes(track));
+    // An iPhone has each of them twice, the second time for its forced lines alone. It can switch that on by itself.
+    const others = [...this.#video.textTracks].filter(
+      (other) => !ours.includes(other) && (other.kind as string) !== "forced",
+    );
+    if (!others.includes(track)) return;
     const inFile = offered.map(([id]) => id).filter((id) => /^\d{1,4}$/.test(id));
     if (inFile.length === others.length)
       return inFile.sort((a, b) => Number(a) - Number(b))[others.indexOf(track)];
@@ -112,8 +116,9 @@ export class Subtitles {
       return;
     // A menu can leave the ones before on for a moment.
     const id = ids.find((id) => id !== this.#chosen) ?? (hasOther ? this.#chosen : null);
+    const isNew = id !== this.#chosen;
     this.choose(id);
-    this.#onpick(id);
+    if (isNew) this.#onpick(id);
   }
 
   #show(at: number) {
