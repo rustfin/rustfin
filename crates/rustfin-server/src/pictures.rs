@@ -26,9 +26,7 @@ use crate::{
     ffmpeg::{Ffmpeg, Program, normal_colors},
     probe::Video,
     scan::{LONGEST_READ, ask_disk},
-    titles::{
-        Choice, Picture, choose, files_of, open_again, picture_file, picture_folder, picture_type,
-    },
+    titles::{Picture, choose, files_of, open_again, picture_file, picture_folder, picture_type},
 };
 
 /// The job, for `jobs::want`.
@@ -86,7 +84,7 @@ pub async fn take_from_films(app: App) -> Result<()> {
 async fn take(app: &App, title: &str) -> Result<()> {
     let files = files_of(&mut *app.db.acquire().await?, &[title]).await?;
     // One that can't be reached now can be later.
-    let Ok(Choice { file, .. }) = choose(files, true) else {
+    let Ok(file) = choose(files, true) else {
         return Ok(());
     };
     let Some(video) = file.tracks().video else {

@@ -6,7 +6,12 @@
 //! file, lists at most `MOST_KEYFRAMES`, and believes nothing before ffprobe has found the same ones.
 
 use std::{
-    collections::VecDeque, fs::File, io, os::unix::fs::FileExt, process::Stdio, sync::Arc,
+    collections::{HashMap, VecDeque},
+    fs::File,
+    io,
+    os::unix::fs::FileExt,
+    process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -53,6 +58,11 @@ const LATEST: i64 = 1_000_000_000 * SECOND;
 // ponytail: two files can wait for each other while another turn is free. And a disk that hangs keeps a turn. More
 // of them if that ever takes long.
 pub type Turns = [Arc<Mutex<()>>; AT_ONCE];
+
+/// In `Conversions`: when the sounds end that aren't the main one of their film, by the ID and version of the file and
+/// the number of the stream.
+// ponytail: a restart forgets them, and finding one again takes a moment. A table if that ever takes long.
+pub type SoundLengths = std::sync::Mutex<HashMap<(String, String, u32), i64>>;
 
 async fn turn(app: &App, file: &TitleFile) -> OwnedMutexGuard<()> {
     let sum: usize = file.id.bytes().map(usize::from).sum();
@@ -154,17 +164,20 @@ async fn find(app: &App, file: &TitleFile) -> sqlx::Result<io::Result<Option<Vec
     }))
 }
 
-/// How long the first sound of a film goes on, in microseconds. As long as the film, if it stops less than a second
-/// sooner. Found the first time that someone plays it, and then kept in `files.sound_ms`.
-pub async fn sound_length(app: &App, file: &TitleFile, film_length: i64) -> sqlx::Result<i64> {
-    let Some(sound) = file.tracks().sound().map(|sound| sound.index) else {
-        return Ok(film_length);
-    };
-    if let Some(known) = known_sound_length(app, file, film_length).await? {
+/// How long this sound of a film goes on, in microseconds. As long as the film, if it stops less than a second sooner.
+/// Found the first time that someone plays it, and then kept: that of the main sound in `files.sound_ms`, and the others
+/// in `SoundLengths`.
+pub async fn sound_length(
+    app: &App,
+    file: &TitleFile,
+    sound: u32,
+    film_length: i64,
+) -> sqlx::Result<i64> {
+    if let Some(known) = known_sound_length(app, file, sound, film_length).await? {
         return Ok(known);
     }
     let turn = turn(app, file).await;
-    if let Some(known) = known_sound_length(app, file, film_length).await? {
+    if let Some(known) = known_sound_length(app, file, sound, film_length).await? {
         return Ok(known);
     }
     let (app, file) = (app.clone(), file.clone());
@@ -181,6 +194,12 @@ pub async fn sound_length(app: &App, file: &TitleFile, film_length: i64) -> sqlx
                 return Ok(film_length);
             }
         };
+        if !is_main(&file, sound) {
+            let lengths = &app.conversions.sound_lengths;
+            let mut lengths = lengths.lock().expect("no panic while locked");
+            lengths.insert((file.id.clone(), file.version(), sound), found);
+            return Ok(found);
+        }
         sqlx::query("UPDATE files SET sound_ms = ? WHERE id = ? AND size = ? AND modified_at = ?")
             .bind(found / 1000)
             .bind(&file.id)
@@ -193,11 +212,25 @@ pub async fn sound_length(app: &App, file: &TitleFile, film_length: i64) -> sqlx
     .await
 }
 
+fn is_main(file: &TitleFile, sound: u32) -> bool {
+    file.tracks()
+        .sound()
+        .is_some_and(|main| main.index == sound)
+}
+
 async fn known_sound_length(
     app: &App,
     file: &TitleFile,
+    sound: u32,
     film_length: i64,
 ) -> sqlx::Result<Option<i64>> {
+    if !is_main(file, sound) {
+        let lengths = &app.conversions.sound_lengths;
+        let lengths = lengths.lock().expect("no panic while locked");
+        return Ok(lengths
+            .get(&(file.id.clone(), file.version(), sound))
+            .copied());
+    }
     let known: Option<Option<i64>> = sqlx::query_scalar("SELECT sound_ms FROM files WHERE id = ?")
         .bind(&file.id)
         .fetch_optional(&app.db)
@@ -914,7 +947,7 @@ mod tests {
             if is_index {
                 cuts(&app, &file).await.unwrap();
             } else {
-                sound_length(&app, &file, 120 * SECOND).await.unwrap();
+                sound_length(&app, &file, 0, 120 * SECOND).await.unwrap();
             }
         })
     }

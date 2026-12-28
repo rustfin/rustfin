@@ -22,7 +22,7 @@ const LONGEST_TEXT: usize = 200;
 const WANTED: &str = "format=format_name,duration\
     :stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,field_order,avg_frame_rate,\
 r_frame_rate,sample_aspect_ratio,color_transfer,color_primaries,color_space,channels\
-    :stream_disposition=default,forced,attached_pic\
+    :stream_disposition=default,forced,attached_pic,comment,hearing_impaired\
     :stream_tags=language,title\
     :stream_side_data=rotation,dv_profile";
 
@@ -118,6 +118,8 @@ struct Disposition {
     default: u8,
     forced: u8,
     attached_pic: u8,
+    comment: u8,
+    hearing_impaired: u8,
 }
 
 #[derive(Default, Deserialize)]
@@ -191,6 +193,7 @@ fn read(said: &[u8]) -> Option<Inside> {
                 language,
                 title,
                 is_default,
+                is_commentary: stream.disposition.comment == 1,
             }),
             "subtitle" if tracks.subtitles.len() < MOST_TRACKS => {
                 tracks.subtitles.push(Subtitles {
@@ -200,6 +203,7 @@ fn read(said: &[u8]) -> Option<Inside> {
                     title,
                     is_default,
                     is_forced: stream.disposition.forced == 1,
+                    is_for_deaf: stream.disposition.hearing_impaired == 1,
                 });
             }
             _ => {}
@@ -248,10 +252,16 @@ impl Tracks {
         tracks.unwrap_or_default()
     }
 
-    /// The one that people hear: the first that the file itself prefers, or else the first.
+    /// The main one: the first that the file itself prefers, or else the first. `files.sound_ms` is about it. Which
+    /// one is heard is said by `playbacks.sound`.
     pub fn sound(&self) -> Option<&Audio> {
         let preferred = self.audio.iter().find(|sound| sound.is_default);
         preferred.or(self.audio.first())
+    }
+
+    /// The sound with this number in the file.
+    pub fn numbered(&self, index: u32) -> Option<&Audio> {
+        self.audio.iter().find(|sound| sound.index == index)
     }
 }
 
@@ -297,6 +307,8 @@ pub struct Audio {
     pub language: Option<String>,
     pub title: Option<String>,
     pub is_default: bool,
+    /// The file marks it as one. Its title can say so too: ask `is_commentary()`.
+    pub is_commentary: bool,
 }
 
 impl Audio {
@@ -307,7 +319,7 @@ impl Audio {
 
     /// People talk about the film in it.
     pub fn is_commentary(&self) -> bool {
-        says(self.title.as_deref(), "commentary")
+        self.is_commentary || says(self.title.as_deref(), "commentary")
     }
 }
 
@@ -322,12 +334,14 @@ pub struct Subtitles {
     pub title: Option<String>,
     pub is_default: bool,
     pub is_forced: bool,
+    /// The file marks them so. Their title can say so too: ask `is_for_deaf()`.
+    pub is_for_deaf: bool,
 }
 
 impl Subtitles {
     /// They also say what else is to be heard, for the hard of hearing.
     pub fn is_for_deaf(&self) -> bool {
-        says(self.title.as_deref(), "sdh")
+        self.is_for_deaf || says(self.title.as_deref(), "sdh")
     }
 }
 
@@ -411,6 +425,15 @@ mod tests {
         assert_eq!((video.color_transfer.as_deref(), video.color_primaries.as_deref(), video.color_space.as_deref()),
             (Some("smpte2084"), Some("bt2020"), Some("bt2020nc")));
         assert!((video.frames_per_second.unwrap() - 23.976).abs() < 0.001);
+        run_ffmpeg(&[
+            "-i", &path("film.mp4"), "-map", "0:a", "-map", "0:a:0", "-map", "0:s", "-map", "0:s", "-c:a", "copy", "-c:s", "srt",
+            "-disposition:a:1", "comment", "-metadata:s:a:2", "title=The Director's COMMENTARY",
+            "-disposition:s:1", "hearing_impaired", &path("marks.mkv"),
+        ]);
+        let marks = look("marks.mkv").await.ok().unwrap().tracks;
+        let is_commentary: Vec<_> = marks.audio.iter().map(Audio::is_commentary).collect();
+        let is_for_deaf: Vec<_> = marks.subtitles.iter().map(Subtitles::is_for_deaf).collect();
+        assert_eq!((&*is_commentary, &*is_for_deaf), (&[false, true, true][..], &[false, true][..]));
         run_ffmpeg(&["-i", &path("film.mp4"), "-map", "0:a:0", "-c", "copy", &path("sound.m4v")]);
         let sound = look("sound.m4v").await.ok().unwrap().tracks;
         assert_eq!((sound.video.is_none(), sound.audio.len()), (true, 1));

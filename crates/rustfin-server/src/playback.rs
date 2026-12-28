@@ -34,15 +34,15 @@ use crate::{
     clock::{DAY, HOUR, MINUTE, SECOND},
     convert::{Conversions, Film, LONGEST as LONGEST_FILM, Part, Plan, Refusal},
     db,
-    decide::{Reason, ReasonCode, Way},
+    decide::{self, Device, Reason, ReasonCode, Way},
     keyframes,
     logging::Secret,
     pick,
-    probe::Tracks,
+    probe::{Audio, Tracks},
     progress,
     sessions::{self, Admin, ByItself, OrKey, SignedIn, TokenHash},
     subtitles::{self, Offer, Subtitle},
-    titles::{self, CanPlay, Choice, Title, TitleFile, open_as_path},
+    titles::{self, CanPlay, Title, TitleFile, open_as_path},
 };
 
 /// A pass nobody used for so long has ended.
@@ -382,7 +382,7 @@ fn not_now() -> Failure {
 /// What is converted for a playback session that began earlier, in the same way as then.
 async fn film_of(app: &App, playback: &Playback) -> Result<Film, Failure> {
     let file = file_of(app, playback).await?;
-    let film = film(app, playback.id.clone(), playback.way, file).await?;
+    let film = film(app, playback.id.clone(), playback.way, playback.sound, file).await?;
     film.ok_or_else(|| ErrorCode::NotFound.into())
 }
 
@@ -401,11 +401,12 @@ async fn file_of(app: &App, playback: &Playback) -> Result<TitleFile, Failure> {
     file.ok_or_else(|| ErrorCode::NotFound.into())
 }
 
-/// None: this file can't be converted in this way.
+/// None: this file can't be converted in this way. `sound`: the number of the stream that is heard.
 async fn film(
     app: &App,
     playback: String,
     way: Way,
+    sound: Option<u32>,
     file: TitleFile,
 ) -> sqlx::Result<Option<Film>> {
     let keyframes = match way {
@@ -415,9 +416,23 @@ async fn film(
     let container = file.container.as_deref().unwrap_or_default();
     let length = file.duration_ms.unwrap_or_default().saturating_mul(1000);
     let length = length.clamp(0, LONGEST_FILM);
-    let sound = keyframes::sound_length(app, &file, length).await?;
+    let tracks = file.tracks();
+    // Another version of the file can have other numbers.
+    let sound = sound.and_then(|sound| tracks.numbered(sound).or(tracks.sound()));
+    let sound_length = match sound {
+        Some(sound) => keyframes::sound_length(app, &file, sound.index, length).await?,
+        None => length,
+    };
     let duration = file.duration_ms;
-    let plan = Plan::new(way, &file.tracks(), container, duration, keyframes, sound);
+    let plan = Plan::new(
+        way,
+        &tracks,
+        sound,
+        container,
+        duration,
+        keyframes,
+        sound_length,
+    );
     Ok(plan.map(|plan| Film {
         playback,
         file,
@@ -658,22 +673,46 @@ fn cant_play(why: CanPlay) -> Failure {
     Failure::from(code).message(message)
 }
 
-/// Which sound of a file is heard.
-// ponytail: always the main one, because nothing can convert or cut another yet. Then `asked` counts, and without it
-// `pick::sound`.
-fn sound_for(tracks: &Tracks, asked: Option<u32>) -> Result<Option<u32>, Failure> {
-    let main = tracks.sound().map(|sound| sound.index);
-    match asked {
-        Some(asked) if !tracks.audio.iter().any(|sound| sound.index == asked) => {
-            Err(accounts::wrong_input(
+/// Which sound of a file from `titles::choose` is heard, how the file is played with it, and why. `wanted`: the
+/// language of the person's sound.
+fn with_sound(
+    file: &TitleFile,
+    asked: Option<u32>,
+    wanted: Option<&str>,
+    has_ffmpeg: bool,
+) -> Result<(Option<u32>, Way, Vec<Reason>), Failure> {
+    let tracks = file.tracks();
+    let container = file.container.as_deref().unwrap_or_default();
+    let play = |sound: Option<&Audio>| {
+        let (way, reasons) = decide::decide(&tracks, sound, container, Device::AnyBrowser);
+        let is_possible = has_ffmpeg || way == Way::AsIs;
+        is_possible.then(|| (sound.map(|sound| sound.index), way, reasons))
+    };
+    let played = if let Some(asked) = asked {
+        let sound = tracks.numbered(asked).ok_or_else(|| {
+            accounts::wrong_input(
                 "The film has no such sound. Send the `index` of one of its `sounds`.",
-            ))
-        }
-        Some(asked) if Some(asked) != main => Err(accounts::wrong_input(
-            "The server can't play another sound than the main one of a film yet.",
-        )),
-        _ => Ok(main),
-    }
+            )
+        })?;
+        play(Some(sound))
+    } else {
+        // Better in another language than not at all.
+        play(pick::sound(&tracks, wanted)).or_else(|| play(pick::sound(&tracks, None)))
+    };
+    played.ok_or_else(|| cant_play(CanPlay::NeedsFfmpeg))
+}
+
+/// Whether this device and person have the title converted right now.
+async fn is_converting(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bool> {
+    let theirs: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM playbacks WHERE session_id = ? AND person_id = ? AND title_id = ? AND ended IS NULL",
+    )
+    .bind(&by.session.id)
+    .bind(&by.account.id)
+    .bind(title)
+    .fetch_all(&app.db)
+    .await?;
+    Ok(theirs.iter().any(|id| app.conversions.is_open(id)))
 }
 
 /// Start playing a title: makes a playback session, and an address with a video pass in it.
@@ -715,7 +754,8 @@ fn sound_for(tracks: &Tracks, asked: Option<u32>) -> Result<Option<u32>, Failure
 ///
 /// **Sound.** Without `sound`, the server picks one: the first in the person's language that is no commentary, and of
 /// those one that the file itself prefers. When there is none in that language, the one that the file prefers, or else
-/// the first, but a commentary only when there is nothing else. To change it while the film plays, start another
+/// the first, but a commentary only when there is nothing else. A server without FFmpeg can only play the first sound of
+/// a film, so it picks as if the person had no language when theirs is another. To change it while the film plays, start another
 /// playback session with the `sound` that was picked, go on in it at your own place and not at `start_ms`, and stop
 /// the first.
 ///
@@ -748,35 +788,37 @@ async fn start(
     Input(new): Input<NewPlayback>,
 ) -> Result<(StatusCode, Json<PlaybackPass>), Failure> {
     // First, because a disk can take any time to answer, and others wait for a change.
-    let choice = {
+    let has_ffmpeg = app.ffmpeg.is_found();
+    let (file, wanted) = {
         let mut db = app.db.begin().await?;
         let title = titles::find(&mut db, &by.account.id, &new.title_id).await?;
         let title = title.ok_or_else(titles::no_title)?;
         let files = titles::files_of(&mut db, &[&title.id]).await?;
-        let choice = titles::choose(files, app.ffmpeg.is_found());
-        choice.map_err(cant_play)?
+        let file = titles::choose(files, has_ffmpeg).map_err(cant_play)?;
+        let wanted = pick::language(&mut db, &by.account.id, pick::SOUND_LANGUAGE).await?;
+        (file, wanted)
     };
-    let Choice {
-        file,
-        mut way,
-        mut reasons,
-    } = choice;
-    let sound = sound_for(&file.tracks(), new.sound)?;
+    let (sound, mut way, mut reasons) =
+        with_sound(&file, new.sound, wanted.as_deref(), has_ffmpeg)?;
     let opened = titles::open_path(&app, &file.library_id, &file.path).await?;
     opened.map_err(|error| {
         tracing::warn!(%error, title = new.title_id, "can't open the file of a title");
         cant_play(CanPlay::Offline)
     })?;
     let (id, file_id, duration_ms) = (db::random_id(), file.id.clone(), file.duration_ms);
-    let mut to_convert = None;
+    let (mut to_convert, mut is_change) = (None, false);
     if way != Way::AsIs {
-        Conversions::may_start(&app).await.map_err(refused)?;
+        // Another sound of the film that this device plays already: the app stops that one as soon as it has this.
+        is_change = new.sound.is_some() && is_converting(&app, &by, &new.title_id).await?;
+        Conversions::may_start(&app, is_change)
+            .await
+            .map_err(refused)?;
         if way == Way::Sound && keyframes::cuts(&app, &file).await?.is_none() {
             way = Way::Both;
             let why = "The picture can't be cut in parts as it is, which playing it here needs.";
             reasons.push(ReasonCode::Keyframes.because(why));
         }
-        let film = film(&app, id.clone(), way, file).await?;
+        let film = film(&app, id.clone(), way, sound, file).await?;
         to_convert = Some(film.ok_or_else(|| cant_play(CanPlay::Broken))?);
     }
     let mut change = Change::start(&app, &by).await?;
@@ -823,7 +865,7 @@ async fn start(
     if let Some(film) = to_convert {
         // Before it is saved, because someone else can have taken the last place. If saving fails, the
         // conversion finds no playback session at its first look, and ends.
-        Conversions::start(&app, film).map_err(refused)?;
+        Conversions::start(&app, film, is_change).map_err(refused)?;
     }
     let pass = PlaybackPass::new(&mut change, &id, &pass).await?;
     let about = (&*new.title_id, &*title.name);
@@ -2078,6 +2120,18 @@ mod tests {
         }
         let wrong = start(json!({"sound": 3})).await;
         assert_eq!(wrong.status, 422);
+        // This server has no FFmpeg, so it can only play the first.
+        let second = start(json!({"sound": 2})).await;
+        assert_eq!(second.status, 409);
+        assert_eq!(second.body["error"], "ffmpeg_missing");
+        let mut film = Film::default();
+        film.tracks.audio = vec![audio(1, "eng", None, 2), audio(2, "ger", None, 2)];
+        server.add_film(library, "two", None, b"film", film).await;
+        let settings = json!({"playback.sound_language": "de"});
+        let saved = server.ask_tv(&home.tv, "PATCH /v1/me/settings", settings);
+        assert_eq!(saved.await.status, 200);
+        let two = start(json!({"title_id": "two"})).await.body;
+        assert_eq!((&two["sound"], &two["way"]), (&json!(1), &json!("as_is")));
         // One without anything of this.
         let plain = json!({"title_id": "film"});
         let plain = server.ask_tv(&home.tv, "POST /v1/me/playback", plain).await;

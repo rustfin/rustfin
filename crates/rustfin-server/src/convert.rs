@@ -209,11 +209,13 @@ fn filters(video: &Video, (pictures, seconds): Rate) -> String {
 }
 
 impl Plan {
-    /// None: the file doesn't say what it takes, such as how long it is. `keyframes`: where the picture is cut when
-    /// it stays as it is, see `keyframes::cuts`. `sound_length`: see `keyframes::sound_length`.
+    /// None: the file doesn't say what it takes, such as how long it is. `sound`: the one that is heard.
+    /// `keyframes`: where the picture is cut when it stays as it is, see `keyframes::cuts`. `sound_length`: see
+    /// `keyframes::sound_length`.
     pub fn new(
         way: Way,
         tracks: &Tracks,
+        sound: Option<&Audio>,
         container: &str,
         duration_ms: Option<i64>,
         keyframes: Option<Vec<i64>>,
@@ -225,7 +227,7 @@ impl Plan {
             return None;
         }
         let as_is = |sound: &Audio| decide::plays(sound) && sound.channels <= 6;
-        let sound = match tracks.sound() {
+        let sound = match sound {
             None => Sound::None,
             Some(sound) if way == Way::Sound && as_is(sound) && sound_length >= length => {
                 Sound::AsIs(sound.index)
@@ -525,6 +527,7 @@ pub struct Conversions {
     /// Counts the requests for parts.
     requests: AtomicU64,
     pub index_turns: keyframes::Turns,
+    pub sound_lengths: keyframes::SoundLengths,
     /// As if the disk had no room.
     #[cfg(test)]
     pub is_disk_full: std::sync::atomic::AtomicBool,
@@ -599,6 +602,7 @@ impl Conversions {
             open: Mutex::default(),
             requests: AtomicU64::default(),
             index_turns: keyframes::Turns::default(),
+            sound_lengths: Mutex::default(),
             #[cfg(test)]
             is_disk_full: false.into(),
         }
@@ -639,9 +643,20 @@ impl Conversions {
         if done == 0 { free } else { 0 }
     }
 
-    /// Whether a new film may be converted now. `start` asks again, because this can take a moment.
-    pub async fn may_start(app: &App) -> Result<(), Refusal> {
-        Self::has_place(app, app.conversions.most, None).await
+    /// Whether a new film may be converted now. `start` asks again, because this can take a moment. `is_change`: it
+    /// takes the place of another one, which ends right after it has begun. So it may go above the limit, but only as
+    /// far as `go_on` does.
+    pub async fn may_start(app: &App, is_change: bool) -> Result<(), Refusal> {
+        Self::has_place(app, app.conversions.most_new(is_change), None).await
+    }
+
+    fn most_new(&self, is_change: bool) -> usize {
+        self.most * if is_change { 2 } else { 1 }
+    }
+
+    /// Whether the film of this playback session is converted right now.
+    pub fn is_open(&self, playback: &str) -> bool {
+        self.open().all.contains_key(playback)
     }
 
     /// Whether this playback session gets the next parts when it asks for them now.
@@ -669,8 +684,8 @@ impl Conversions {
     }
 
     /// Starts converting from the beginning, for someone who pressed play: the player asks soon.
-    pub fn start(app: &App, film: Film) -> Result<(), Refusal> {
-        Self::open_one(app, film, true)
+    pub fn start(app: &App, film: Film, is_change: bool) -> Result<(), Refusal> {
+        Self::open_one(app, film, true, app.conversions.most_new(is_change))
     }
 
     /// The conversion of this playback session, or a new one that starts with the first part that is asked for.
@@ -679,10 +694,10 @@ impl Conversions {
     /// disk: a full one would also stop everyone else who is watching.
     pub async fn go_on(app: &App, film: Film) -> Result<(), Refusal> {
         Self::may_go_on(app, &film.playback).await?;
-        Self::open_one(app, film, false)
+        Self::open_one(app, film, false, 2 * app.conversions.most)
     }
 
-    fn open_one(app: &App, film: Film, is_new: bool) -> Result<(), Refusal> {
+    fn open_one(app: &App, film: Film, is_new: bool, most: usize) -> Result<(), Refusal> {
         let conversions = &app.conversions;
         let mut open = conversions.open();
         if open.is_over {
@@ -692,7 +707,6 @@ impl Conversions {
         if open.all.contains_key(&film.playback) {
             return Ok(());
         }
-        let most = conversions.most * if is_new { 1 } else { 2 };
         if open.all.len() >= most {
             return Err(Refusal::TooMany);
         }
@@ -1384,9 +1398,24 @@ mod tests {
         }
 
         async fn press_play(&self) -> Answer {
-            let film = json!({"title_id": self.title});
+            self.ask_for(Value::Null).await
+        }
+
+        async fn ask_for(&self, sound: Value) -> Answer {
+            let film = json!({"title_id": self.title, "sound": sound});
             let play = self.server.ask(&self.robin, "POST /v1/me/playback", film);
             play.await
+        }
+
+        /// Another sound of the same film, as an app does it.
+        async fn pick(&mut self, sound: usize) {
+            let started = self.ask_for(json!(sound)).await;
+            assert_eq!(started.status, 201, "{}", started.body);
+            assert_eq!(started.body["sound"], sound);
+            let stop = format!("DELETE /v1/me/playback/{}", self.id);
+            let stopped = self.server.ask(&self.robin, &stop, Value::Null).await;
+            assert_eq!(stopped.status, 204);
+            self.watch(started.body);
         }
 
         fn watch(&mut self, started: Value) {
@@ -1623,6 +1652,8 @@ mod tests {
     /// Plays all parts in this order, and checks each by its clock and its beeps.
     struct Check<'a> {
         clip: Clip<'a>,
+        /// The number of the sound that they pick. None: whatever the server picks.
+        picks: Option<usize>,
         way: &'a str,
         size: (u64, u64),
         /// How far the number on a picture can be from its time, in pictures of the film. For those without a
@@ -1640,7 +1671,10 @@ mod tests {
         async fn run(self) {
             let folder = tempfile::tempdir().unwrap();
             let film = self.clip.make(folder.path()).await;
-            let player = Player::new(&film).await;
+            let mut player = Player::new(&film).await;
+            if let Some(sound) = self.picks {
+                player.pick(sound).await;
+            }
             let name = self.clip.name;
             assert_eq!(
                 player.started["way"], self.way,
@@ -1755,6 +1789,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 clip: Clip::default(),
+                picks: None,
                 way: "both",
                 size: (320, 180),
                 apart: 0.0,
@@ -2000,6 +2035,135 @@ mod tests {
             ..Check::default()
         };
         tokio::join!(short.run(), ends.run(), last_sound.run());
+    }
+
+    /// The second of two, and another in everything. The first is a tone that never stops, so it has no beeps.
+    #[tokio::test]
+    async fn another_sound_keeps_the_films_time_too() {
+        // `tone`: how long it goes on.
+        let two = |tone: f64, how: &str| {
+            let tone = format!("-f lavfi -i sine=d={tone} -map 0 -map 2 -map 1 ");
+            let how = tone + how;
+            how.split(' ').map(str::to_owned).collect::<Vec<_>>()
+        };
+        let x264 = "-c:v libx264 -preset veryfast -g 48 -sc_threshold 0";
+        let x265 = "-c:v libx265 -preset ultrafast -x265-params log-level=none";
+        let old = "-c:v mpeg2video -q:v 3 -c:a:0 mp2 -c:a:1 ac3 -ac:a:1 6 -output_ts_offset 5000";
+        let whole = (0.0, f64::MAX);
+        #[rustfmt::skip]
+        let films = [
+            // It stays as it is, to the end: that the first one ends sooner says nothing about it.
+            ("whole.mkv", "sound", whole, two(5.5, &format!("{x264} -c:a:0 ac3 -c:a:1 aac -ac:a:1 6"))),
+            // And the other way round.
+            ("short.mp4", "sound", (0.0, 5.5), two(17.4, &format!("{x264} -c:a:0 aac -c:a:1 ac3 -ac:a:1 1"))),
+            ("late.mkv", "sound", (2.5, f64::MAX), two(17.4, &format!("{x264} -c:a:0 aac -ac:a:0 6 -c:a:1 flac"))),
+            ("late.mp4", "both", (6.5, 12.8), two(17.4, &format!("{x265} -c:a:0 aac -c:a:1 eac3 -ac:a:1 6"))),
+            ("last.mkv", "both", whole, two(5.5, &format!("{x265} -c:a:0 ac3 -ac:a:0 6 -c:a:1 libopus"))),
+            ("film.ts", "both", whole, two(17.4, old)),
+        ];
+        let checks = films.each_ref().map(|(name, way, sound, how)| {
+            let how: Vec<&str> = how.iter().map(String::as_str).collect();
+            (*name, *way, *sound, how)
+        });
+        let checks = checks.each_ref().map(|(name, way, sound, how)| {
+            let clip = Clip {
+                name,
+                seconds: 17.4,
+                rate: "25",
+                sound: Some(*sound),
+                how,
+                ..Clip::default()
+            };
+            let check = Check {
+                clip,
+                picks: Some(2),
+                way,
+                ..Check::default()
+            };
+            check.run()
+        });
+        join_all(checks).await;
+    }
+
+    #[tokio::test]
+    async fn people_hear_their_language_or_what_they_pick() {
+        let folder = tempfile::tempdir().unwrap();
+        let how = "-f lavfi -i sine=d=9.4 -map 0 -map 1 -map 2 -map 1 -map 2 -c:v libx264 -preset veryfast -g 48 -c:a aac \
+             -c:a:2 ac3 -disposition:a:0 0 -disposition:a:3 default+comment -metadata:s:a:0 language=eng \
+             -metadata:s:a:1 language=ger -metadata:s:a:2 language=fre -metadata:s:a:3 language=eng";
+        let clip = Clip {
+            name: "film.mp4",
+            seconds: 9.4,
+            how: &how.split_whitespace().collect::<Vec<_>>(),
+            ..Clip::default()
+        };
+        let mut film = look_into(&clip.make(folder.path()).await).await;
+        let bytes = fs::read(folder.path().join("film.mp4")).unwrap();
+        // An MP4 has no place for this mark.
+        film.tracks.audio[3].is_commentary = true;
+        let mut player = Player::with_nothing(TestServer::with_ffmpeg().await).await;
+        let add = player
+            .server
+            .add_film(&player.library, "film", None, &bytes, film);
+        add.await;
+        let speaks = async |player: &Player, language: Value| {
+            let settings = json!({"playback.sound_language": language});
+            let save = player
+                .server
+                .ask(&player.robin, "PATCH /v1/me/settings", settings);
+            assert_eq!(save.await.status, 200);
+        };
+        let why = |started: &Value| {
+            let reasons = started["reasons"].as_array().unwrap().iter();
+            let reasons = reasons.map(|is| is["message"].as_str().unwrap().to_owned());
+            reasons.collect::<Vec<_>>().join(" ")
+        };
+        let not_first =
+            "Browsers only play the first sound track of a file, and another one is picked.";
+        let dolby = "Not every browser plays Dolby Digital sound, which the picked track has.";
+        for (language, sound, way, reason) in [
+            (Value::Null, 1, "as_is", ""),
+            (json!("de"), 2, "sound", not_first),
+            (json!("fr"), 3, "sound", dolby),
+            (json!("en"), 1, "as_is", ""),
+            (json!("es"), 1, "as_is", ""),
+        ] {
+            speaks(&player, language).await;
+            player.play("film").await;
+            let started = &player.started;
+            assert_eq!(
+                (&started["sound"], &started["way"]),
+                (&json!(sound), &json!(way))
+            );
+            assert_eq!(why(started), reason);
+            player.server.app.conversions.end(&player.id).await;
+        }
+        // What they pick counts more, also the commentary.
+        speaks(&player, json!("de")).await;
+        for (sound, way) in [(1, "as_is"), (4, "sound"), (2, "sound")] {
+            player.pick(sound).await;
+            assert_eq!(player.started["way"], way);
+        }
+
+        // As many as the server may convert. This one only takes the place of the one before.
+        let one = player.server.app.conversions.find(&player.id).unwrap();
+        let conversions = player.server.app.conversions.clone();
+        let is_open = |id: &str, one: Conversion| {
+            conversions.open().all.insert(id.to_owned(), one);
+        };
+        is_open("1", one.clone());
+        let refused = player.press_play().await;
+        assert_eq!(refused.body["error"], "too_many_conversions");
+        player.pick(3).await;
+        // But never more than twice as many.
+        for id in ["2", "3"] {
+            is_open(id, one.clone());
+        }
+        let refused = player.ask_for(json!(2)).await;
+        assert_eq!(refused.body["error"], "too_many_conversions");
+        for id in ["1", "2", "3"] {
+            conversions.open().all.remove(id);
+        }
     }
 
     #[tokio::test]
@@ -2565,6 +2729,7 @@ mod tests {
             plan: Plan::new(
                 Way::Both,
                 &file.tracks(),
+                file.tracks().sound(),
                 "",
                 file.duration_ms,
                 None,
@@ -2575,7 +2740,7 @@ mod tests {
         let app = &player.server.app;
         // Two that press play at the same moment have both heard that there was room.
         assert_eq!(
-            Conversions::start(app, film("start")),
+            Conversions::start(app, film("start"), false),
             Err(Refusal::TooMany)
         );
         // One that stays, because the server looks for the playback session of every other all the time.
@@ -2765,6 +2930,7 @@ mod tests {
         let plan = Plan::new(
             Way::Sound,
             &about.tracks,
+            about.tracks.sound(),
             "",
             about.duration_ms,
             Some(keyframes),
@@ -2802,6 +2968,7 @@ mod tests {
             Plan::new(
                 Way::Both,
                 &tracks,
+                tracks.sound(),
                 "matroska,webm",
                 duration,
                 None,
