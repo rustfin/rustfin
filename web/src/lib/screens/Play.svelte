@@ -241,10 +241,12 @@
     isReady = true;
     if (!isTv() && document.activeElement !== document.body) return;
     // They are choosing a sound.
-    if (bar.querySelector(":popover-open")) return;
-    // Nobody asked for a frame around the film. The TV layout shows it all the same.
-    video.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+    if (!bar.querySelector(":popover-open")) focusFilm();
   }
+
+  /** Nobody asked for a frame around it. The TV layout shows it all the same. */
+  const focusFilm = () =>
+    video.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
 
   function remember() {
     // A converted film says 0 until its first part is there.
@@ -383,6 +385,22 @@
     else if (!event.repeat) act?.();
   }
 
+  /**
+   * While something is open over the film, a press beside it closes that and does nothing else: a film that is paused
+   * stays paused. Firefox's player hears a press also when the page stops it, so something has to be in between.
+   */
+  let isCovered = $state(false);
+
+  function cover({ newState }: ToggleEvent) {
+    // It is told twice, and the second time only after the click that closed it.
+    isCovered = newState === "open" || !!bar.querySelector(":popover-open");
+  }
+
+  function uncover() {
+    isCovered = false;
+    focusFilm();
+  }
+
   function leaveBar(event: KeyboardEvent) {
     // Below a button is also what it opened.
     if (!isTv() || event.key !== "ArrowDown" || bar.querySelector(":popover-open")) return;
@@ -416,6 +434,8 @@
     hidden={!!stopped}
     onfocusin={wake}
     onkeydown={leaveBar}
+    onbeforetogglecapture={cover}
+    ontogglecapture={cover}
   >
     {@render back()}
     {#if playback && hasChoice}
@@ -469,6 +489,9 @@
       }}
       onerror={() => void goOn()}
     ></video>
+    {#if isCovered && !stopped}
+      <div class="cover" role="presentation" onclick={uncover}></div>
+    {/if}
     {#if stopped}
       <div class="panel" bind:this={panel}>
         <p role="alert">{stopped.message}</p>
@@ -555,6 +578,11 @@
     min-height: 0;
     background: var(--rf-player);
     --rf-focus-gap: calc(-1 * var(--rf-focus-width));
+  }
+
+  .cover {
+    position: absolute;
+    inset: 0;
   }
 
   .panel {
