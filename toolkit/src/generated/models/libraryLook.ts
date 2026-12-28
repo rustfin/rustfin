@@ -16,7 +16,7 @@ export interface LibraryLook {
      */
   done: number;
   /**
-     * How many films' files were found so far.
+     * How many files of films and episodes were found so far.
      * @minimum 0
      */
   found: number;

@@ -1650,7 +1650,7 @@ const listLibraries = ( options?: CallOptions) =>
 /**
  * When a folder is refused, `names` says which. A link is followed once, now: the library has the folder it
  * leads to.
- * @summary Add a library, and look for films in its folders. For admins, after their own password.
+ * @summary Add a library, and look for films or series in its folders. For admins, after their own password.
  */
 const addLibrary = (newLibrary: NewLibrary, options?: CallOptions) =>
   execute<addLibraryResponse>({
@@ -1683,8 +1683,8 @@ const removeLibrary = (id: string, options?: CallOptions) =>
   });
 
 /**
- * A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
- * does the film, with what is known about it.
+ * A film or an episode that is only in a folder that is taken out disappears. If that folder comes back within 90
+ * days, so does the film, with what is known about it.
  * @summary Change the name or the folders of a library. With folders, the server looks through it again. For admins,
 after their own password.
  */
@@ -1700,8 +1700,8 @@ const changeLibrary = (id: string,
 
 /**
  * A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.
- * @summary Let the server read a folder that came with a backup, and look for films in it. For admins, after their own
-password.
+ * @summary Let the server read a folder that came with a backup, and look for films or series in it. For admins, after their
+own password.
  */
 const confirmFolder = (id: string,
     folderOfLibrary: FolderOfLibrary, options?: CallOptions) =>
@@ -1716,9 +1716,9 @@ const confirmFolder = (id: string,
 
 /**
  * A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by
- * itself. If the films come back within 90 days, what is known about them is still there.
- * @summary Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own
-password.
+ * itself. If they come back within 90 days, what is known about them is still there.
+ * @summary Say that a folder that counts as offline really is empty: its films or episodes are gone. For admins, after their
+own password.
  */
 const confirmEmptyFolder = (id: string,
     folderOfLibrary: FolderOfLibrary, options?: CallOptions) =>
@@ -1735,7 +1735,7 @@ const confirmEmptyFolder = (id: string,
  * The server also does this every hour. It looks through all libraries, one after another, and one that
  * hasn't changed takes a moment. When an admin asks, it also tries the files again that FFmpeg couldn't
  * read.
- * @summary Look for new, changed and missing films. For admins.
+ * @summary Look for new, changed and missing films and episodes. For admins.
  */
 const lookThroughLibrary = (id: string, options?: CallOptions) =>
   execute<lookThroughLibraryResponse>({

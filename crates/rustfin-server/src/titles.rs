@@ -327,10 +327,16 @@ pub fn length(files: Vec<TitleFile>, has_ffmpeg: bool) -> Option<i64> {
     choose(files, has_ffmpeg).map_or(longest, |file| file.duration_ms)
 }
 
-/// A title is there as long as one of its files is. After files came or went, call `group` in `scan.rs` and not this.
+/// A title is there as long as one of its files is, and a series or a season as long as one of its episodes. After files
+/// came or went, call `group` in `scan.rs` and not this.
 pub async fn follow_files(db: &mut SqliteConnection, library: &str, now: i64) -> sqlx::Result<()> {
     sqlx::query(
-        "WITH here AS (SELECT title_id FROM files WHERE library_id = ?1 AND missing_since IS NULL)
+        "WITH own AS (SELECT DISTINCT t.id, t.series_id, t.season FROM files f JOIN titles t ON t.id = f.title_id
+                 WHERE f.library_id = ?1 AND f.missing_since IS NULL),
+             seasons AS (SELECT DISTINCT series_id, season FROM own WHERE series_id IS NOT NULL),
+             here AS (SELECT id FROM own UNION SELECT series_id FROM seasons UNION
+                 SELECT t.id FROM seasons s JOIN titles t
+                     ON t.series_id = s.series_id AND t.kind = 'season' AND t.season IS s.season)
          UPDATE titles SET missing_since = iif(id IN here, NULL, ?2)
          WHERE library_id = ?1 AND (id IN here) = (missing_since IS NOT NULL)",
     )

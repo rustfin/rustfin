@@ -2610,7 +2610,7 @@
         }
       },
       "post": {
-        "summary": "Add a library, and look for films in its folders. For admins, after their own password.",
+        "summary": "Add a library, and look for films or series in its folders. For admins, after their own password.",
         "description": "When a folder is refused, `names` says which. A link is followed once, now: the library has the folder it\nleads to.",
         "operationId": "addLibrary",
         "requestBody": {
@@ -2880,7 +2880,7 @@
       },
       "patch": {
         "summary": "Change the name or the folders of a library. With folders, the server looks through it again. For admins,\nafter their own password.",
-        "description": "A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so\ndoes the film, with what is known about it.",
+        "description": "A film or an episode that is only in a folder that is taken out disappears. If that folder comes back within 90\ndays, so does the film, with what is known about it.",
         "operationId": "changeLibrary",
         "parameters": [
           {
@@ -3018,7 +3018,7 @@
     },
     "/v1/libraries/{id}/confirm-folder": {
       "post": {
-        "summary": "Let the server read a folder that came with a backup, and look for films in it. For admins, after their own\npassword.",
+        "summary": "Let the server read a folder that came with a backup, and look for films or series in it. For admins, after their\nown password.",
         "description": "A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.",
         "operationId": "confirmFolder",
         "parameters": [
@@ -3150,8 +3150,8 @@
     },
     "/v1/libraries/{id}/empty-folder": {
       "post": {
-        "summary": "Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own\npassword.",
-        "description": "A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by\nitself. If the films come back within 90 days, what is known about them is still there.",
+        "summary": "Say that a folder that counts as offline really is empty: its films or episodes are gone. For admins, after their\nown password.",
+        "description": "A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by\nitself. If they come back within 90 days, what is known about them is still there.",
         "operationId": "confirmEmptyFolder",
         "parameters": [
           {
@@ -3175,7 +3175,7 @@
         },
         "responses": {
           "204": {
-            "description": "Its films are gone"
+            "description": "What was in it is gone"
           },
           "400": {
             "description": "Not valid JSON",
@@ -3282,7 +3282,7 @@
     },
     "/v1/libraries/{id}/look": {
       "post": {
-        "summary": "Look for new, changed and missing films. For admins.",
+        "summary": "Look for new, changed and missing films and episodes. For admins.",
         "description": "The server also does this every hour. It looks through all libraries, one after another, and one that\nhasn't changed takes a moment. When an admin asks, it also tries the files again that FFmpeg couldn't\nread.",
         "operationId": "lookThroughLibrary",
         "parameters": [
@@ -10824,7 +10824,7 @@
           "files": {
             "type": "integer",
             "format": "int64",
-            "description": "How many films' files are in it, as of the last look."
+            "description": "How many files of films and episodes are in it, as of the last look."
           },
           "path": {
             "type": "string"
@@ -10858,7 +10858,7 @@
           "found": {
             "type": "integer",
             "format": "int64",
-            "description": "How many films' files were found so far.",
+            "description": "How many files of films and episodes were found so far.",
             "minimum": 0
           }
         }
