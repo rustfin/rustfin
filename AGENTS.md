@@ -143,7 +143,7 @@ docker build -t rustfin docker
   | `src/lib/PasswordAgain.svelte` | The dialog that asks for the password again |
   | `src/lib/account/` | The parts of the account page |
   | `src/lib/TopBar.svelte`, `Notice.svelte` | The bar and menu of every signed-in page, and a line about what goes on that moves nothing |
-  | `src/lib/films/` | The films of the wall, kept while the app is open (`wall.svelte.ts`), one tile, their words, and giving a film to the browser's player (`player.ts`) |
+  | `src/lib/films/` | The films of the wall and of the row above it, kept while the app is open (`wall.svelte.ts`, `started.svelte.ts`), one tile, their words. For a film that plays: giving it to the browser's player (`player.ts`), saving where someone is (`place.ts`), its subtitles (`subtitles.ts`, `vtt.ts`), and the list of sounds and subtitles (`Tracks.svelte`, `tracks.ts`) |
   | `src/lib/libraries/` | The parts of the libraries page, and TMDb's logo and notice |
   | `src/lib/setup/` | What the set-up page and the page that restores a backup share, and the parts of that one. `Page.svelte` goes around both, and says when setup is closed, refused or held by a restore |
   | `src/routes/` | One folder per address. It names a screen, and says who may see it |
@@ -350,12 +350,17 @@ The server makes one by itself: the look for updates. With a key for TMDb it als
 Films on screen:
 
 - The wall has only the rows around what is in sight, so every tile has to be as high as the others: room for two lines of the name and one more, and `aspect-ratio` for the picture.
+- What is above the wall may only change its height through `measure` in `Films.svelte`, which keeps the films in sight where they are. The first time, the wall waits for the row "Continue watching" (`wall.open`), or the films would move away from under a finger.
 - Words over a film's picture stand where it has faded into the page. A white picture is the test: 4.5 to 1, or 3 to 1 for a name in the large size.
 - A film is played by the browser's own player. Safari and every browser on an iPhone play HLS themselves, the others with hls.js, which only `player.ts` loads. Its worker is a file of ours, so the page policy needs `blob:` for `media-src` only.
 - When a player fails, ask `getPlayback` before saying anything: after a long pause the film goes on by itself with a new pass. hls.js gets a 503 for a part that isn't ready and asks again by itself, but a 404 means that the pass has ended, and a 409 that this part can't be converted right now: its code says why, which only hls.js hears. Leaving the page stops the playback session, also when the tab closes.
+- **Where someone is in a film** is what the player says only once it has a picture there (`remember` in `Play.svelte`): before that, a converted film is at 0. `Places` sends it, one at a time and in whole milliseconds, because the server refuses a stop with any other number, and then stops nothing. Before another sound the place is saved first: the new playback session takes the next one for old when the person's place was changed after it began.
+- Subtitles are lines that the page adds to tracks of its own (`addTextTrack`), so the browser's menu has them too, also in an iPhone's full screen. Such a track can't be taken away again: a new pass uses the same ones. Safari switches them off while a film loads, so what is on is set after `loadeddata`, and until then a `change` of the tracks isn't someone's choice.
+- `subtitles.ts` is the only file that calls the server without the toolkit, because the address belongs to a pass. It has one request at a time, and takes away the old lines once the first new one is there, so that none is there twice. Text from a subtitle only ever goes into a `VTTCue`.
 - TMDb's notice is word for word what its terms ask for, and its logo is their file, unchanged. Both stay on the page with the key and on the About page.
 - **What stays in memory beyond its screen and is about someone** goes with `forgetWithThem` in `session.svelte.ts` when they do, or when they may see less than before, answers on their way included, as the wall and every `Loaded` do. `ask` drops what comes back after someone has gone. An address with a film or a search in it is theirs too: only the same person goes on there.
 - The page handles the keys of a film before the browser's player gets them, or both jump. Those of the player's own buttons stay theirs.
+- `carry-on.e2e.ts` makes up other sounds and all subtitles in `offer`, and holds back the lines in `holdLines`.
 - Tests get films with `Server.addFilms` in `e2e/server.ts`: small real files, which the server looks through. Only what would come from TMDb is written into the database by hand.
 
 ## Secrets and logs
