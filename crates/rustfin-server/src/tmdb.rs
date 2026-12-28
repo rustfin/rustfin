@@ -1,4 +1,4 @@
-//! Films' names, descriptions and pictures from TMDb, and the key the owner has for it.
+//! Names, descriptions and pictures of films and series from TMDb, and the key the owner has for it.
 
 use std::{
     cmp::Reverse,
@@ -42,13 +42,12 @@ use crate::{
     scan,
     sessions::{Admin, ConfirmedAdmin},
     settings::Settings,
-    titles::{Picture, fold, follow_files, picture_folder, picture_type, sort_name},
+    titles::{Kind, Picture, fold, follow_files, picture_folder, picture_type, sort_name},
 };
 
 /// The job, for `jobs::want`.
 pub const JOB: &str = "get film information";
 const KEY: &str = "tmdb-key";
-const SEARCH: &str = "search/movie";
 const LONGEST_KEY: usize = 512;
 
 /// Fixed, and not settings: whoever can change settings could make the server call any address, with the key.
@@ -75,12 +74,15 @@ const LONGEST_TOLD: Duration = Duration::from_secs(60 * 60);
 const KEY_CHECK: Duration = Duration::from_secs(15);
 /// One film is about 50 KB, and one with every translation there is a few times that.
 const LARGEST_ANSWER: usize = 4 * 1024 * 1024;
+/// A season has everyone who is in each episode, about 10 KB for each, and that of a daily one has hundreds.
+const LARGEST_SEASON: usize = 16 * 1024 * 1024;
 /// A page of a search has 20 films without all that.
 const LARGEST_PAGE: usize = 256 * 1024;
 /// So many films in a row without an answer, and the run is over.
 const MOST_FAILURES: usize = 5;
 
-/// How often to ask again for a film that wasn't found: new ones come in every day.
+/// How often to ask again for a film that wasn't found, and for a season as long as something about an episode is
+/// missing: new ones come in every day.
 const NOT_FOUND_COUNTS_FOR: i64 = 7 * DAY;
 /// TMDb's terms allow 6 months, so there is a month to try.
 const COUNTS_FOR: i64 = 150 * DAY;
@@ -182,8 +184,10 @@ impl Tmdb {
         with: &[(&str, &str)],
         key: &Secret,
     ) -> Result<Vec<u8>, Refused> {
-        let largest = if path == SEARCH {
+        let largest = if path.starts_with("search/") {
             LARGEST_PAGE
+        } else if path.contains("/season/") {
+            LARGEST_SEASON
         } else {
             LARGEST_ANSWER
         };
@@ -381,15 +385,19 @@ async fn check_key(tmdb: &Tmdb, key: &Secret) -> Result<(), Problem> {
     }
 }
 
-/// A film as TMDb tells it. A search leaves the lists at the end out.
+/// A film or a series as TMDb tells it. For a series many things have another name. A search leaves the lists at the
+/// end out.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Film {
     id: i64,
     adult: bool,
+    #[serde(alias = "name")]
     title: Option<String>,
+    #[serde(alias = "original_name")]
     original_title: Option<String>,
-    /// Such as `1999-03-31`. Empty when nobody knows.
+    /// Such as `1999-03-31`. Empty when nobody knows. Of a series: of its first episode.
+    #[serde(alias = "first_air_date")]
     release_date: Option<String>,
     overview: Option<String>,
     /// In minutes. 0 when nobody knows.
@@ -400,6 +408,23 @@ struct Film {
     release_dates: Countries,
     alternative_titles: Names,
     translations: Translations,
+    /// Only of a series, as all below: whether more of it will come, in words.
+    status: Option<String>,
+    last_air_date: Option<String>,
+    content_ratings: TvRatings,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct TvRatings {
+    results: Vec<TvRating>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct TvRating {
+    iso_3166_1: String,
+    rating: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -425,12 +450,14 @@ struct ReleaseDate {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Names {
+    #[serde(alias = "results")]
     titles: Vec<Name>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Name {
+    #[serde(alias = "name")]
     title: Option<String>,
 }
 
@@ -453,9 +480,45 @@ struct Found {
     total_pages: u32,
 }
 
+/// A season of a series, with all of its episodes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Season {
+    id: i64,
+    season_number: Option<i64>,
+    name: Option<String>,
+    overview: Option<String>,
+    poster_path: Option<String>,
+    episodes: Vec<Episode>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Episode {
+    id: i64,
+    /// Of its series.
+    show_id: Option<i64>,
+    episode_number: i64,
+    name: Option<String>,
+    overview: Option<String>,
+    /// In minutes.
+    runtime: Option<i64>,
+    still_path: Option<String>,
+}
+
+fn year_of(date: Option<&str>) -> Option<i32> {
+    date?.get(..4)?.parse().ok()
+}
+
 impl Film {
     fn year(&self) -> Option<i32> {
-        self.release_date.as_deref()?.get(..4)?.parse().ok()
+        year_of(self.release_date.as_deref())
+    }
+
+    /// Only of a series of which nothing more will come. People write "canceled" either way.
+    fn last_year(&self) -> Option<i32> {
+        let is_over = matches!(self.status.as_deref()?, "Ended" | "Canceled" | "Cancelled");
+        year_of(self.last_air_date.as_deref()).filter(|_| is_over)
     }
 
     /// The official names in other languages are only among the translations: TMDb keeps them out of the
@@ -472,7 +535,12 @@ impl Film {
         self.year().is_some_and(|is| is.abs_diff(year) <= 1)
     }
 
-    fn age_rating(&self, country: &str) -> Option<u8> {
+    fn age_rating(&self, kind: Kind, country: &str) -> Option<u8> {
+        if kind == Kind::Series {
+            let ratings = self.content_ratings.results.iter();
+            let ratings = ratings.map(|is| (&*is.iso_3166_1, is.rating.as_deref().unwrap_or("")));
+            return ratings::age_of_series(country, &ratings.collect::<Vec<_>>());
+        }
         let countries = self.release_dates.results.iter();
         let releases = countries.flat_map(|there| {
             there.release_dates.iter().map(|release| Release {
@@ -485,13 +553,13 @@ impl Film {
     }
 }
 
-/// What a file says about its film.
+/// What a file says about its film or series.
 #[derive(Debug, Default)]
 struct Wanted {
     /// As `plain` writes it.
     name: String,
     year: Option<i32>,
-    /// None also for one part of a film.
+    /// None also for one part of a film, and for a series.
     duration_ms: Option<i64>,
 }
 
@@ -629,10 +697,11 @@ fn plain(name: &str) -> String {
 const NUMBERS: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
 const ROMAN: &str = "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx";
 
-/// A title that TMDb has to be asked about.
+/// A title that TMDb has to be asked about: a film, a series or a season.
 #[derive(FromRow)]
 struct Due {
     id: String,
+    kind: Kind,
     library_id: String,
     name: String,
     part: Option<u8>,
@@ -648,7 +717,7 @@ struct Due {
 macro_rules! select_due {
     ($rest:literal) => {
         concat!(
-            "SELECT id, library_id, name, part, year, tmdb_id, search_name, key, \"match\" = 'matched' AS is_matched,
+            "SELECT id, kind, library_id, name, part, year, tmdb_id, search_name, key, \"match\" = 'matched' AS is_matched,
                  (SELECT max(duration_ms) FROM files WHERE title_id = titles.id) AS duration_ms
              FROM titles ",
             $rest
@@ -674,11 +743,12 @@ impl Due {
 }
 
 /// Takes away the age ratings of another country than the one in the settings, and asks for new ones. Until those are
-/// here, people with a rating cap don't see these films: what is for 13 in one country can be for 16 in another. The
+/// here, people with a rating cap don't see these titles: what is for 13 in one country can be for 16 in another. The
 /// same for a rating that doesn't say from which country it is or since when it is here, because it would never go. At
 /// each start, before anyone is answered. A restore can bring such ratings too.
 pub async fn follow_country(app: &App) -> sqlx::Result<()> {
     let cleared = sqlx::query(
+        // Films and series: nothing else has any.
         "UPDATE titles SET age_rating = NULL, rated_for = NULL, tmdb_at = NULL
          WHERE rated_for <> ? OR age_rating >= 0 AND (rated_for IS NULL OR tmdb_got_at IS NULL OR \"match\" <> 'matched')",
     )
@@ -693,6 +763,9 @@ pub async fn follow_country(app: &App) -> sqlx::Result<()> {
 
 /// Gets what is missing or old. The job.
 ///
+/// First films and series, and then the seasons of all series that are sure by then: one question for each season, and
+/// none for an episode.
+///
 /// `titles.tmdb_at` is written last, when the pictures are there too. So whatever a stop cuts off is done again.
 pub async fn get_information(app: App) -> Result<()> {
     let now = app.clock.now();
@@ -700,49 +773,107 @@ pub async fn get_information(app: App) -> Result<()> {
     if !app.tmdb.has_key() {
         return Ok(());
     }
-    let mut due: Vec<Due> = sqlx::query_as(
-        // One in the future is from a clock that was wrong.
-        select_due!(
-            "WHERE tmdb_at IS NULL OR tmdb_at > ?1 OR tmdb_at <= ?1 - iif(\"match\" = 'none', ?2, ?3)
-             ORDER BY tmdb_at IS NOT NULL, added_at, id"
-        ),
-    )
-    .bind(now)
-    .bind(NOT_FOUND_COUNTS_FOR)
-    .bind(COUNTS_FOR)
-    .fetch_all(&app.db)
-    .await?;
-    if due.is_empty() {
+    let titles = due(&app, TITLES, now).await?;
+    if titles.is_empty() && due(&app, SEASONS, now).await?.is_empty() {
         return Ok(());
     }
-    {
-        let unanswered = app.tmdb.unanswered.lock().expect("no panic while locked");
-        due.sort_by_key(|title| unanswered.contains(&title.id));
-    }
-    let done = get_all(&app, due).await;
+    let done = get_all(&app, titles, now).await;
     // Also when it went wrong: then films get a picture from themselves until it works.
     jobs::want(&app.db, pictures::JOB).await?;
     app.jobs.start_wanted(pictures::JOB);
     done
 }
 
-/// What wasn't asked for again in time has to go, by TMDb's terms. The name stays, because the file has it too.
+/// Films and series that are missing something, or whose information is old. One in the future is from a clock that was
+/// wrong.
+const TITLES: &str = select_due!(
+    "WHERE kind IN ('film', 'series')
+         AND (tmdb_at IS NULL OR tmdb_at > ?1 OR tmdb_at <= ?1 - iif(\"match\" = 'none', ?2, ?3))
+     ORDER BY tmdb_at IS NOT NULL, added_at, id"
+);
+/// The same for the seasons of series that are matched. A new episode takes the time of its season away.
+const SEASONS: &str = select_due!(
+    "WHERE kind = 'season' AND season IS NOT NULL
+         AND series_id IN (SELECT id FROM titles WHERE kind = 'series' AND \"match\" = 'matched')
+         AND (tmdb_at IS NULL OR tmdb_at > ?1 OR tmdb_at <= ?1 - iif(\"match\" <> 'matched' OR EXISTS (
+             SELECT 1 FROM titles e
+             WHERE e.series_id = titles.series_id AND e.kind = 'episode' AND e.season = titles.season
+                 AND (e.\"match\" <> 'matched' OR e.name = '' OR e.description IS NULL)), ?2, ?3))
+     ORDER BY tmdb_at IS NOT NULL, added_at, id"
+);
+
+async fn due(app: &App, which: &'static str, now: i64) -> sqlx::Result<Vec<Due>> {
+    let mut due: Vec<Due> = sqlx::query_as(which)
+        .bind(now)
+        .bind(NOT_FOUND_COUNTS_FOR)
+        .bind(COUNTS_FOR)
+        .fetch_all(&app.db)
+        .await?;
+    let unanswered = app.tmdb.unanswered.lock().expect("no panic while locked");
+    due.sort_by_key(|title| unanswered.contains(&title.id));
+    Ok(due)
+}
+
+/// What wasn't asked for again in time has to go, by TMDb's terms. The name of a film or a series stays, because the
+/// file has it too. That of a season or an episode only TMDb had.
 async fn forget_old(app: &App, now: i64) -> Result<()> {
     // Or a picture that comes between the two would go too, and the title would name it.
     let _keeping = pictures::KEEPING.lock().await;
-    let old: Vec<String> = sqlx::query_scalar(
-        "UPDATE titles SET description = NULL, runtime_ms = NULL, age_rating = NULL, poster = NULL,
+    let before = now - MAY_BE_KEPT_FOR;
+    let mut change = db::change(&app.db).await?;
+    let mut old: Vec<String> = sqlx::query_scalar(
+        "UPDATE titles SET description = NULL, runtime_ms = NULL, last_year = NULL, age_rating = NULL, poster = NULL,
              poster_from = NULL, backdrop = NULL, backdrop_from = NULL, tmdb_at = NULL, tmdb_got_at = NULL
-         WHERE \"match\" = 'matched' AND tmdb_got_at <= ? RETURNING id",
+         WHERE kind IN ('film', 'series') AND \"match\" = 'matched' AND tmdb_got_at <= ? RETURNING id",
     )
-    .bind(now - MAY_BE_KEPT_FOR)
-    .fetch_all(&app.db)
+    .bind(before)
+    .fetch_all(&mut *change)
     .await?;
+    let in_series =
+        "SELECT id FROM titles WHERE kind IN ('season', 'episode') AND tmdb_got_at <= ?";
+    let in_series: Vec<String> = sqlx::query_scalar(in_series)
+        .bind(before)
+        .fetch_all(&mut *change)
+        .await?;
+    for title in &in_series {
+        forget_in_series(&mut change, title).await?;
+    }
+    change.commit().await?;
+    old.extend(in_series);
     if !old.is_empty() {
         app.live.titles_changed();
         remove_pictures(app, old).await?;
     }
     Ok(())
+}
+
+/// Takes away what a season or an episode has from TMDb, if it has anything. An episode is then what its file says.
+async fn forget_in_series(db: &mut SqliteConnection, title: &str) -> sqlx::Result<()> {
+    let name = name_in_file(db, title).await?.unwrap_or_default();
+    sqlx::query(
+        "UPDATE titles SET name = ?1, sort_name = ?2, search_name = ?3, \"match\" = 'none', tmdb_id = NULL,
+             tmdb_at = NULL, tmdb_got_at = NULL, description = NULL, runtime_ms = NULL, poster = NULL, poster_from = NULL,
+             still = NULL, still_from = NULL
+         WHERE id = ?4 AND kind IN ('season', 'episode') AND \"match\" = 'matched'",
+    )
+    .bind(&name)
+    .bind(sort_name(&name, None))
+    .bind(fold(&name))
+    .bind(title)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// What the file of an episode says that it is called.
+async fn name_in_file(db: &mut SqliteConnection, episode: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT episode_name FROM files WHERE title_id = ? AND episode_name <> ''
+         ORDER BY missing_since IS NOT NULL, path LIMIT 1",
+    )
+    .bind(episode)
+    .fetch_optional(db)
+    .await
 }
 
 async fn remove_pictures(app: &App, titles: Vec<String>) -> Result<()> {
@@ -755,63 +886,98 @@ async fn remove_pictures(app: &App, titles: Vec<String>) -> Result<()> {
     removed.context("can't remove old pictures in folders.cache")
 }
 
-async fn get_all(app: &App, due: Vec<Due>) -> Result<()> {
+async fn get_all(app: &App, titles: Vec<Due>, now: i64) -> Result<()> {
     let run = &Run {
         app,
         client: client()?,
     };
-    let tmdb = &app.tmdb;
-    // Then no more begin, but those that did can end: they are the ones that get through.
-    let has_given_up = AtomicBool::new(false);
-    let due = due.into_iter().take_while(|_| !has_given_up.load(SeqCst));
-    let asked = stream::iter(due).map(|title| async move {
-        let done = run.get(&title).await;
-        let mut unanswered = tmdb.unanswered.lock().expect("no panic while locked");
-        if let Err(Refused::Silent(_) | Refused::Blocked(_)) = done {
-            unanswered.insert(title.id);
-        } else {
-            unanswered.remove(&title.id);
-        }
-        done
-    });
-    let mut asked = asked.buffer_unordered(AT_ONCE);
-    let (mut failed, mut in_a_row, mut why) = (0, 0, String::new());
-    let mut has_worked = false;
-    while let Some(done) = asked.next().await {
-        match done {
-            Ok(()) => {
-                (in_a_row, has_worked) = (0, true);
-                tmdb.set_problem(None);
+    let mut so_far = SoFar::default();
+    if !so_far.get(run, titles).await? {
+        return Ok(());
+    }
+    // Only now it is known which series are matched, and which of them are one.
+    let seasons = due(app, SEASONS, now).await?;
+    if !so_far.get(run, seasons).await? {
+        return Ok(());
+    }
+    so_far.end(&app.tmdb)
+}
+
+/// How a run of the job goes.
+#[derive(Default)]
+struct SoFar {
+    has_worked: bool,
+    /// Then no more begin, but those that did can end: they are the ones that get through.
+    has_given_up: AtomicBool,
+    failed: usize,
+    in_a_row: usize,
+    /// What went wrong the last time.
+    why: String,
+}
+
+impl SoFar {
+    /// Asks for all of these. False: there is no key any more, and so nothing to do until there is another.
+    async fn get(&mut self, run: &Run<'_>, due: Vec<Due>) -> Result<bool> {
+        let tmdb = &run.app.tmdb;
+        let has_given_up = &self.has_given_up;
+        let due = due.into_iter().take_while(|_| !has_given_up.load(SeqCst));
+        let asked = stream::iter(due).map(|title| async move {
+            let done = run.get(&title).await;
+            let mut unanswered = tmdb.unanswered.lock().expect("no panic while locked");
+            if let Err(Refused::Silent(_) | Refused::Blocked(_)) = done {
+                unanswered.insert(title.id);
+            } else {
+                unanswered.remove(&title.id);
             }
-            Err(Refused::Key) => {
-                tmdb.set_problem(Some(Problem::KeyRefused));
-                bail!(Problem::KeyRefused.message());
-            }
-            // Someone took it out. There is nothing to do until there is another.
-            Err(Refused::NoKey) => return Ok(()),
-            Err(Refused::Own(error)) => return Err(error),
-            // It does answer, only this film has no luck.
-            Err(refused @ (Refused::Useless(_) | Refused::NotThere)) => {
-                (failed, in_a_row, has_worked) = (failed + 1, 0, true);
-                why = refused.to_string();
-                tmdb.set_problem(None);
-            }
-            Err(refused) => {
-                (failed, in_a_row, why) = (failed + 1, in_a_row + 1, refused.to_string());
-                if in_a_row == MOST_FAILURES {
-                    has_given_up.store(true, SeqCst);
+            done
+        });
+        let mut asked = asked.buffer_unordered(AT_ONCE);
+        while let Some(done) = asked.next().await {
+            match done {
+                Ok(()) => {
+                    (self.in_a_row, self.has_worked) = (0, true);
+                    tmdb.set_problem(None);
+                }
+                Err(Refused::Key) => {
+                    tmdb.set_problem(Some(Problem::KeyRefused));
+                    bail!(Problem::KeyRefused.message());
+                }
+                // Someone took it out.
+                Err(Refused::NoKey) => return Ok(false),
+                Err(Refused::Own(error)) => return Err(error),
+                // It does answer, only this title has no luck.
+                Err(refused @ (Refused::Useless(_) | Refused::NotThere)) => {
+                    self.failed += 1;
+                    (self.in_a_row, self.has_worked) = (0, true);
+                    self.why = refused.to_string();
+                    tmdb.set_problem(None);
+                }
+                Err(refused) => {
+                    self.failed += 1;
+                    self.in_a_row += 1;
+                    self.why = refused.to_string();
+                    if self.in_a_row == MOST_FAILURES {
+                        has_given_up.store(true, SeqCst);
+                    }
                 }
             }
         }
+        Ok(true)
     }
-    if failed == 0 {
-        return Ok(());
+
+    fn end(self, tmdb: &Tmdb) -> Result<()> {
+        let Self { failed, why, .. } = self;
+        if failed == 0 {
+            return Ok(());
+        }
+        if !self.has_worked || self.has_given_up.into_inner() {
+            tmdb.set_problem(Some(Problem::NoAnswer));
+            bail!("{} The last time: {why}", Problem::NoAnswer.message());
+        }
+        bail!(
+            "TMDb gave no usable answer for {failed} films, series or seasons. The last time: {why}"
+        );
     }
-    if !has_worked || has_given_up.load(SeqCst) {
-        tmdb.set_problem(Some(Problem::NoAnswer));
-        bail!("{} The last time: {why}", Problem::NoAnswer.message());
-    }
-    bail!("TMDb gave no usable answer for {failed} films. The last time: {why}");
 }
 
 /// One run of the job.
@@ -845,7 +1011,17 @@ impl Run<'_> {
     }
 
     /// One page of what TMDb finds, or of what it finds from this year.
-    async fn search(&self, name: &str, year: Option<i32>, page: u32) -> Result<Found, Refused> {
+    async fn search(
+        &self,
+        kind: Kind,
+        name: &str,
+        year: Option<i32>,
+        page: u32,
+    ) -> Result<Found, Refused> {
+        let (path, in_year) = match kind {
+            Kind::Series => ("search/tv", "first_air_date_year"),
+            _ => ("search/movie", "primary_release_year"),
+        };
         let (year, page) = (year.map(|year| year.to_string()), page.to_string());
         let mut with = vec![
             ("query", name),
@@ -853,20 +1029,18 @@ impl Run<'_> {
             ("language", "en-US"),
             ("page", &page),
         ];
-        with.extend(year.as_deref().map(|year| ("primary_release_year", year)));
-        self.ask(SEARCH, &with).await
+        with.extend(year.as_deref().map(|year| (in_year, year)));
+        self.ask(path, &with).await
     }
 
-    /// Everything about one film. None: there is none, or it is none for us.
-    async fn film(&self, id: i64) -> Result<Option<Film>, Refused> {
-        let with = [
-            ("language", "en-US"),
-            (
-                "append_to_response",
-                "release_dates,alternative_titles,translations",
-            ),
-        ];
-        match self.ask::<Film>(&format!("movie/{id}"), &with).await {
+    /// Everything about one film or series. None: there is none, or it is none for us.
+    async fn film(&self, kind: Kind, id: i64) -> Result<Option<Film>, Refused> {
+        let (path, more) = match kind {
+            Kind::Series => ("tv", "content_ratings,alternative_titles,translations"),
+            _ => ("movie", "release_dates,alternative_titles,translations"),
+        };
+        let with = [("language", "en-US"), ("append_to_response", more)];
+        match self.ask::<Film>(&format!("{path}/{id}"), &with).await {
             // Someone else's name and age rating would count as sure.
             Ok(film) if film.id != id => {
                 let why = "it answered about another film, or didn't say which";
@@ -881,11 +1055,33 @@ impl Run<'_> {
         }
     }
 
-    /// The film with the name of this title.
+    /// The season with this number and all of its episodes. None: TMDb has none.
+    async fn season(&self, place: &Place) -> Result<Option<Season>, Refused> {
+        let path = format!("tv/{}/season/{}", place.tmdb_id, place.season);
+        match self.ask::<Season>(&path, &[("language", "en-US")]).await {
+            Ok(season) => {
+                let is_other =
+                    |episode: &Episode| episode.show_id.is_some_and(|is| is != place.tmdb_id);
+                if season.id <= 0
+                    || season.season_number != Some(place.season)
+                    || season.episodes.iter().any(is_other)
+                {
+                    let why = "it answered about another season, or didn't say which";
+                    return Err(Refused::Useless(why.to_owned()));
+                }
+                Ok(Some(season))
+            }
+            Err(Refused::NotThere) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The film or series with the name of this title.
     async fn find(&self, title: &Due) -> Result<Answer<Film>, Refused> {
         let wanted = Wanted {
             name: plain(&title.name),
             year: title.year,
+            // A series has no file of its own, and so no length.
             duration_ms: title.duration_ms.filter(|_| title.part.is_none()),
         };
         let name = text(&Some(title.name.clone()), LONGEST_NAME);
@@ -896,13 +1092,13 @@ impl Run<'_> {
         let Found {
             results: mut films,
             total_pages,
-        } = self.search(&name, None, 1).await?;
+        } = self.search(title.kind, &name, None, 1).await?;
         let is_it = |film: &Film| film.year() == title.year && wanted.is_name_of(film);
         if title.year.is_some() && total_pages > 1 && !films.iter().any(is_it) {
             // A well-known film can be on a later page, because a word in more of the names counts for more.
             let (mut page, mut pages) = (1, 1);
             while page <= pages.min(MOST_PAGES) {
-                let more = self.search(&name, title.year, page).await?;
+                let more = self.search(title.kind, &name, title.year, page).await?;
                 for film in more.results {
                     if films.iter().all(|known| known.id != film.id) {
                         films.push(film);
@@ -914,7 +1110,7 @@ impl Run<'_> {
         films.retain(|film| !film.adult);
         let candidates = wanted.candidates(&films);
         for id in candidates.iter().copied() {
-            let whole = self.film(id).await?;
+            let whole = self.film(title.kind, id).await?;
             films.retain(|film| film.id != id);
             films.extend(whole);
         }
@@ -927,8 +1123,11 @@ impl Run<'_> {
     }
 
     async fn get(&self, title: &Due) -> Result<(), Refused> {
+        if title.kind == Kind::Season {
+            return self.get_season(title).await;
+        }
         let by_id = match title.tmdb_id {
-            Some(id) => self.film(id).await,
+            Some(id) => self.film(title.kind, id).await,
             None => Ok(None),
         };
         let answer = match by_id {
@@ -972,19 +1171,8 @@ impl Run<'_> {
             (Picture::Poster, &film.poster_path),
             (Picture::Backdrop, &film.backdrop_path),
         ] {
-            let got = self.get_picture(&title.id, film.id, picture, path.as_deref());
-            match got.await {
-                Err(
-                    error @ (Refused::NotThere
-                    | Refused::Useless(_)
-                    | Refused::Blocked(_)
-                    | Refused::Key),
-                ) => {
-                    let kind = picture.name();
-                    tracing::warn!(%error, title = title.id, kind, "no picture from TMDb");
-                }
-                done => done?,
-            }
+            self.get_picture(&title.id, film.id, picture, path.as_deref())
+                .await?;
         }
         // It can have got another name again, and then nothing was asked about that yet.
         let done = "UPDATE titles SET tmdb_at = ?1, tmdb_got_at = ?1 WHERE id = ?2 AND \"match\" = 'matched' AND tmdb_id = ?3";
@@ -995,6 +1183,61 @@ impl Run<'_> {
             .execute(&app.db)
             .await?;
         Ok(())
+    }
+
+    /// The same for a season and all of its episodes here.
+    async fn get_season(&self, title: &Due) -> Result<(), Refused> {
+        let app = self.app;
+        let place = Place::of(&mut *app.db.acquire().await?, &title.id).await?;
+        let Some(place) = place else {
+            return Ok(());
+        };
+        let (season, refused) = match self.season(&place).await {
+            Ok(season) => (season, None),
+            // It counts as asked, as in `get`.
+            Err(refused @ Refused::Useless(_)) if !title.is_matched => (None, Some(refused)),
+            Err(refused) => return Err(refused),
+        };
+        let now = app.clock.now();
+        let mut change = db::change(&app.db).await?;
+        // A look can have found that its series is another one.
+        if Place::of(&mut change, &title.id).await?.as_ref() != Some(&place) {
+            return Ok(());
+        }
+        let pictures = save_season(&mut change, &title.id, &place, season.as_ref(), now).await?;
+        let saved = place.episodes(&mut change).await?;
+        change.commit().await?;
+        app.live.titles_changed();
+        let mut silent = None;
+        for (title, id, picture, path) in pictures {
+            match self.get_picture(&title, id, picture, path.as_deref()).await {
+                // One that never comes may not keep the others away.
+                Err(refused @ Refused::Silent(_)) if silent.is_none() => silent = Some(refused),
+                done => done?,
+            }
+        }
+        if let Some(refused) = silent {
+            return Err(refused);
+        }
+        let mut change = db::change(&app.db).await?;
+        // Otherwise an episode came in since, or is another one, and nothing was asked about that yet.
+        if Place::of(&mut change, &title.id).await?.as_ref() == Some(&place)
+            && place.episodes(&mut change).await? == saved
+        {
+            sqlx::query(
+                "UPDATE titles SET tmdb_at = iif(kind = 'season', ?1, tmdb_at),
+                     tmdb_got_at = iif(\"match\" = 'matched', ?1, NULL)
+                 WHERE id = ?2 OR series_id = ?3 AND kind = 'episode' AND season = ?4",
+            )
+            .bind(now)
+            .bind(&title.id)
+            .bind(&place.series_id)
+            .bind(place.season)
+            .execute(&mut *change)
+            .await?;
+        }
+        change.commit().await?;
+        refused.map_or(Ok(()), Err)
     }
 
     /// TMDb doesn't have this film any more. So everything from there goes, and its files are what their names say:
@@ -1008,6 +1251,12 @@ impl Run<'_> {
         if !title.is_unchanged(&mut change).await? {
             return Ok(None);
         }
+        // Of a series the seasons and episodes too.
+        let all: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM titles WHERE id = ?1 OR series_id = ?1")
+                .bind(&title.id)
+                .fetch_all(&mut *change)
+                .await?;
         scan::forget(&mut change, &title.id).await?;
         let now = app.clock.now();
         scan::group(&mut change, &title.library_id, &HashMap::new(), now).await?;
@@ -1015,7 +1264,7 @@ impl Run<'_> {
         app.live.titles_changed();
         // For those that are titles of their own now.
         app.jobs.start_wanted(JOB);
-        remove_pictures(app, vec![title.id.clone()]).await?;
+        remove_pictures(app, all).await?;
         let title = sqlx::query_as(select_due!("WHERE id = ?")).bind(&title.id);
         Ok(title.fetch_optional(&app.db).await?)
     }
@@ -1038,7 +1287,30 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Gets a picture and keeps it. One that is no use is left out: the title gets all the rest.
     async fn get_picture(
+        &self,
+        title: &str,
+        film: i64,
+        picture: Picture,
+        path: Option<&str>,
+    ) -> Result<(), Refused> {
+        match self.fetch_picture(title, film, picture, path).await {
+            Err(
+                error @ (Refused::NotThere
+                | Refused::Useless(_)
+                | Refused::Blocked(_)
+                | Refused::Key),
+            ) => {
+                let kind = picture.name();
+                tracing::warn!(%error, title, kind, "no picture from TMDb");
+                Ok(())
+            }
+            done => done,
+        }
+    }
+
+    async fn fetch_picture(
         &self,
         title: &str,
         film: i64,
@@ -1089,6 +1361,23 @@ fn text(text: &Option<String>, longest: usize) -> Option<String> {
     Some(text).filter(|text| !text.is_empty())
 }
 
+/// In milliseconds. None: nobody knows.
+fn length(minutes: Option<i64>) -> Option<i64> {
+    let minutes = minutes.filter(|minutes| (1..=100_000).contains(minutes));
+    minutes.map(|minutes| minutes * 60_000)
+}
+
+/// All of these names, each once.
+fn search_name(names: impl Iterator<Item = String>) -> String {
+    let mut all: Vec<String> = Vec::new();
+    for name in names {
+        if !name.is_empty() && !all.contains(&name) {
+            all.push(name);
+        }
+    }
+    all.join("\n")
+}
+
 async fn save(
     db: &mut SqliteConnection,
     title: &Due,
@@ -1099,19 +1388,10 @@ async fn save(
     let name = text(&film.title, LONGEST_NAME).unwrap_or_else(|| title.name.clone());
     // People also look for it by its original name, and by the one that its file has.
     let original = text(&film.original_title, LONGEST_NAME).unwrap_or_default();
-    let mut names = vec![fold(&name), fold(&original)];
-    names.extend(title.search_name.lines().map(ToOwned::to_owned));
-    let mut search_name: Vec<String> = Vec::new();
-    for name in names {
-        if !name.is_empty() && !search_name.contains(&name) {
-            search_name.push(name);
-        }
-    }
-    let runtime = film
-        .runtime
-        .filter(|minutes| (1..=100_000).contains(minutes));
+    let names = [&*name, &original].map(fold).into_iter();
+    let search_name = search_name(names.chain(title.search_name.lines().map(ToOwned::to_owned)));
     sqlx::query(
-        "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = coalesce(?, year), description = ?,
+        "UPDATE titles SET name = ?, sort_name = ?, search_name = ?, year = coalesce(?, year), last_year = ?, description = ?,
              runtime_ms = ?, age_rating = ?, rated_for = ?, \"match\" = 'matched', tmdb_id = ?,
              -- The pictures of the last time are still here.
              tmdb_got_at = coalesce(tmdb_got_at, ?)
@@ -1119,11 +1399,12 @@ async fn save(
     )
     .bind(&name)
     .bind(sort_name(&name, title.part))
-    .bind(search_name.join("\n"))
+    .bind(search_name)
     .bind(film.year())
+    .bind(film.last_year().filter(|_| title.kind == Kind::Series))
     .bind(text(&film.overview, LONGEST_DESCRIPTION))
-    .bind(runtime.map(|minutes| minutes * 60_000))
-    .bind(film.age_rating(country))
+    .bind(length(film.runtime))
+    .bind(film.age_rating(title.kind, country))
     .bind(country)
     .bind(film.id)
     .bind(now)
@@ -1133,14 +1414,164 @@ async fn save(
     Ok(())
 }
 
-/// Makes one title of all in this library that are this film, the one that was there first. Returns whether
-/// `title` is still there. Parts of a film stay apart, or half of it would be gone.
+/// Which season of which series at TMDb a season is.
+#[derive(FromRow, PartialEq)]
+struct Place {
+    series_id: String,
+    tmdb_id: i64,
+    season: i64,
+}
+
+/// An episode here: its ID, the first and the last number of its file, and its ID at TMDb.
+type Numbered = (String, i64, i64, Option<i64>);
+
+impl Place {
+    /// None: its series isn't matched any more, or it is gone.
+    async fn of(db: &mut SqliteConnection, season: &str) -> sqlx::Result<Option<Self>> {
+        sqlx::query_as(
+            "SELECT s.id AS series_id, s.tmdb_id, t.season FROM titles t JOIN titles s ON s.id = t.series_id
+             WHERE t.id = ? AND t.kind = 'season' AND t.season IS NOT NULL
+                 AND s.kind = 'series' AND s.\"match\" = 'matched' AND s.tmdb_id IS NOT NULL",
+        )
+        .bind(season)
+        .fetch_optional(db)
+        .await
+    }
+
+    async fn episodes(&self, db: &mut SqliteConnection) -> sqlx::Result<Vec<Numbered>> {
+        sqlx::query_as(
+            "SELECT id, episode, last_episode, tmdb_id FROM titles
+             WHERE series_id = ? AND kind = 'episode' AND season = ? AND episode IS NOT NULL AND last_episode IS NOT NULL
+             ORDER BY id",
+        )
+        .bind(&self.series_id)
+        .bind(self.season)
+        .fetch_all(db)
+        .await
+    }
+}
+
+/// Whether a name says nothing but the number, as "Season 2". The app says that itself, in its own language.
+fn is_only_number(name: &str, word: &str, number: i64) -> bool {
+    let name = fold(name);
+    name == format!("{word} {number}") || (word, number, &*name) == ("season", 0, "specials")
+}
+
+/// Saves a season and its episodes. `found`: None if TMDb has no such season. Returns the pictures to get: of which
+/// title, its ID at TMDb, and what TMDb calls the picture.
+async fn save_season(
+    db: &mut SqliteConnection,
+    id: &str,
+    place: &Place,
+    found: Option<&Season>,
+    now: i64,
+) -> sqlx::Result<Vec<(String, i64, Picture, Option<String>)>> {
+    let mut pictures = Vec::new();
+    if let Some(season) = found {
+        let name = text(&season.name, LONGEST_NAME)
+            .filter(|name| !is_only_number(name, "season", place.season));
+        let about = About {
+            tmdb_id: season.id,
+            search_name: fold(name.as_deref().unwrap_or_default()),
+            name: name.unwrap_or_default(),
+            description: text(&season.overview, LONGEST_DESCRIPTION),
+            runtime_ms: None,
+        };
+        about.save(db, id, now).await?;
+        let poster = season.poster_path.clone();
+        pictures.push((id.to_owned(), season.id, Picture::Poster, poster));
+    } else {
+        forget_in_series(db, id).await?;
+    }
+    let mut known: Vec<&Episode> = found.iter().flat_map(|season| &season.episodes).collect();
+    known.retain(|episode| episode.id > 0);
+    known.sort_by_key(|episode| episode.episode_number);
+    known.dedup_by_key(|episode| episode.episode_number);
+    for (id, first, last, _) in place.episodes(db).await? {
+        let numbers = first..=last;
+        let here = known
+            .iter()
+            .filter(|is| numbers.contains(&is.episode_number));
+        let here: Vec<&Episode> = here.copied().collect();
+        let Some(one) = here.first() else {
+            // It can have been another episode until now.
+            forget_in_series(db, &id).await?;
+            continue;
+        };
+        let names = here.iter().filter_map(|is| {
+            let name = text(&is.name, LONGEST_NAME)?;
+            (!is_only_number(&name, "episode", is.episode_number)).then_some(name)
+        });
+        let names = text(&Some(names.collect::<Vec<_>>().join(" / ")), LONGEST_NAME);
+        let in_file = name_in_file(db, &id).await?.unwrap_or_default();
+        let name = names.unwrap_or_else(|| in_file.clone());
+        let descriptions = here
+            .iter()
+            .filter_map(|is| text(&is.overview, LONGEST_DESCRIPTION));
+        let descriptions = descriptions.collect::<Vec<_>>().join("\n\n");
+        // Without one of them the rest would be too short.
+        let runtime = here
+            .iter()
+            .map(|is| length(is.runtime))
+            .sum::<Option<i64>>();
+        let about = About {
+            tmdb_id: one.id,
+            search_name: search_name([&name, &in_file].map(|name| fold(name)).into_iter()),
+            name,
+            description: text(&Some(descriptions), LONGEST_DESCRIPTION),
+            runtime_ms: runtime.filter(|_| here.len() as i64 == last - first + 1),
+        };
+        about.save(db, &id, now).await?;
+        let still = here.iter().find_map(|is| is.still_path.clone());
+        pictures.push((id, one.id, Picture::Still, still));
+    }
+    Ok(pictures)
+}
+
+/// What TMDb says about a season or an episode.
+struct About {
+    tmdb_id: i64,
+    name: String,
+    search_name: String,
+    description: Option<String>,
+    runtime_ms: Option<i64>,
+}
+
+impl About {
+    async fn save(&self, db: &mut SqliteConnection, id: &str, now: i64) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE titles SET name = ?1, sort_name = ?2, search_name = ?3, description = ?4, runtime_ms = ?5,
+                 \"match\" = 'matched', tmdb_id = ?6,
+                 -- What TMDb had for another episode is wrong here. One from its own file isn't.
+                 poster = iif(tmdb_id IS ?6 OR poster_from IS NOT NULL, poster, NULL),
+                 still = iif(tmdb_id IS ?6 OR still_from IS NOT NULL, still, NULL),
+                 tmdb_got_at = coalesce(tmdb_got_at, ?7)
+             WHERE id = ?8",
+        )
+        .bind(&self.name)
+        .bind(sort_name(&self.name, None))
+        .bind(&self.search_name)
+        .bind(&self.description)
+        .bind(self.runtime_ms)
+        .bind(self.tmdb_id)
+        .bind(now)
+        .bind(id)
+        .execute(db)
+        .await
+        .map(drop)
+    }
+}
+
+/// Makes one title of all in this library that are this film or this series, the one that was there first. Returns
+/// whether `title` is still there. Parts of a film stay apart, or half of it would be gone.
 async fn merge(db: &mut SqliteConnection, title: &Due, film: i64, now: i64) -> sqlx::Result<bool> {
     let same: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM titles
-         WHERE library_id = ? AND tmdb_id = ? AND \"match\" = 'matched' AND part IS ? ORDER BY added_at, rowid",
+         WHERE library_id = ? AND kind = ? AND tmdb_id = ? AND \"match\" = 'matched' AND part IS ?
+         ORDER BY added_at, rowid",
     )
     .bind(&title.library_id)
+    .bind(title.kind)
     .bind(film)
     .bind(title.part)
     .fetch_all(&mut *db)
@@ -1149,21 +1580,8 @@ async fn merge(db: &mut SqliteConnection, title: &Due, film: i64, now: i64) -> s
         return Ok(false);
     };
     for other in others {
-        for query in [
-            "UPDATE files SET title_id = ? WHERE title_id = ?",
-            "UPDATE playbacks SET title_id = ? WHERE title_id = ?",
-        ] {
-            sqlx::query(query)
-                .bind(first)
-                .bind(other)
-                .execute(&mut *db)
-                .await?;
-        }
-        progress::bring_along(db, other, first).await?;
-        sqlx::query("DELETE FROM titles WHERE id = ?")
-            .bind(other)
-            .execute(&mut *db)
-            .await?;
+        merge_episodes(db, other, first).await?;
+        merge_into(db, other, first).await?;
     }
     if !others.is_empty() {
         follow_files(db, &title.library_id, now).await?;
@@ -1171,7 +1589,62 @@ async fn merge(db: &mut SqliteConnection, title: &Due, film: i64, now: i64) -> s
     Ok(*first == title.id)
 }
 
-/// Whether films get their information from TMDb.
+/// Everything of a title goes to another one, and it goes.
+async fn merge_into(db: &mut SqliteConnection, from: &str, to: &str) -> sqlx::Result<()> {
+    for query in [
+        "UPDATE files SET title_id = ? WHERE title_id = ?",
+        "UPDATE playbacks SET title_id = ? WHERE title_id = ?",
+    ] {
+        sqlx::query(query)
+            .bind(to)
+            .bind(from)
+            .execute(&mut *db)
+            .await?;
+    }
+    progress::bring_along(db, from, to).await?;
+    sqlx::query("DELETE FROM titles WHERE id = ?")
+        .bind(from)
+        .execute(db)
+        .await
+        .map(drop)
+}
+
+/// The seasons and episodes of a series go to another one. Those that both have become one: a season with the same
+/// number, and an episode with the same numbers. A film has none.
+async fn merge_episodes(db: &mut SqliteConnection, from: &str, to: &str) -> sqlx::Result<()> {
+    let all: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT o.id, (SELECT f.id FROM titles f
+             WHERE f.series_id = ?2 AND f.kind = o.kind AND f.season IS o.season AND f.episode IS o.episode
+                 AND f.last_episode IS o.last_episode
+                 -- Two videos whose names say no number are two.
+                 AND (o.kind = 'season' OR o.episode IS NOT NULL)
+             ORDER BY f.added_at, f.rowid LIMIT 1)
+         FROM titles o WHERE o.series_id = ?1",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_all(&mut *db)
+    .await?;
+    if all.is_empty() {
+        return Ok(());
+    }
+    for (title, same) in all {
+        if let Some(same) = same {
+            merge_into(db, &title, &same).await?;
+        } else {
+            sqlx::query("UPDATE titles SET series_id = ? WHERE id = ?")
+                .bind(to)
+                .bind(title)
+                .execute(&mut *db)
+                .await?;
+        }
+    }
+    // Each can have episodes now that nothing was asked about.
+    let again = "UPDATE titles SET tmdb_at = NULL WHERE series_id = ? AND kind = 'season'";
+    sqlx::query(again).bind(to).execute(db).await.map(drop)
+}
+
+/// Whether films and series get their information from TMDb.
 #[derive(Serialize, ToSchema)]
 #[schema(as = Tmdb)]
 struct TmdbState {
@@ -1215,7 +1688,7 @@ struct NewTmdbKey {
 
 /// Save the key for TMDb, if TMDb takes it. For admins, after their own password.
 ///
-/// The server then gets information for films that have none. The key is in no answer, no log and no backup.
+/// The server then gets information for films and series that have none. The key is in no answer, no log and no backup.
 #[utoipa::path(
     put,
     path = "/tmdb/key",
@@ -1250,7 +1723,7 @@ async fn set_key(
 
 /// Remove the key for TMDb from this server. For admins, after their own password.
 ///
-/// What films have already stays.
+/// What films and series have already stays until it is 180 days old.
 #[utoipa::path(
     delete,
     path = "/tmdb/key",
@@ -1425,21 +1898,40 @@ mod tests {
         if place == "/authentication" {
             return Json(json!({"success": true})).into_response();
         }
-        if place == "/search/movie" {
-            return Json(search(films, &query)).into_response();
-        }
-        if let Some(id) = place.strip_prefix("/movie/") {
-            let film = films
-                .iter()
-                .find(|film| film["id"].as_i64() == id.parse().ok());
-            let none = || (StatusCode::NOT_FOUND, "{}").into_response();
-            return film.map_or_else(none, |film| Json(film).into_response());
+        let none = || (StatusCode::NOT_FOUND, "{}").into_response();
+        // Films and series have the same IDs.
+        for (search_in, one, has) in [
+            ("/search/movie", "/movie/", "title"),
+            ("/search/tv", "/tv/", "name"),
+        ] {
+            let mut films = films.iter().filter(|film| film.get(has).is_some());
+            if place == search_in {
+                return Json(search(films, &query)).into_response();
+            }
+            let Some(id) = place.strip_prefix(one) else {
+                continue;
+            };
+            let (id, season) = id.split_once("/season/").unzip();
+            let id = id.or(place.strip_prefix(one)).unwrap();
+            let film = films.find(|film| film["id"].as_i64() == id.parse().ok());
+            let season = season.map(|season| season.parse::<i64>().unwrap());
+            let found = film.and_then(|film| match season {
+                Some(_) => film["seasons"]
+                    .as_array()?
+                    .iter()
+                    .find(|is| is["season_number"].as_i64() == season),
+                None => Some(film),
+            });
+            return found.map_or_else(none, |found| Json(found).into_response());
         }
         [b"\xff\xd8\xff", place.as_bytes()].concat().into_response()
     }
 
     /// As TMDb: by single words, in all names, the best known first, and in pages. Here a page has 4.
-    fn search(films: &[Value], query: &HashMap<String, String>) -> Value {
+    fn search<'a>(
+        films: impl Iterator<Item = &'a Value>,
+        query: &HashMap<String, String>,
+    ) -> Value {
         let words = |name: &str| fold(name).split(' ').map(str::to_owned).collect::<Vec<_>>();
         let wanted = words(&query["query"]);
         let mut found = Vec::new();
@@ -1447,6 +1939,7 @@ mod tests {
             let read: Film = serde_json::from_value(film.clone()).unwrap();
             let has_word = |name: &str| words(name).iter().any(|word| wanted.contains(word));
             let year = query.get("primary_release_year");
+            let year = year.or(query.get("first_air_date_year"));
             let is_year = year.is_none_or(|year| read.year() == year.parse().ok());
             if is_year && read.names().any(has_word) {
                 let mut film = film.clone();
@@ -1455,6 +1948,10 @@ mod tests {
                     "release_dates",
                     "alternative_titles",
                     "translations",
+                    "content_ratings",
+                    "seasons",
+                    "status",
+                    "last_air_date",
                 ] {
                     film.as_object_mut().unwrap().remove(left_out);
                 }
@@ -1480,6 +1977,34 @@ mod tests {
             ]},
             "alternative_titles": {"titles": []},
             "translations": {"translations": []},
+        })
+    }
+
+    /// Its seasons have so many episodes of 50 minutes, called `1x1` and so on.
+    fn series(id: i64, name: &str, date: &str, votes: i64, seasons: &[(i64, i64)]) -> Value {
+        let season = |&(season, count): &(i64, i64)| {
+            let episode = |n: i64| {
+                json!({
+                    "id": id * 10_000 + season * 100 + n, "show_id": id, "season_number": season, "episode_number": n,
+                    "name": format!("{season}x{n}"), "overview": format!("About {season}x{n}."), "runtime": 50,
+                    "still_path": format!("/still{id}-{season}x{n}.jpg"), "crew": [], "guest_stars": [{"id": 7}],
+                })
+            };
+            json!({
+                "_id": "0a", "id": id * 100 + season, "season_number": season, "name": format!("Season {season}"),
+                "overview": format!("About season {season}."), "poster_path": format!("/season{id}-{season}.jpg"),
+                "episodes": (1..=count).map(episode).collect::<Vec<_>>(),
+            })
+        };
+        json!({
+            "id": id, "adult": false, "name": name, "original_name": name, "first_air_date": date,
+            "last_air_date": "2019-02-01", "status": "Returning Series", "in_production": true, "vote_count": votes,
+            "overview": format!("About {name}."), "episode_run_time": [50], "seasons": seasons.iter().map(season).collect::<Vec<_>>(),
+            "poster_path": format!("/poster{id}.jpg"), "backdrop_path": format!("/backdrop{id}.jpg"),
+            "content_ratings": {"results": [
+                {"descriptors": [], "iso_3166_1": "US", "rating": "TV-14"}, {"iso_3166_1": "DE", "rating": "16"},
+            ]},
+            "alternative_titles": {"results": []}, "translations": {"translations": []},
         })
     }
 
@@ -1720,6 +2245,7 @@ mod tests {
         ] {
             let title = Due {
                 id: String::new(),
+                kind: Kind::Film,
                 library_id: String::new(),
                 name: name.to_owned(),
                 part: None,
@@ -2670,7 +3196,7 @@ mod tests {
             };
             stand.heard();
             let got = run
-                .get_picture("Harbour-Lights", 1, Picture::Backdrop, Some(path))
+                .fetch_picture("Harbour-Lights", 1, Picture::Backdrop, Some(path))
                 .await;
             assert!(matches!(got, Err(Refused::Useless(_))), "{path}");
             assert_eq!(stand.heard(), [""; 0], "{path}");
@@ -2767,6 +3293,482 @@ mod tests {
         assert_eq!(sees().await, [""; 0]);
         run(&server).await.unwrap();
         assert_eq!(sees().await, ["Comet"]);
+    }
+
+    /// Adds a series as a look leaves it. Its ID is as with `add`, and those of its seasons that and the number.
+    async fn add_series(server: &TestServer, library: &str, name: &str, year: Option<i32>) {
+        let id = name.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+        server.add_series(library, &id, None).await;
+        let set = sqlx::query("UPDATE titles SET name = ?, year = ? WHERE id = ?");
+        let set = set.bind(name).bind(year).bind(id).execute(&server.app.db);
+        set.await.unwrap();
+    }
+
+    /// Adds an episode whose file says no name. Its ID is `c1x2` for `("c", 1, 2, 2)`.
+    async fn add_episode(server: &TestServer, series: &str, place: (&str, i64, i64, i64)) {
+        let (start, season, first, last) = place;
+        let id = format!("{start}{season}x{first}");
+        server
+            .add_episode(series, &id, Some((season, first, last)))
+            .await;
+        // As a look does when an episode comes in.
+        for set in [
+            "UPDATE titles SET name = '', sort_name = '', search_name = '' WHERE id = ?1",
+            "UPDATE titles SET tmdb_at = NULL WHERE kind = 'season'
+                 AND (series_id, season) IN (SELECT series_id, season FROM titles WHERE id = ?1)",
+        ] {
+            let set = sqlx::query(set).bind(&id).execute(&server.app.db);
+            set.await.unwrap();
+        }
+    }
+
+    /// The first column of what is found, in lines of text.
+    async fn list(server: &TestServer, query: &'static str) -> Vec<String> {
+        let list = sqlx::query_scalar(query).fetch_all(&server.app.db);
+        list.await.unwrap()
+    }
+
+    /// The questions about seasons since the last time.
+    fn seasons_heard(stand: &Stand) -> Vec<String> {
+        let heard = stand.heard().into_iter();
+        let mut heard: Vec<_> = heard
+            .filter_map(|what| {
+                let what = what.strip_prefix("/tv/")?.replace("/season/", " ");
+                let what = what.strip_suffix("?language=en-US")?.to_owned();
+                Some(what)
+            })
+            .collect();
+        heard.sort_unstable();
+        heard
+    }
+
+    #[tokio::test]
+    async fn a_series_only_gets_what_is_surely_about_it() {
+        let stand = Stand::with(vec![
+            // The same IDs and names as films.
+            film(1, "Harbour Lights", "2010-05-01", 90_000),
+            film(9, "Only A Film", "2010-05-01", 90_000),
+            series(1, "Harbour Lights", "2010-05-01", 1500, &[]),
+            series(2, "Harbour Lights", "1981-05-01", 10, &[]),
+            series(3, "Comet", "2005-05-01", 900, &[]),
+            with(
+                series(4, "Undertow", "2012-05-01", 30, &[]),
+                json!({"alternative_titles": {"results": [{"iso_3166_1": "US", "title": "The Diver", "type": ""}]},
+                    "translations": {"translations": [{"name": "Deutsch", "data": {"name": "Der Taucher"}}]},
+                    "original_name": "Sog"}),
+            ),
+            with(
+                series(5, "Harlequin", "1999-01-01", 5000, &[]),
+                json!({"adult": true}),
+            ),
+        ])
+        .await;
+        let (server, _, library) = stand.server().await;
+        let expected = [
+            ("Harbour Lights", Some(2010), json!(["matched", 1, 1])),
+            ("harbour lights!", Some(1982), json!(["matched", 2, 1])),
+            ("Harbour, Lights", None, json!(["matched", 1, 1])),
+            // Only for those that very many people know.
+            ("Comet", None, json!(["unsure", null, 1])),
+            ("Comet!", Some(2005), json!(["matched", 3, 1])),
+            ("Comets", Some(2005), json!(["none", null, 1])),
+            ("Comet?", Some(1950), json!(["none", null, 1])),
+            ("The Diver", Some(2012), json!(["matched", 4, 1])),
+            ("Harlequin", Some(1999), json!(["none", null, 1])),
+            ("Only A Film", Some(2010), json!(["none", null, 1])),
+        ];
+        for (name, year, expected) in expected {
+            add_series(&server, &library, name, year).await;
+            run(&server).await.unwrap();
+            let found = state(
+                &server,
+                &name.replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
+            )
+            .await;
+            assert_eq!(found, expected, "{name} {year:?}");
+            sql(&server, "DELETE FROM titles").await;
+        }
+        for name in ["Der Taucher", "Sog"] {
+            add_series(&server, &library, name, Some(2012)).await;
+            run(&server).await.unwrap();
+            let found = "SELECT name FROM titles WHERE tmdb_id = 4";
+            assert_eq!(list(&server, found).await, ["Undertow"], "{name}");
+            sql(&server, "DELETE FROM titles").await;
+        }
+        // A file says that it is this one, and that one is a series.
+        add_series(&server, &library, "Any name", None).await;
+        sql(&server, "UPDATE titles SET tmdb_id = 2").await;
+        run(&server).await.unwrap();
+        assert_eq!(
+            list(&server, "SELECT name || year FROM titles").await,
+            ["Harbour Lights1981"]
+        );
+        let heard = stand.heard();
+        assert!(!heard.iter().any(|what| what.contains("movie")));
+    }
+
+    /// `[name, description, minutes, match, still, tmdb_id]` of each episode by its ID, and of each season its poster.
+    const EPISODES: &str =
+        "SELECT id || ' ' || json_array(name, description, runtime_ms / 60000, \"match\",
+             ifnull(still, poster) IS NOT NULL, tmdb_id)
+         FROM titles WHERE kind IN ('season', 'episode') ORDER BY kind, id";
+
+    #[tokio::test]
+    async fn one_question_for_each_season_that_is_here_and_none_for_an_episode() {
+        let comet = with(
+            series(
+                1,
+                "Comet",
+                "2010-05-01",
+                1500,
+                &[(0, 2), (1, 4), (2, 5), (3, 1)],
+            ),
+            json!({"status": "Ended"}),
+        );
+        let mut comet = comet;
+        comet["seasons"][0]["name"] = json!("Specials");
+        comet["seasons"][2]["name"] = json!("The Return");
+        // Nobody has written more than that yet.
+        comet["seasons"][1]["episodes"][3]["name"] = json!("Episode 4");
+        comet["seasons"][1]["episodes"][3]["overview"] = json!("");
+        comet["seasons"][1]["episodes"][3]["still_path"] = json!(null);
+        comet["seasons"][1]["episodes"][3]["runtime"] = json!(null);
+        let stand = Stand::with(vec![comet]).await;
+        let (mut server, admin, library) = stand.server().await;
+        add_series(&server, &library, "Comet", Some(2010)).await;
+        for place in [
+            ("c", 0, 2, 2),
+            ("c", 1, 1, 1),
+            ("c", 1, 2, 3),
+            ("c", 1, 4, 4),
+            ("c", 1, 9, 9),
+            ("c", 2, 1, 1),
+        ] {
+            add_episode(&server, "Comet", place).await;
+        }
+        server.add_episode("Comet", "interview", None).await;
+        sql(
+            &server,
+            "UPDATE files SET episode_name = 'Finale' WHERE id IN ('c1x4', 'c1x9');
+             UPDATE titles SET name = 'Finale', search_name = 'finale' WHERE id IN ('c1x4', 'c1x9')",
+        )
+        .await;
+        run(&server).await.unwrap();
+        let expected = [
+            r#"c0x2 ["0x2","About 0x2.",50,"matched",1,10002]"#,
+            r#"c1x1 ["1x1","About 1x1.",50,"matched",1,10101]"#,
+            r#"c1x2 ["1x2 / 1x3","About 1x2.\n\nAbout 1x3.",100,"matched",1,10102]"#,
+            r#"c1x4 ["Finale",null,null,"matched",0,10104]"#,
+            r#"c1x9 ["Finale",null,null,"none",0,null]"#,
+            r#"c2x1 ["2x1","About 2x1.",50,"matched",1,10201]"#,
+            r#"interview ["interview",null,null,"none",0,null]"#,
+            r#"Comet-0 ["","About season 0.",null,"matched",1,100]"#,
+            r#"Comet-1 ["","About season 1.",null,"matched",1,101]"#,
+            r#"Comet-2 ["The Return","About season 2.",null,"matched",1,102]"#,
+            r#"Comet-other ["",null,null,"none",0,null]"#,
+        ];
+        assert_eq!(list(&server, EPISODES).await, expected);
+        let mut heard = stand.heard();
+        heard.sort_unstable();
+        let expected = [
+            "/search/tv?query=Comet&include_adult=false&language=en-US&page=1",
+            "/tv/1/season/0?language=en-US",
+            "/tv/1/season/1?language=en-US",
+            "/tv/1/season/2?language=en-US",
+            "/tv/1?language=en-US&append_to_response=content_ratings%2Calternative_titles%2Ctranslations",
+            "/w1280/backdrop1.jpg",
+            "/w300/still1-0x2.jpg",
+            "/w300/still1-1x1.jpg",
+            "/w300/still1-1x2.jpg",
+            "/w300/still1-2x1.jpg",
+            "/w342/poster1.jpg",
+            "/w342/season1-0.jpg",
+            "/w342/season1-1.jpg",
+            "/w342/season1-2.jpg",
+            "/w780/poster1.jpg",
+            "/w780/season1-0.jpg",
+            "/w780/season1-1.jpg",
+            "/w780/season1-2.jpg",
+        ];
+        assert_eq!(heard, expected);
+        let shown = server.ask(&admin, "GET /v1/titles/Comet", Value::Null);
+        let shown = shown.await.body;
+        for (name, expected) in [
+            ("year", json!(2010)),
+            ("last_year", json!(2019)),
+            ("age_rating", json!(14)),
+            ("runtime_ms", Value::Null),
+            ("description", json!("About Comet.")),
+        ] {
+            assert_eq!(shown[name], expected, "{name}");
+        }
+        let one = server.ask(&admin, "GET /v1/titles/c1x2", Value::Null);
+        let still = format!(
+            "GET {}?width=300",
+            one.await.body["still"].as_str().unwrap()
+        );
+        assert_eq!(server.ask(&admin, &still, Value::Null).await.status, 200);
+        let found = server.ask(&admin, "GET /v1/titles?search=finale", Value::Null);
+        assert_eq!(found.await.body["titles"].as_array().unwrap().len(), 2);
+
+        run(&server).await.unwrap();
+        assert_eq!(stand.heard(), [""; 0]);
+        // Something is still missing about season 1, and only there.
+        server.app.clock.move_on(days(8));
+        run(&server).await.unwrap();
+        assert_eq!(seasons_heard(&stand), ["1 1"]);
+        add_episode(&server, "Comet", ("c", 2, 5, 5)).await;
+        run(&server).await.unwrap();
+        assert_eq!(seasons_heard(&stand), ["1 2"]);
+        assert_eq!(state(&server, "c2x5").await, json!(["matched", 10205, 0]));
+        // It turns out to be another one, that TMDb doesn't have.
+        sql(
+            &server,
+            "UPDATE titles SET episode = 7, last_episode = 7 WHERE id = 'c2x5';
+             UPDATE titles SET tmdb_at = NULL WHERE id = 'Comet-2'",
+        )
+        .await;
+        run(&server).await.unwrap();
+        let all = list(&server, EPISODES).await;
+        assert_eq!(all[6], r#"c2x5 ["",null,null,"none",0,null]"#);
+        sql(&server, "DELETE FROM titles WHERE id = 'c2x5'").await;
+        stand.heard();
+        server.app.clock.move_on(days(151));
+        run(&server).await.unwrap();
+        assert_eq!(seasons_heard(&stand), ["1 0", "1 1", "1 2"]);
+
+        // Another country rates it in another way. Nothing else is asked for that.
+        stand.stand_in(&mut server, "DE");
+        follow_country(&server.app).await.unwrap();
+        let rating = "SELECT ifnull(age_rating, 'none') || '' FROM titles WHERE kind = 'series'";
+        assert_eq!(list(&server, rating).await, ["none"]);
+        run(&server).await.unwrap();
+        assert_eq!(list(&server, rating).await, ["16"]);
+        assert_eq!(seasons_heard(&stand), [""; 0]);
+
+        // Nobody answers for half a year. What only TMDb had goes, the names of episodes too.
+        stand.says(|_| says(500, ""));
+        server.app.clock.move_on(days(181));
+        run(&server).await.unwrap_err();
+        let expected = [
+            r#"c0x2 ["",null,null,"none",0,null]"#,
+            r#"c1x1 ["",null,null,"none",0,null]"#,
+            r#"c1x2 ["",null,null,"none",0,null]"#,
+            r#"c1x4 ["Finale",null,null,"none",0,null]"#,
+            r#"c1x9 ["Finale",null,null,"none",0,null]"#,
+            r#"c2x1 ["",null,null,"none",0,null]"#,
+            r#"interview ["interview",null,null,"none",0,null]"#,
+            r#"Comet-0 ["",null,null,"none",0,null]"#,
+            r#"Comet-1 ["",null,null,"none",0,null]"#,
+            r#"Comet-2 ["",null,null,"none",0,null]"#,
+            r#"Comet-other ["",null,null,"none",0,null]"#,
+        ];
+        assert_eq!(list(&server, EPISODES).await, expected);
+        let left = "SELECT name || json_array(description, last_year, age_rating, poster, backdrop) FROM titles
+             WHERE kind = 'series'";
+        assert_eq!(
+            list(&server, left).await,
+            ["Comet[null,null,null,null,null]"]
+        );
+        // Without the one that is no title any more.
+        pictures::clean_up(server.app.clone()).await.unwrap();
+        let cache = &server.app.restores.settings.folders.cache;
+        assert_eq!(fs::read_dir(cache.join("pictures")).unwrap().count(), 0);
+        stand.is_itself();
+        run(&server).await.unwrap();
+        assert_eq!(state(&server, "c1x1").await, json!(["matched", 10101, 0]));
+    }
+
+    /// Whatever TMDb is about to say is about what was here before.
+    #[tokio::test]
+    async fn what_changes_in_a_season_while_tmdb_is_asked_is_asked_for_again() {
+        for (while_asking, change, expected) in [
+            // Another episode comes in, before it is known what is here and after.
+            ("/season/1", "", "matched"),
+            ("/w300/still1-1x1", "", "none"),
+            // The first one is another by now.
+            (
+                "/w300/still1-1x1",
+                "UPDATE titles SET episode = 3, last_episode = 3 WHERE id = 'c1x1'",
+                "none",
+            ),
+            // The series is, and a look has forgotten everything.
+            (
+                "/season/1",
+                "UPDATE titles SET \"match\" = 'none', tmdb_id = NULL, tmdb_at = NULL WHERE id = 'Comet'",
+                "none",
+            ),
+        ] {
+            let comet = series(1, "Comet", "2010-05-01", 1500, &[(1, 3)]);
+            let stand = Stand::with(vec![comet]).await;
+            let (server, _, library) = stand.server().await;
+            add_series(&server, &library, "Comet", Some(2010)).await;
+            add_episode(&server, "Comet", ("c", 1, 1, 1)).await;
+            stand.says(move |what| what.contains(while_asking).then(later).flatten());
+            let running = tokio::spawn(get_information(server.app.clone()));
+            stand.until_asked(while_asking).await;
+            add_episode(&server, "Comet", ("c", 1, 2, 2)).await;
+            sql(&server, change).await;
+            stand.go.notify_one();
+            running.await.unwrap().unwrap();
+            assert_eq!(state(&server, "c1x2").await[0], expected, "{change}");
+            let is_done = expected == "matched";
+            let season = state(&server, "Comet-1").await;
+            assert_eq!(season[2], i32::from(is_done), "{change}");
+            stand.is_itself();
+            run(&server).await.unwrap();
+            let wrong = "SELECT id FROM titles WHERE \"match\" <> 'matched' OR kind = 'episode' AND (name <> season || 'x' || episode
+                 OR tmdb_id <> 10100 + episode OR still IS NULL) OR kind <> 'episode' AND tmdb_at IS NULL";
+            assert_eq!(list(&server, wrong).await, [""; 0], "{change}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_season_without_a_good_answer_holds_up_no_other() {
+        let all: Vec<_> = (1..=9)
+            .map(|id| series(id, &format!("Show{id}"), "2010-05-01", 9, &[(1, 3), (2, 3)]))
+            .collect();
+        for (answer, is_asked) in [
+            (|| says(500, "")) as fn() -> _, // nobody knows whose fault that is
+            || says(200, "[1]"),
+            // About another season, or another series.
+            || {
+                says(
+                    200,
+                    r#"{"id": 9, "season_number": 7, "episodes": [{"id": 9, "episode_number": 1}]}"#,
+                )
+            },
+            || {
+                says(
+                    200,
+                    r#"{"id": 9, "season_number": 1, "episodes": [{"id": 9, "show_id": 77, "episode_number": 1}]}"#,
+                )
+            },
+            || says(404, "{}"),
+        ]
+        .into_iter()
+        .zip([0, 1, 1, 1, 1])
+        {
+            let stand = Stand::with(all.clone()).await;
+            let (server, _, library) = stand.server().await;
+            for id in 1..=9 {
+                let name = format!("Show{id}");
+                add_series(&server, &library, &name, Some(2010)).await;
+                for season in [1, 2] {
+                    let start = format!("{id}-");
+                    add_episode(&server, &name, (&start, season, 1, 1)).await;
+                }
+            }
+            stand.says(move |what| {
+                what.starts_with("/tv/3/season/1")
+                    .then(answer)
+                    .flatten()
+            });
+            // One that isn't there is no failure.
+            let done = run(&server).await;
+            let is_failure = answer().unwrap().status() != 404;
+            assert_eq!(done.is_err(), is_failure);
+            assert_eq!(server.app.tmdb.problem(), None);
+            let missing = "SELECT id FROM titles WHERE \"match\" <> 'matched' ORDER BY id";
+            assert_eq!(list(&server, missing).await, ["3-1x1", "Show3-1"]);
+            assert_eq!(state(&server, "Show3-1").await[2], is_asked);
+            stand.is_itself();
+            stand.heard();
+            server.app.clock.move_on(days(8));
+            run(&server).await.unwrap();
+            assert_eq!(seasons_heard(&stand), ["3 1"]);
+            assert_eq!(list(&server, missing).await, [""; 0]);
+        }
+
+        // One picture never comes. The season is asked for again, and all others have theirs.
+        let stand = Stand::with(all).await;
+        let (server, _, library) = stand.server().await;
+        add_series(&server, &library, "Show1", Some(2010)).await;
+        for episode in 1..=3 {
+            add_episode(&server, "Show1", ("s", 1, episode, episode)).await;
+        }
+        stand.says(|what| what.contains("still1-1x1").then(|| says(500, "")).flatten());
+        run(&server).await.unwrap_err();
+        let stills = "SELECT id FROM titles WHERE still IS NOT NULL ORDER BY id";
+        assert_eq!(list(&server, stills).await, ["s1x2", "s1x3"]);
+        assert_eq!(state(&server, "Show1-1").await, json!(["matched", 101, 0]));
+    }
+
+    #[tokio::test]
+    async fn two_series_that_are_one_become_one_and_nobody_loses_a_place() {
+        let comet = with(
+            series(1, "Comet", "2010-05-01", 1500, &[(1, 5), (2, 5)]),
+            json!({"alternative_titles": {"results": [{"title": "Komet"}]}}),
+        );
+        let stand = Stand::with(vec![comet, film(1, "Moth", "2010-05-01", 1500)]).await;
+        let (server, admin, library) = stand.server().await;
+        add(&server, &library, "Moth", Some(2010)).await;
+        add_series(&server, &library, "Comet", Some(2010)).await;
+        add_series(&server, &library, "Komet", Some(2010)).await;
+        for place in [("a", 1, 1, 1), ("a", 1, 2, 2), ("a", 1, 4, 5)] {
+            add_episode(&server, "Comet", place).await;
+        }
+        for place in [
+            ("b", 1, 1, 1),
+            ("b", 1, 2, 3),
+            ("b", 1, 4, 5),
+            ("b", 2, 1, 1),
+        ] {
+            add_episode(&server, "Komet", place).await;
+        }
+        server.add_episode("Comet", "one", None).await;
+        server.add_episode("Komet", "other", None).await;
+        // The first has no file of this one right now, and nothing else of the season is there.
+        sql(
+            &server,
+            "UPDATE titles SET added_at = rowid;
+             UPDATE files SET missing_since = 1 WHERE id LIKE 'a%';
+             UPDATE titles SET missing_since = 1 WHERE id LIKE 'a%' OR id = 'Comet-1'",
+        )
+        .await;
+        let mut passes = Vec::new();
+        for title in ["b1x1", "b1x2", "b2x1"] {
+            let new = json!({"title_id": title});
+            let started = server.ask(&admin, "POST /v1/me/playback", new).await;
+            assert_eq!(started.status, 201, "{}", started.body);
+            passes.push(format!("GET {}", started.body["address"].as_str().unwrap()));
+        }
+        sql(
+            &server,
+            "INSERT INTO progress (account_id, title_id, position_ms, is_watched, changed_at, seen_at)
+                 SELECT a.id, t.id, 60000, 0, t.id LIKE 'b%', 5 FROM accounts a, titles t WHERE t.kind = 'episode'",
+        )
+        .await;
+        run(&server).await.unwrap();
+
+        let titles = "SELECT concat_ws(' ', t.id, t.series_id, t.\"match\",
+                 (SELECT group_concat(id, '+' ORDER BY id) FROM files WHERE title_id = t.id),
+                 'at ' || (SELECT changed_at FROM progress WHERE title_id = t.id),
+                 iif(t.missing_since IS NULL, NULL, 'missing'))
+             FROM titles t ORDER BY t.kind, t.id";
+        let expected = [
+            "a1x1 Comet matched a1x1+b1x1 at 1",
+            "a1x2 Comet matched a1x2 at 0 missing",
+            "a1x4 Comet matched a1x4+b1x4 at 1",
+            "b1x2 Comet matched b1x2 at 1",
+            "b2x1 Comet matched b2x1 at 1",
+            "one Comet none one at 0",
+            "other Comet none other at 0",
+            "Moth matched Moth",
+            "Comet-1 Comet matched",
+            "Comet-other Comet none",
+            "Komet-2 Comet matched",
+            "Comet matched",
+        ];
+        assert_eq!(list(&server, titles).await, expected);
+        for pass in &passes {
+            let answer = server.ask_with(pass, Value::Null, &[]).await;
+            assert_eq!(answer.status, 200);
+        }
+        // Once each, for the one that is left.
+        assert_eq!(seasons_heard(&stand), ["1 1", "1 2"]);
+        run(&server).await.unwrap();
+        assert_eq!(stand.heard(), [""; 0]);
     }
 
     /// Real files, a look, and then TMDb.

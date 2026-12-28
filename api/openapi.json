@@ -9237,7 +9237,7 @@
     "/v1/tmdb/key": {
       "put": {
         "summary": "Save the key for TMDb, if TMDb takes it. For admins, after their own password.",
-        "description": "The server then gets information for films that have none. The key is in no answer, no log and no backup.",
+        "description": "The server then gets information for films and series that have none. The key is in no answer, no log and no backup.",
         "operationId": "setTmdbKey",
         "requestBody": {
           "content": {
@@ -9347,7 +9347,7 @@
       },
       "delete": {
         "summary": "Remove the key for TMDb from this server. For admins, after their own password.",
-        "description": "What films have already stays.",
+        "description": "What films and series have already stays until it is 180 days old.",
         "operationId": "removeTmdbKey",
         "responses": {
           "204": {
@@ -13121,7 +13121,7 @@
       },
       "Tmdb": {
         "type": "object",
-        "description": "Whether films get their information from TMDb.",
+        "description": "Whether films and series get their information from TMDb.",
         "required": [
           "has_key"
         ],

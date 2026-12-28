@@ -2596,7 +2596,7 @@ const getTmdb = ( options?: CallOptions) =>
   });
 
 /**
- * The server then gets information for films that have none. The key is in no answer, no log and no backup.
+ * The server then gets information for films and series that have none. The key is in no answer, no log and no backup.
  * @summary Save the key for TMDb, if TMDb takes it. For admins, after their own password.
  */
 const setTmdbKey = (newTmdbKey: NewTmdbKey, options?: CallOptions) =>
@@ -2610,7 +2610,7 @@ const setTmdbKey = (newTmdbKey: NewTmdbKey, options?: CallOptions) =>
   });
 
 /**
- * What films have already stays.
+ * What films and series have already stays until it is 180 days old.
  * @summary Remove the key for TMDb from this server. For admins, after their own password.
  */
 const removeTmdbKey = ( options?: CallOptions) =>
