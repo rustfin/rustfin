@@ -1,14 +1,25 @@
-// Carrying on with a film, its subtitles and its sounds, against a real server with small test films. The server's
-// answers that only the next parts of this piece give are made up here: see `offer`.
+// Carrying on with a film, its subtitles and its sounds, against a real server with small test films. Only `offer`
+// and `holdLines` make up what no test film has, or what has to come piece by piece.
 import { expect, type Page } from "@playwright/test";
-import type { Account, Client, Library, NewPlayback, PlaybackPass, TitleDetails } from "@rustfin/toolkit";
+import type {
+  Account,
+  Client,
+  Library,
+  LibraryDetails,
+  NewPlayback,
+  PlaybackPass,
+  TitleDetails,
+} from "@rustfin/toolkit";
+import { rmSync } from "node:fs";
 import {
   button,
   COMPUTER,
   dealtWith,
   expectAccessible,
   filmToConvert,
+  filmWithChoices,
   hold,
+  linesUpTo,
   noteAnswers,
   otherPage,
   PHONE,
@@ -227,6 +238,111 @@ test("a converted film begins at its place, and says nothing before it is there"
   expect(told.places.filter((place) => place < 130_000)).toEqual([]);
 });
 
+test("back from any film in the row its tile has the focus, also when it goes to the front", async ({
+  page,
+  own,
+}) => {
+  test.slow();
+  const app = await begin(own, page);
+  const names = ["Harbour", "Meadow", "Night Train", "Rain"];
+  const ids = await own.addFilms(app, "Films", names.map((name) => ({ name, seconds: 60 })));
+  for (const name of names) await watch(app, ids[name]!, 10_000);
+  const tiles = row(page).getByRole("link");
+  for (const [layout, name] of [
+    ["normal", "Meadow"],
+    ["tv", "Night Train"],
+  ] as const) {
+    await page.goto(`/?layout=${layout}`);
+    await expect(tiles.nth(2)).toContainText(name);
+    await tiles.nth(2).click();
+    await canPlay(page);
+    await jump(page, 30);
+    await expect.poll(() => now(page)).toBeGreaterThan(30.1);
+    await link(page, "Back").click();
+    await expect(tiles.first()).toContainText(name);
+    await expect(tiles.first()).toBeFocused();
+  }
+  // Seen to its end, it isn't in the row any more.
+  await tiles.nth(2).click();
+  await canPlay(page);
+  await jump(page, 59);
+  await expect(video(page)).toHaveJSProperty("ended", true);
+  await link(page, "Back").click();
+  await expect(tiles).toHaveCount(3);
+  await expect(tiles.first()).toBeFocused();
+});
+
+test("the last place counts on the wall and on the film's page, also when it is saved after they show", async ({
+  page,
+  own,
+}) => {
+  test.slow();
+  const app = await begin(own, page);
+  const names = Array.from({ length: 40 }, (_, i) => `Film ${String(i).padStart(2, "0")}`);
+  const ids = await own.addFilms(app, "Films", names.map((name) => ({ name, seconds: 60 })));
+  await page.setViewportSize(PHONE);
+  // Only the stop says it.
+  await hold(page, "**/position");
+  const free: (() => void)[] = [];
+  await page.route("**/v1/me/playback/*", async (route) => {
+    if (route.request().method() === "DELETE") await new Promise<void>((go) => free.push(go));
+    await route.fallback();
+  });
+  const middle = wall(page).getByRole("link", { name: /Film 20/ });
+  const top = async () => Math.round((await middle.boundingBox())!.y);
+  await page.goto("/");
+  await expect(wall(page).getByRole("link").first()).toBeVisible();
+  await page.evaluate(() => scrollTo(0, 1_500));
+  await middle.click();
+  await link(page, "Play").click();
+  await canPlay(page);
+  await jump(page, 30);
+  await canPlay(page);
+  const known = page.waitForResponse(`**/v1/titles/${ids["Film 20"]}`);
+  await link(page, "Back").click();
+  await known;
+  await expect(link(page, "Play")).toBeVisible();
+  const empty = page.waitForResponse("**/v1/me/continue");
+  await link(page, "All films").click();
+  await empty;
+  await expect(middle).toBeFocused();
+  await expect(row(page)).toHaveCount(0);
+  const before = await top();
+  await expect.poll(() => free.length).toBe(1);
+  free[0]!();
+  await expect(row(page).getByRole("link")).toHaveText([/Film 20/]);
+  // The row alone changed, and the wall stays where it is.
+  await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+
+  await middle.click();
+  await link(page, /^Carry on at 0:3\d$/).click();
+  await canPlay(page);
+  await jump(page, 45);
+  await canPlay(page);
+  const old = page.waitForResponse(`**/v1/titles/${ids["Film 20"]}`);
+  await link(page, "Back").click();
+  await old;
+  await expect(link(page, /^Carry on at 0:3\d$/)).toBeVisible();
+  await expect.poll(() => free.length).toBe(2);
+  free[1]!();
+  await expect(link(page, /^Carry on at 0:4\d$/)).toBeVisible();
+});
+
+test("a film in the row that can't be played leads to its page, which says why", async ({ page, own }) => {
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
+  await watch(app, ids["Harbour"]!, 30_000);
+  const [{ id, folders }] = (await app.listLibraryDetails()).data as [LibraryDetails];
+  // As if its disk is off.
+  rmSync(folders[0]!.path, { recursive: true });
+  await app.lookThroughLibrary(id);
+  await page.goto("/");
+  await expect(row(page).getByRole("link")).toHaveText([/Harbour\s*Not reachable/]);
+  await row(page).getByRole("link").click();
+  await expect(page).toHaveURL(`/film/${ids["Harbour"]}`);
+  await expect(page.getByText(/can't reach/)).toBeVisible();
+});
+
 test("a film is marked as watched or not from its page, and leaves the row", async ({ page, own }) => {
   const app = await begin(own, page);
   const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
@@ -357,34 +473,26 @@ test("nobody sees what someone else started, also when that answer comes late", 
   await expect(page.getByText("Not for Robin")).toHaveCount(0);
 });
 
-const SOUNDS = [
-  { index: 1, language: "en", title: "English", channels: 6, is_commentary: false },
-  { index: 2, language: "de", title: null, channels: 2, is_commentary: false },
-  { index: 3, language: "en", title: "The director", channels: 1, is_commentary: true },
-];
-const plain = { title: null, is_forced: false, is_for_deaf: false };
-const SUBTITLES = [
-  { ...plain, id: "4", language: "en" },
-  { ...plain, id: "5", language: "en", is_for_deaf: true },
-  { ...plain, id: "6", language: "de", title: "Signs", is_forced: true },
-  { ...plain, id: "beside", language: null, title: "<b>Notes</b>" },
-];
+/** The film whose second and third sound and subtitles are real, and a file with more beside it. */
+const withChoices = (outputDir: string, name = "Harbour") => ({
+  name,
+  file: filmWithChoices(outputDir, 100),
+  beside: { ".<b>Notes<b>.srt": linesUpTo(100, "Note") },
+});
 
-/**
- * Answers as if every film had these sounds and subtitles, and as if the server could play the other sounds. Returns
- * what the page asked for. `refuse` a sound with what it returns.
- */
-async function offer(page: Page, change: Partial<PlaybackPass> = {}, refuse?: () => string | undefined) {
+/** Answers as if every film had this, for what no test film can have. */
+const offer = (page: Page, change: Partial<PlaybackPass>) =>
+  page.route("**/v1/me/playback", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), ...change } });
+  });
+
+/** What this page asks for from here on when it starts a playback session. */
+function listenToStarts(page: Page) {
   const asked: NewPlayback[] = [];
-  await page.route("**/v1/me/playback", async (route) => {
-    const { sound, ...rest } = route.request().postDataJSON() as NewPlayback;
-    asked.push({ sound, ...rest });
-    const message = sound != null && refuse?.();
-    if (message)
-      return route.fulfill({ status: 409, json: { error: "too_many_conversions", message } });
-    const answer = await route.fetch({ postData: JSON.stringify(rest) });
-    const more = { sounds: SOUNDS, sound: sound ?? 1, subtitles: SUBTITLES, subtitle: null };
-    await route.fulfill({ response: answer, json: { ...(await answer.json()), ...more, ...change } });
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/v1/me/playback"))
+      asked.push(request.postDataJSON());
   });
   return asked;
 }
@@ -458,29 +566,35 @@ const openPanel = (page: Page) => button(page, "Sound and subtitles").click();
 const choice = (page: Page, list: string, name: string | RegExp) =>
   panel(page).getByRole("group", { name: list }).getByRole("radio", { name });
 
+/** The words that are on the film right now. */
+const active = (page: Page) =>
+  video(page).evaluate((node: HTMLVideoElement) =>
+    [...node.textTracks].flatMap(({ activeCues }) =>
+      [...(activeCues ?? [])].map((cue) => (cue as VTTCue).text),
+    ),
+  );
+
 test("subtitles come in pieces, follow a jump and a broken connection, and no line is there twice", async ({
   page,
   own,
-}) => {
+}, { outputDir }) => {
   const app = await begin(own, page);
-  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
-  await offer(page);
+  const ids = await own.addFilms(app, "Films", [withChoices(outputDir)]);
   await holdLines(page);
   await page.goto(`/play/${ids["Harbour"]}`);
   await canPlay(page);
   await pause(page);
   expect(await askedLines(page)).toEqual([]);
   await openPanel(page);
-  await expect(panel(page).getByRole("radio")).toHaveCount(3 + 1 + 4);
   await expect(panel(page).locator("label")).toHaveText([
     "English 5.1",
     "German stereo",
-    "English The director · commentary · mono",
+    "English commentary · mono",
     "Off",
     "English",
     "English for the hard of hearing",
-    "German Signs · forced",
-    "Unknown language <b>Notes</b>",
+    "German forced",
+    "Unknown language <b>Notes<b>",
   ]);
   await expect(choice(page, "Subtitles", "Off")).toBeChecked();
   await expect(page.locator(".bar")).toHaveCSS("opacity", "1");
@@ -489,12 +603,13 @@ test("subtitles come in pieces, follow a jump and a broken connection, and no li
   await choice(page, "Subtitles", "English").first().click();
   await expect.poll(() => askedLines(page)).toEqual(["4 from 0"]);
   await answer(page, "send", "WEBVTT\n\n00:01.000 --> 00:02.5");
-  await answer(page, "send", "00\n<i>One</i>\n");
+  await answer(page, "send", "00\n<i>One</i>\nand a h");
+  await answer(page, "send", "alf\n\n");
   // Without waiting for what comes after it.
-  await expect.poll(() => shown(page)).toEqual({ tracks: ["English"], lines: ["1-2.5 <i>One</i>"] });
-  await answer(page, "send", "and a half\n\n00:20.000 --> 00:22.000\nTwo\n");
-  const lines = ["1-2.5 <i>One</i>\nand a half", "20-22 Two"];
-  await expect.poll(async () => (await shown(page)).lines).toEqual(lines);
+  const one = "1-2.5 <i>One</i>\nand a half";
+  await expect.poll(() => shown(page)).toEqual({ tracks: ["English"], lines: [one] });
+  await answer(page, "send", "\n\n00:20.000 --> 00:22.000\nTwo\n\n");
+  await expect.poll(async () => (await shown(page)).lines).toEqual([one, "20-22 Two"]);
 
   // A jump to what is there asks for nothing, and one further on begins there.
   await jump(page, 15);
@@ -502,21 +617,18 @@ test("subtitles come in pieces, follow a jump and a broken connection, and no li
   await jump(page, 40);
   await expect.poll(() => askedLines(page)).toEqual(["4 from 0, let go", "4 from 40"]);
   // A line that is still shown there comes again, with a time that is a little different.
-  await answer(page, "send", "WEBVTT\n\n00:20.001 --> 00:22.000\nTwo\n\n00:39.000 --> 00:44.000\nThree\n");
+  await answer(page, "send", "WEBVTT\n\n00:20.001 --> 00:22.000\nTwo\n\n00:39.000 --> 00:44.000\nThree\n\n");
   await expect.poll(async () => (await shown(page)).lines).toEqual(["20.001-22 Two", "39-44 Three"]);
-  const active = () =>
-    video(page).evaluate((node: HTMLVideoElement) =>
-      [...node.textTracks].flatMap(({ activeCues }) => [...(activeCues ?? [])].map((cue) => (cue as VTTCue).text)),
-    );
-  await expect.poll(active).toEqual(["Three"]);
+  await expect.poll(() => active(page)).toEqual(["Three"]);
 
   await jump(page, 41);
   await canPlay(page);
+  // From where they are now, and not from the last line: the server would take long to go on from an old one.
   await answer(page, "cut");
   await expect
     .poll(() => askedLines(page))
     .toEqual(["4 from 0, let go", "4 from 40", "4 from 41"]);
-  await answer(page, "send", "WEBVTT\n\n00:39.000 --> 00:44.000\nThree\n");
+  await answer(page, "send", "WEBVTT\n\n00:39.000 --> 00:44.000\nThree\n\n");
   await answer(page, "end");
   await expect.poll(async () => (await shown(page)).lines).toEqual(["39-44 Three"]);
   // All of it is there.
@@ -525,25 +637,56 @@ test("subtitles come in pieces, follow a jump and a broken connection, and no li
   expect(await askedLines(page)).toHaveLength(3);
   // Nothing of it is on the page.
   expect(await page.content()).not.toContain("Three");
+  // But what is before it isn't.
+  await jump(page, 20);
+  await expect.poll(async () => (await askedLines(page)).slice(3)).toEqual(["4 from 20"]);
 
   await choice(page, "Subtitles", "Off").click();
   await expect.poll(() => shown(page)).toEqual({ tracks: [], lines: [] });
   await expect(problem(page)).toHaveCount(0);
 });
 
-test("the choice of subtitles is kept for the next film, also one from the browser's own menu", async ({
+test("the subtitles in a film and beside it are there at their time, before and after a jump back", async ({
   page,
   own,
-}) => {
+}, { outputDir }) => {
   const app = await begin(own, page);
-  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
-  await offer(page, { subtitle: "6" });
-  await page.route("**/s/*/subtitles/*", (route) =>
-    route.fulfill({
-      contentType: "text/vtt",
-      body: "WEBVTT\n\n00:01.000 --> 00:59.000\nHello\n",
-    }),
-  );
+  const ids = await own.addFilms(app, "Films", [withChoices(outputDir)]);
+  // So the first lines aren't there at the start.
+  await watch(app, ids["Harbour"]!, 61_000);
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await canPlay(page);
+  await pause(page);
+  await openPanel(page);
+  for (const [name, word] of [
+    ["English", "Second"],
+    [/Notes/, "Note"],
+  ] as const) {
+    await jump(page, 71);
+    await canPlay(page);
+    await choice(page, "Subtitles", name).first().click();
+    await expect.poll(() => active(page)).toEqual([`${word} 70`]);
+    await jump(page, 21);
+    await expect.poll(() => active(page)).toEqual([`${word} 20`]);
+    await expect.poll(async () => (await shown(page)).lines).toContain(`90-94 ${word} 90`);
+    const { lines } = await shown(page);
+    expect(new Set(lines).size).toBe(lines.length);
+    // Between two of them.
+    await jump(page, 47);
+    await expect.poll(() => active(page)).toEqual([]);
+  }
+});
+
+test("the choice of subtitles is kept, also one from the browser's own menu", async ({
+  page,
+  own,
+}, { outputDir }) => {
+  test.slow();
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [withChoices(outputDir)]);
+  // With German sound the server shows the forced ones by itself.
+  const german = { "playback.sound_language": "de" };
+  await app.changeMySettings(german);
   // As Safari does while a film loads.
   await page.addInitScript(() => {
     addEventListener(
@@ -558,15 +701,15 @@ test("the choice of subtitles is kept for the next film, also one from the brows
   const kept = async () => (await app.getMySettings()).data as Record<string, unknown>;
   await page.goto(`/play/${ids["Harbour"]}`);
   // What the server picked is shown, and isn't a choice of the person.
-  await expect
-    .poll(() => shown(page))
-    .toEqual({ tracks: ["German · Signs · forced"], lines: ["1-59 Hello"] });
+  await expect.poll(async () => (await shown(page)).lines[0]).toBe("0-4 Second 0");
+  expect((await shown(page)).tracks).toEqual(["German · forced"]);
   await openPanel(page);
-  await expect(choice(page, "Subtitles", /Signs/)).toBeChecked();
-  expect(await kept()).toEqual({});
+  await expect(choice(page, "Sound", /German/)).toBeChecked();
+  await expect(choice(page, "Subtitles", /forced/)).toBeChecked();
+  expect(await kept()).toEqual(german);
 
   await choice(page, "Subtitles", /hard of hearing/).click();
-  await expect.poll(kept).toEqual({ "playback.subtitle_language": "en" });
+  await expect.poll(kept).toEqual({ ...german, "playback.subtitle_language": "en" });
   await expect.poll(async () => (await shown(page)).tracks).toEqual(["English · for the hard of hearing"]);
 
   /** As the menu of the browser's player does. None: off. */
@@ -576,28 +719,30 @@ test("the choice of subtitles is kept for the next film, also one from the brows
     }, label);
   await inMenu();
   await expect(choice(page, "Subtitles", "Off")).toBeChecked();
-  await expect.poll(kept).toEqual({});
+  await expect.poll(kept).toEqual(german);
   await inMenu("English");
   await expect(choice(page, "Subtitles", "English").first()).toBeChecked();
-  await expect.poll(kept).toEqual({ "playback.subtitle_language": "en" });
-  await expect.poll(() => shown(page)).toEqual({ tracks: ["English"], lines: ["1-59 Hello"] });
+  await expect.poll(kept).toEqual({ ...german, "playback.subtitle_language": "en" });
+  await expect.poll(async () => (await shown(page)).lines[0]).toBe("0-4 Second 0");
+  expect((await shown(page)).tracks).toEqual(["English"]);
   // Whoever wants only the forced ones doesn't want all of them the next time.
-  await choice(page, "Subtitles", /Signs/).click();
-  await expect.poll(kept).toEqual({});
+  await choice(page, "Subtitles", /forced/).click();
+  await expect.poll(kept).toEqual(german);
 });
 
 test("subtitles that the server can't read say so, and those of a pass that ended go on with the next", async ({
   page,
   own,
-}) => {
+}, { outputDir }) => {
   const app = await begin(own, page);
-  const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
-  await offer(page);
-  // The server of this step has none to send, and says so with a 404.
+  const film = withChoices(outputDir);
+  const ids = await own.addFilms(app, "Films", [
+    { ...film, beside: { ...film.beside, ".fr.srt": "no subtitles" } },
+  ]);
   await page.goto(`/play/${ids["Harbour"]}`);
   await canPlay(page);
   await openPanel(page);
-  await choice(page, "Subtitles", /German/).click();
+  await choice(page, "Subtitles", "French").click();
   await expect(problem(page)).toHaveText("The server can't read these subtitles.");
   await expect(video(page)).toBeVisible();
   await choice(page, "Subtitles", "Off").click();
@@ -607,33 +752,184 @@ test("subtitles that the server can't read say so, and those of a pass that ende
   await expect.poll(() => now(page)).toBeGreaterThanOrEqual(30);
   const old = await video(page).getAttribute("src");
   own.change((db) => db.run("UPDATE playbacks SET pass_made_at = 0"));
-  await page.route("**/s/*/subtitles/*", (route) =>
-    route.request().url().includes(old!.split("/")[2]!)
-      ? route.fulfill({ status: 404, json: { error: "not_found", message: "" } })
-      : route.fulfill({ body: "WEBVTT\n\n00:01.000 --> 00:59.000\nHello\n" }),
-  );
-  // The new pass is of the real server, which says what this film has. That is nothing.
-  await page.route("**/v1/me/playback/*/pass", async (route) => {
-    const answer = await route.fetch();
-    const more = { sounds: SOUNDS, sound: 1, subtitles: SUBTITLES, subtitle: null };
-    await route.fulfill({ response: answer, json: { ...(await answer.json()), ...more } });
-  });
-  await choice(page, "Subtitles", /German/).click();
-  await expect.poll(async () => (await shown(page)).lines).toEqual(["1-59 Hello"]);
+  await choice(page, "Subtitles", /Notes/).click();
+  await expect.poll(async () => (await shown(page)).lines).toContain("90-94 Note 90");
+  await expect(video(page)).not.toHaveAttribute("src", old!);
   await canPlay(page);
   expect(await now(page)).toBeGreaterThanOrEqual(30);
-  await expect(choice(page, "Subtitles", /German/)).toBeChecked();
+  await expect(choice(page, "Subtitles", /Notes/)).toBeChecked();
 });
 
-test("another sound goes on from the same place, and a refused one leaves the old one", async ({
+/** Which sound the server says is heard, for each playback session that this page starts from here on. */
+function listenToSounds(page: Page) {
+  const heard: PlaybackPass["sound"][] = [];
+  page.on("response", async (answer) => {
+    if (answer.request().method() === "POST" && answer.url().endsWith("/v1/me/playback"))
+      heard.push(((await answer.json()) as PlaybackPass).sound);
+  });
+  return heard;
+}
+
+test("a picked sound plays, also when the film starts again after an admin stopped it", async ({
+  page,
+  own,
+}, { outputDir }) => {
+  test.slow();
+  const app = await begin(own, page);
+  const ids = await own.addFilms(app, "Films", [withChoices(outputDir)]);
+  await watch(app, ids["Harbour"]!, 50_000);
+  const asked = listenToStarts(page);
+  const heard = listenToSounds(page);
+  await page.goto(`/play/${ids["Harbour"]}?from=start`);
+  await canPlay(page);
+  await openPanel(page);
+  const src = await video(page).getAttribute("src");
+  await choice(page, "Sound", /German/).click();
+  await expect(video(page)).not.toHaveAttribute("src", src!);
+  await canPlay(page);
+  const before = await now(page);
+  expect(before).toBeLessThan(40);
+  await expect.poll(() => now(page)).toBeGreaterThan(before + 1);
+
+  // Not because it is what the server picks by itself.
+  await expect.poll(async () => (await app.getMySettings()).data).toEqual({ "playback.sound_language": "de" });
+  await app.changeMySettings({ "playback.sound_language": null });
+  const [playback] = (await app.listPlayback()).data as { id: string }[];
+  await app.stopAnyPlayback(playback!.id);
+  await jump(page, 80);
+  await expect(problem(page)).toHaveText("An admin stopped this film.", { timeout: 30_000 });
+  await button(page, "Go on from here").click();
+  await expect.poll(() => now(page), { timeout: 30_000 }).toBeGreaterThan(80.5);
+  expect(heard).toEqual([1, 2, 2]);
+  const title_id = ids["Harbour"]!;
+  expect(asked).toEqual([
+    { title_id, from_start: true },
+    { title_id, sound: 2 },
+    // The beginning was only asked for once.
+    { title_id, from_start: false, sound: 2 },
+  ]);
+});
+
+test("the next film has the languages that someone picked in this one", async ({ page, own }, { outputDir }) => {
+  test.slow();
+  const app = await begin(own, page);
+  const films = [withChoices(outputDir), withChoices(outputDir, "Meadow")];
+  const ids = await own.addFilms(app, "Films", films);
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await canPlay(page);
+  await openPanel(page);
+  await choice(page, "Subtitles", "English").first().click();
+  await choice(page, "Sound", /German/).click();
+  await expect
+    .poll(async () => (await app.getMySettings()).data)
+    .toEqual({ "playback.sound_language": "de", "playback.subtitle_language": "en" });
+
+  const heard = listenToSounds(page);
+  await page.goto(`/play/${ids["Meadow"]}`);
+  await canPlay(page);
+  await openPanel(page);
+  await expect(choice(page, "Sound", /German/)).toBeChecked();
+  await expect(choice(page, "Subtitles", "English").first()).toBeChecked();
+  await expect.poll(async () => (await shown(page)).tracks).toEqual(["English"]);
+  await expect.poll(async () => (await shown(page)).lines).toContain("90-94 Second 90");
+  expect(heard).toEqual([2]);
+  const before = await now(page);
+  await expect.poll(() => now(page)).toBeGreaterThan(before + 1);
+});
+
+test("sounds and subtitles that read the same get numbers, and a language with no name is no problem", async ({
   page,
   own,
 }) => {
   const app = await begin(own, page);
   const ids = await own.addFilms(app, "Films", [{ name: "Harbour", seconds: 60 }]);
-  let message: string | undefined;
-  const asked = await offer(page, {}, () => message);
-  await page.route("**/s/*/subtitles/*", (route) => route.fulfill({ body: "WEBVTT\n" }));
+  const sound = { language: "en", title: null, channels: 2, is_commentary: false };
+  const subtitle = { language: "en", title: null, is_forced: false, is_for_deaf: false };
+  await offer(page, {
+    sounds: [
+      { ...sound, index: 1 },
+      { ...sound, index: 2 },
+      { ...sound, index: 3, channels: 6 },
+    ],
+    subtitles: [
+      { ...subtitle, id: "4" },
+      { ...subtitle, id: "5", title: "English" },
+      { ...subtitle, id: "6", is_forced: true },
+      { ...subtitle, id: "7", is_forced: true },
+      // The browser throws for this one.
+      { ...subtitle, id: "8", language: "e" },
+    ],
+  });
+  await page.goto(`/play/${ids["Harbour"]}`);
+  await canPlay(page);
+  await openPanel(page);
+  await expect(panel(page).locator("label")).toHaveText([
+    "English stereo",
+    "English 2 stereo",
+    "English 5.1",
+    "Off",
+    "English",
+    "English 2",
+    "English forced",
+    "English 2 forced",
+    "e",
+  ]);
+  const inMenu = await video(page).evaluate((node: HTMLVideoElement) =>
+    [...node.textTracks].map(({ label }) => label),
+  );
+  expect(inMenu).toEqual(["English", "English 2", "English · forced", "English 2 · forced", "e"]);
+});
+
+test.describe("with fingers too", () => {
+  test.use({ hasTouch: true });
+
+  test("a press beside what is open over the film closes that, and does nothing else", async ({
+    page,
+    own,
+  }, { outputDir }) => {
+    const app = await begin(own, page);
+    const ids = await own.addFilms(app, "Films", [withChoices(outputDir)]);
+    await page.goto(`/play/${ids["Harbour"]}`);
+    await canPlay(page);
+    await pause(page);
+    const before = await now(page);
+    const { width, height } = (await video(page).boundingBox())!;
+    // On the picture, and on the player's own button to play.
+    for (const [x, y] of [
+      [0.3 * width, 0.5 * height],
+      [0.02 * width, 0.96 * height],
+    ] as const) {
+      for (const press of [() => page.mouse.click(x, y), () => page.touchscreen.tap(x, y)]) {
+        await openPanel(page);
+        await expect(panel(page)).toBeVisible();
+        await press();
+        await expect(panel(page)).toBeHidden();
+        // The keys are for the film again.
+        await expect(video(page)).toBeFocused();
+        await expect(video(page)).toHaveJSProperty("paused", true);
+        expect(await now(page)).toBe(before);
+      }
+    }
+    // Closed in another way, nothing is in between any more.
+    await openPanel(page);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".cover")).toHaveCount(0);
+    await page.mouse.click(0.3 * width, 0.5 * height);
+    await expect(video(page)).toHaveJSProperty("paused", false);
+  });
+});
+
+test("another sound goes on from the same place, and a refused one leaves the old one", async ({
+  page,
+  own,
+}, { outputDir }) => {
+  test.slow();
+  own.settings["RUSTFIN_PLAYBACK__CONVERSIONS"] = "1";
+  await own.startAgain();
+  const app = await begin(own, page);
+  const films = [withChoices(outputDir), withChoices(outputDir, "Meadow")];
+  const ids = await own.addFilms(app, "Films", films);
+  const asked = listenToStarts(page);
   const told = listen(page);
   const playing = async () => ((await app.listPlayback()).data as { id: string }[]).map(({ id }) => id);
   const kept = async () => (await app.getMySettings()).data;
@@ -647,16 +943,18 @@ test("another sound goes on from the same place, and a refused one leaves the ol
   await expect(choice(page, "Sound", /5\.1/)).toBeChecked();
   await choice(page, "Subtitles", /German/).click();
 
-  message = "The server converts as many films as it can right now. Try again in a while.";
+  // Someone else has the only place.
+  const other = await app.startPlayback({ title_id: ids["Meadow"]!, sound: 2 });
+  if (other.status !== 201) throw new Error(other.data.error);
   await choice(page, "Sound", /German/).click();
-  await expect(problem(page)).toHaveText(message);
+  await expect(problem(page)).toContainText("the server is converting as many as it can at once");
+  expect((await app.stopPlayback(other.data.id, {})).status).toBe(204);
   await expect(choice(page, "Sound", /5\.1/)).toBeChecked();
   expect(await playing()).toEqual([first]);
   await expect(video(page)).toBeVisible();
   await expect(page.locator(".bar")).toHaveCSS("opacity", "1");
   await expectAccessible(page);
 
-  message = undefined;
   const src = await video(page).getAttribute("src");
   await choice(page, "Sound", /German/).click();
   await expect(video(page)).not.toHaveAttribute("src", src!);
@@ -684,12 +982,12 @@ test("another sound goes on from the same place, and a refused one leaves the ol
   // Before that, or the server would take the next place for older than the one that the old session saved.
   expect(told.places).toHaveLength(count + 1);
   const two = page.waitForRequest("**/v1/me/playback");
-  await choice(page, "Sound", /director/).click();
+  await choice(page, "Sound", /commentary/).click();
   await expect(page.getByText("Changing the sound…")).toBeVisible();
   await two;
   free();
   await expect(page.getByText("Changing the sound…")).toHaveCount(0);
-  await expect(choice(page, "Sound", /director/)).toBeChecked();
+  await expect(choice(page, "Sound", /commentary/)).toBeChecked();
   await expect.poll(playing).toHaveLength(1);
   expect(await playing()).not.toEqual(before);
   await expect(video(page)).toHaveJSProperty("paused", false);
@@ -714,7 +1012,7 @@ test("a film without a choice has no button for one, and one with only pictures 
   await page.goto(`/play/${ids["Harbour"]}`);
   await canPlay(page);
   await expect(button(page, "Sound and subtitles")).toHaveCount(0);
-  await offer(page, { sounds: SOUNDS.slice(0, 1), subtitles: [], has_picture_subtitles: true });
+  await offer(page, { has_picture_subtitles: true });
   await page.reload();
   await openPanel(page);
   await expect(panel(page)).toContainText("The subtitles of this film are pictures, as on a disc.");
@@ -731,7 +1029,7 @@ for (const [size, layout] of [
   test(`the row, a started film and the panel fit at ${size.width} px, ${layout} layout`, async ({
     page,
     own,
-  }) => {
+  }, { outputDir }) => {
     test.slow();
     const app = await begin(own, page);
     const long = "A Very Long Name That Goes On And On Until Nobody Can Read It Any More";
@@ -739,13 +1037,13 @@ for (const [size, layout] of [
     const films = names.map((name, i) => ({
       name,
       year: 1990 + i,
-      seconds: 200,
+      ...(i ? { seconds: 200 } : withChoices(outputDir, name)),
       poster: i % 3 ? PICTURE : "color=white",
       backdrop: PICTURE,
     }));
     const ids = await own.addFilms(app, "Films", films);
     for (const [i, name] of names.toReversed().entries())
-      await watch(app, ids[name]!, 20_000 * (names.length - i));
+      await watch(app, ids[name]!, 10_000 * (names.length - i));
     await page.setViewportSize(size);
     const check = async () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(size.width);
@@ -763,10 +1061,9 @@ for (const [size, layout] of [
     }
 
     await page.goto(`/film/${ids[long]}`);
-    await expect(link(page, "Carry on at 0:20")).toBeVisible();
+    await expect(link(page, "Carry on at 0:10")).toBeVisible();
     await check();
 
-    await offer(page);
     await page.goto(`/play/${ids[long]}`);
     await canPlay(page);
     await pause(page);
@@ -780,7 +1077,13 @@ for (const [size, layout] of [
       await expect(panel(page)).toBeVisible();
       await page.keyboard.press("ArrowDown");
       await expect(choice(page, "Sound", /5\.1/)).toBeFocused();
-      for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+      // The film with the other sound doesn't take the focus.
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(button(page, "Why is it converted?")).toBeVisible();
+      await canPlay(page);
+      await expect(choice(page, "Sound", /German/)).toBeFocused();
+      for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowDown");
       await expect(choice(page, "Subtitles", "English").first()).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(choice(page, "Subtitles", "English").first()).toBeChecked();
