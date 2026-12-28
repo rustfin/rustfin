@@ -55,11 +55,11 @@ export class Player {
     this.close();
     const turn = this.#turn;
     this.#willPlay = !isPaused;
-    // At once would be too early for Safari: it only knows its length after this. hls.js goes there by itself, but to a
-    // place in the first part only when that is there already, and then WebKit often hangs.
-    const begin = () => at && turn === this.#turn && (this.#video.currentTime = at);
-    this.#video.addEventListener("loadedmetadata", begin, { once: true });
     if (kind === "file" || playsHls(this.#video)) {
+      // At once would be too early for Safari: it only knows its length after this.
+      this.#video.addEventListener("loadedmetadata", () => at && (this.#video.currentTime = at), {
+        once: true,
+      });
       this.#video.src = address;
       // At once, because an iPhone loads nothing more before that.
       this.#play();
@@ -97,6 +97,11 @@ export class Player {
       // Only once it can: before that WebKit often hangs.
       this.#video.addEventListener("canplay", () => turn === this.#turn && this.#play(), {
         once: true,
+      });
+      // To a place in the first part it goes only once that part is there, and then WebKit often hangs.
+      this.#hls.on(Hls.Events.LEVEL_LOADED, (_, { details }) => {
+        if (at && at < (details.fragments[0]?.end ?? 0))
+          this.#video.addEventListener("loadedmetadata", () => (this.#video.currentTime = at), { once: true });
       });
       this.#hls.loadSource(address);
       this.#hls.attachMedia(this.#video);
