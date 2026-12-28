@@ -46,11 +46,11 @@ pub fn routes() -> OpenApiRouter<App> {
         .routes(routes!(server_folders))
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, sqlx::Type, ToSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, sqlx::Type, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(rename_all = "snake_case")]
 #[schema(as = LibraryKind)]
-enum Kind {
+pub enum Kind {
     Films,
     Series,
 }
@@ -111,7 +111,7 @@ struct LibraryDetails {
 struct LibraryFolder {
     path: String,
     state: FolderState,
-    /// How many films' files are in it, as of the last look.
+    /// How many files of films and episodes are in it, as of the last look.
     files: i64,
 }
 
@@ -175,7 +175,7 @@ struct NewLibrary {
     folders: Vec<String>,
 }
 
-/// Add a library, and look for films in its folders. For admins, after their own password.
+/// Add a library, and look for films or series in its folders. For admins, after their own password.
 ///
 /// When a folder is refused, `names` says which. A link is followed once, now: the library has the folder it
 /// leads to.
@@ -234,8 +234,8 @@ struct LibraryChange {
 /// Change the name or the folders of a library. With folders, the server looks through it again. For admins,
 /// after their own password.
 ///
-/// A film that is only in a folder that is taken out disappears. If that folder comes back within 90 days, so
-/// does the film, with what is known about it.
+/// A film or an episode that is only in a folder that is taken out disappears. If that folder comes back within 90
+/// days, so does the film, with what is known about it.
 #[utoipa::path(
     patch,
     path = "/libraries/{id}",
@@ -334,7 +334,7 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Look for new, changed and missing films. For admins.
+/// Look for new, changed and missing films and episodes. For admins.
 ///
 /// The server also does this every hour. It looks through all libraries, one after another, and one that
 /// hasn't changed takes a moment. When an admin asks, it also tries the files again that FFmpeg couldn't
@@ -370,8 +370,8 @@ struct FolderOfLibrary {
     path: String,
 }
 
-/// Let the server read a folder that came with a backup, and look for films in it. For admins, after their own
-/// password.
+/// Let the server read a folder that came with a backup, and look for films or series in it. For admins, after their
+/// own password.
 ///
 /// A backup can come from anyone, and name any folder on this machine. So look at the path before you confirm it.
 #[utoipa::path(
@@ -450,11 +450,11 @@ fn no_folder() -> Failure {
     Failure::from(ErrorCode::NotFound).message("There is no such folder in this library.")
 }
 
-/// Say that a folder that counts as offline really is empty: its films are gone. For admins, after their own
-/// password.
+/// Say that a folder that counts as offline really is empty: its films or episodes are gone. For admins, after their
+/// own password.
 ///
 /// A folder that is suddenly empty is most often a disk that isn't there, so the server never decides this by
-/// itself. If the films come back within 90 days, what is known about them is still there.
+/// itself. If they come back within 90 days, what is known about them is still there.
 #[utoipa::path(
     post,
     path = "/libraries/{id}/empty-folder",
@@ -462,7 +462,7 @@ fn no_folder() -> Failure {
     params(("id" = String, Path)),
     request_body = FolderOfLibrary,
     responses(
-        (status = 204, description = "Its films are gone"),
+        (status = 204, description = "What was in it is gone"),
         (status = 404, description = "No such library, or it has no such folder", body = ApiError),
         (status = 409, description = "The folder isn't offline", body = ApiError),
         GuardErrors,
@@ -601,7 +601,7 @@ fn read_folder(path: &Path) -> Option<ServerFolder> {
     })
 }
 
-/// Nobody keeps films in these, and they would hide the few that count. Not `run`: some desktops put disks there.
+/// Nobody keeps films or series in these, and they would hide the few that count. Not `run`: some desktops put disks there.
 fn is_of_system(name: &str) -> bool {
     #[rustfmt::skip]
     const THEIRS: [&str; 17] = [
