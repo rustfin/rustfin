@@ -1291,7 +1291,8 @@ async fn name_title(
     .map(drop)
 }
 
-/// Whoever watches a file goes on in its new title, also later when it was the last one of the title before. That loses a picture that was from it.
+/// Whoever watches a file goes on in its new title, also later when it was the last one of the title before. The title
+/// before loses a picture that was from it.
 async fn leave(db: &mut SqliteConnection, file: &str, from: &str, to: &str) -> sqlx::Result<()> {
     let watch = "UPDATE playbacks SET title_id = ? WHERE file_id = ?";
     let watch = sqlx::query(watch).bind(to).bind(file);

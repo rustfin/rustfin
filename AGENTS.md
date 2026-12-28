@@ -170,7 +170,7 @@ docker build -t rustfin docker
    | `Admin` | Any admin |
    | `Confirmed` | Everyone who is signed in and typed their own password on this device in the last 15 minutes |
    | `SignedIn` | Everyone who is signed in. Check yourself that they only reach what is theirs |
-   | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. All other guards refuse a key. Never for accounts, rights, links, API keys, backups or server settings |
+   | `OrKey<Admin>`, `OrKey<SignedIn>` | The same, and their API keys. Of the others only `Viewer`, `ByItself` and `Anyone` let a key in. Never for accounts, rights, links, API keys, backups or server settings |
    | `Viewer` | The person who is watching right now, and their API keys. Only for a `GET` that a page asks for by itself, as with a picture: it can't send the switch number then |
    | `ByItself` | As `OrKey<SignedIn>`, for what a player sends by itself, as where someone is in a film. It never counts as use, so it keeps no profile open |
    | `OnHousehold` | A device that a household signed in, whoever is watching, and also when nobody is. For the picker |

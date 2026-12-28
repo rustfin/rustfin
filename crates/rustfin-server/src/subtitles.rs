@@ -108,7 +108,7 @@ pub async fn of(
             id: is.index.to_string(),
             language: is.language.as_deref().and_then(languages::read),
             title: is.title.clone(),
-            is_forced: is.is_forced,
+            is_forced: is.is_forced(),
             is_for_deaf: is.is_for_deaf(),
         })
         .collect();

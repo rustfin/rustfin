@@ -341,16 +341,12 @@ impl Audio {
     /// Only for those who ask for it: a commentary, or a description for people who can't see the film.
     pub fn is_extra(&self) -> bool {
         let title = self.title.as_deref();
-        let has_ad = |title: &str| {
-            title
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| word == "AD")
-        };
         self.is_commentary()
             || self.is_description
             || says(title, "audio description")
             || says(title, "descriptive")
-            || title.is_some_and(has_ad)
+            // In small letters it is a word.
+            || words(title).any(|word| word == "AD")
     }
 }
 
@@ -364,16 +360,39 @@ pub struct Subtitles {
     pub language: Option<String>,
     pub title: Option<String>,
     pub is_default: bool,
+    /// The file marks them so. Their title can say so too: ask `is_forced()`.
     pub is_forced: bool,
-    /// The file marks them so. Their title can say so too: ask `is_for_deaf()`.
+    /// The same: ask `is_for_deaf()`.
     pub is_for_deaf: bool,
 }
 
 impl Subtitles {
+    /// Only for what someone who understands the sound can't.
+    pub fn is_forced(&self) -> bool {
+        let mut before = "";
+        self.is_forced
+            || words(self.title.as_deref()).any(|word| {
+                // "Non-forced" are all the others.
+                let is_not = ["non", "not"]
+                    .iter()
+                    .any(|no| before.eq_ignore_ascii_case(no));
+                before = word;
+                !is_not && word.eq_ignore_ascii_case("forced")
+            })
+    }
+
     /// They also say what else is to be heard, for the hard of hearing.
     pub fn is_for_deaf(&self) -> bool {
-        self.is_for_deaf || says(self.title.as_deref(), "sdh")
+        let title = self.title.as_deref();
+        self.is_for_deaf
+            || words(title).any(|word| ["cc", "sdh"].contains(&&*word.to_ascii_lowercase()))
     }
+}
+
+/// Of a title, without what is between them, so that "cc" is in "English [CC]" and not in "Accents".
+fn words(title: Option<&str>) -> impl Iterator<Item = &str> {
+    let title = title.unwrap_or_default();
+    title.split(|c: char| !c.is_alphanumeric())
 }
 
 fn says(title: Option<&str>, word: &str) -> bool {
@@ -457,15 +476,22 @@ mod tests {
             (Some("smpte2084"), Some("bt2020"), Some("bt2020nc")));
         assert!((video.frames_per_second.unwrap() - 23.976).abs() < 0.001);
         run_ffmpeg(&[
-            "-i", &path("film.mp4"), "-map", "0:a", "-map", "0:a:0", "-map", "0:a:0", "-map", "0:s", "-map", "0:s", "-c:a", "copy", "-c:s", "srt",
+            "-i", &path("film.mp4"), "-map", "0:a", "-map", "0:a:0", "-map", "0:a:0", "-map", "0:s", "-map", "0:s", "-map", "0:s", "-map", "0:s",
+            "-map", "0:s", "-c:a", "copy", "-c:s", "srt",
             "-disposition:a:1", "comment", "-metadata:s:a:2", "title=The Director's COMMENTARY",
             "-disposition:a:3", "visual_impaired",
-            "-disposition:s:1", "hearing_impaired", &path("marks.mkv"),
+            "-disposition:s:0", "forced", "-disposition:s:1", "hearing_impaired",
+            "-disposition:s:2", "0", "-metadata:s:s:2", "title=English (Forced)",
+            "-disposition:s:3", "0", "-metadata:s:s:3", "title=Accents, Non-Forced",
+            "-disposition:s:4", "0", "-metadata:s:s:4", "title=English [CC]", &path("marks.mkv"),
         ]);
         let marks = look("marks.mkv").await.ok().unwrap().tracks;
         let is_commentary: Vec<_> = marks.audio.iter().map(Audio::is_commentary).collect();
         let is_for_deaf: Vec<_> = marks.subtitles.iter().map(Subtitles::is_for_deaf).collect();
-        assert_eq!((&*is_commentary, &*is_for_deaf), (&[false, true, true, false][..], &[false, true][..]));
+        assert_eq!(is_commentary, [false, true, true, false]);
+        assert_eq!(is_for_deaf, [false, true, false, false, true]);
+        let is_forced: Vec<_> = marks.subtitles.iter().map(Subtitles::is_forced).collect();
+        assert_eq!(is_forced, [true, false, true, false, false]);
         let is_extra: Vec<_> = marks.audio.iter().map(Audio::is_extra).collect();
         assert_eq!(is_extra, [false, true, true, true]);
         run_ffmpeg(&["-i", &path("film.mp4"), "-map", "0:a:0", "-c", "copy", &path("sound.m4v")]);

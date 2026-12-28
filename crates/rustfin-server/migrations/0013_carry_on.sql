@@ -1,7 +1,7 @@
 -- Carrying on with a film, the subtitle files beside films, and which sound is heard.
 -- Times are milliseconds since 1970.
 
--- Where someone is in a film. `save` in `progress.rs` says which places count.
+-- Where someone is in a film. `save_place` in `playback.rs` says which places count.
 CREATE TABLE progress (
     account_id TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
     title_id TEXT NOT NULL REFERENCES titles ON DELETE CASCADE,
