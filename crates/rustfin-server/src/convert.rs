@@ -2161,6 +2161,8 @@ mod tests {
             assert_eq!(player.started["way"], "sound");
         }
 
+        // It goes on for sure, see `two_can_watch_and_a_third_has_to_wait`.
+        player.part(0).await;
         // As many as the server may convert. This one only takes the place of the one before.
         let one = player.server.app.conversions.find(&player.id).unwrap();
         let conversions = player.server.app.conversions.clone();
