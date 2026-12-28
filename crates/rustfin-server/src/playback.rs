@@ -677,27 +677,21 @@ fn with_sound(
     file: &TitleFile,
     asked: Option<u32>,
     wanted: Option<&str>,
-    has_ffmpeg: bool,
 ) -> Result<(Option<u32>, Way, Vec<Reason>), Failure> {
     let tracks = file.tracks();
-    let container = file.container.as_deref().unwrap_or_default();
-    let play = |sound: Option<&Audio>| {
-        let (way, reasons) = decide::decide(&tracks, sound, container, Device::AnyBrowser);
-        let is_possible = has_ffmpeg || way == Way::AsIs;
-        is_possible.then(|| (sound.map(|sound| sound.index), way, reasons))
-    };
-    let played = if let Some(asked) = asked {
+    let sound = if let Some(asked) = asked {
         let sound = tracks.numbered(asked).ok_or_else(|| {
             accounts::wrong_input(
                 "The film has no such sound. Send the `index` of one of its `sounds`.",
             )
         })?;
-        play(Some(sound))
+        Some(sound)
     } else {
-        // Better in another language than not at all.
-        play(pick::sound(&tracks, wanted)).or_else(|| play(pick::sound(&tracks, None)))
+        pick::sound(&tracks, wanted)
     };
-    played.ok_or_else(|| cant_play(CanPlay::NeedsFfmpeg))
+    let container = file.container.as_deref().unwrap_or_default();
+    let (way, reasons) = decide::decide(&tracks, sound, container, Device::AnyBrowser);
+    Ok((sound.map(|sound| sound.index), way, reasons))
 }
 
 /// Whether this device and person have the title converted right now.
@@ -753,8 +747,8 @@ async fn is_converting(app: &App, by: &SignedIn, title: &str) -> sqlx::Result<bo
 /// **Sound.** Without `sound`, the server picks one: the first in the person's language, and of those one that the
 /// file itself prefers. When there is none in that language, the one that the file prefers, or else the first. A
 /// commentary, or a description for people who can't see, only when there is nothing else: the file marks it so, or its
-/// title says it in English. A server without FFmpeg can only play the first sound of a film, and only when the file
-/// prefers no other. So it picks as if the person had no language when theirs is another.
+/// title says it in English. The address has only this sound in it. So a film with more than one is always converted:
+/// from its own file, each browser would play another one.
 ///
 /// To change the sound while the film plays, start another playback session with the `sound` that was picked, go on in
 /// it at your own place and not at `start_ms`, and then stop the first. For that moment the server may convert more
@@ -797,18 +791,16 @@ async fn start(
     Input(new): Input<NewPlayback>,
 ) -> Result<(StatusCode, Json<PlaybackPass>), Failure> {
     // First, because a disk can take any time to answer, and others wait for a change.
-    let has_ffmpeg = app.ffmpeg.is_found();
     let (file, wanted) = {
         let mut db = app.db.begin().await?;
         let title = titles::find(&mut db, &by.account.id, &new.title_id).await?;
         let title = title.ok_or_else(titles::no_title)?;
         let files = titles::files_of(&mut db, &[&title.id]).await?;
-        let file = titles::choose(files, has_ffmpeg).map_err(cant_play)?;
+        let file = titles::choose(files, app.ffmpeg.is_found()).map_err(cant_play)?;
         let wanted = pick::language(&mut db, &by.account.id, pick::SOUND_LANGUAGE).await?;
         (file, wanted)
     };
-    let (sound, mut way, mut reasons) =
-        with_sound(&file, new.sound, wanted.as_deref(), has_ffmpeg)?;
+    let (sound, mut way, mut reasons) = with_sound(&file, new.sound, wanted.as_deref())?;
     let opened = titles::open_path(&app, &file.library_id, &file.path).await?;
     opened.map_err(|error| {
         tracing::warn!(%error, title = new.title_id, "can't open the file of a title");
@@ -2066,10 +2058,7 @@ mod tests {
             ..Subtitles::default()
         };
         let mut film = Film::default();
-        film.tracks.audio = vec![
-            audio(1, "eng", None, 6),
-            audio(2, "ger", Some("Commentary"), 2),
-        ];
+        film.tracks.audio = vec![audio(1, "eng", Some("Surround"), 6)];
         film.tracks.subtitles = vec![
             subtitles(3, "subrip", "ger", Some("SDH")),
             subtitles(4, "hdmv_pgs_subtitle", "eng", None),
@@ -2091,10 +2080,7 @@ mod tests {
         let pass = start(json!({})).await.body;
         assert_eq!(
             pass["sounds"],
-            json!([
-                {"index": 1, "language": "en", "title": null, "channels": 6, "is_commentary": false},
-                {"index": 2, "language": "de", "title": "Commentary", "channels": 2, "is_commentary": true},
-            ])
+            json!([{"index": 1, "language": "en", "title": "Surround", "channels": 6, "is_commentary": false}])
         );
         let shown = |id: &str, language: &str, title: Option<&str>, forced: bool, deaf: bool| json!({"id": id, "language": language, "title": title, "is_forced": forced, "is_for_deaf": deaf});
         assert_eq!(
@@ -2129,18 +2115,13 @@ mod tests {
         }
         let wrong = start(json!({"sound": 3})).await;
         assert_eq!(wrong.status, 422);
-        // This server has no FFmpeg, so it can only play the first.
-        let second = start(json!({"sound": 2})).await;
-        assert_eq!(second.status, 409);
-        assert_eq!(second.body["error"], "ffmpeg_missing");
+        // This server has no FFmpeg, which every film with more than one sound needs.
         let mut film = Film::default();
         film.tracks.audio = vec![audio(1, "eng", None, 2), audio(2, "ger", None, 2)];
         server.add_film(library, "two", None, b"film", film).await;
-        let settings = json!({"playback.sound_language": "de"});
-        let saved = server.ask_tv(&home.tv, "PATCH /v1/me/settings", settings);
-        assert_eq!(saved.await.status, 200);
-        let two = start(json!({"title_id": "two"})).await.body;
-        assert_eq!((&two["sound"], &two["way"]), (&json!(1), &json!("as_is")));
+        let two = start(json!({"title_id": "two"})).await;
+        assert_eq!(two.status, 409);
+        assert_eq!(two.body["error"], "ffmpeg_missing");
         // One without anything of this.
         let plain = json!({"title_id": "film"});
         let plain = server.ask_tv(&home.tv, "POST /v1/me/playback", plain).await;
@@ -2155,7 +2136,7 @@ mod tests {
         );
         // Another version of the file doesn't have the sound that they heard. Then it is the main one.
         let pass = start(json!({})).await.body;
-        home.sql("UPDATE files SET tracks = json_remove(tracks, '$.audio[0]')")
+        home.sql("UPDATE files SET tracks = json_set(tracks, '$.audio[0].index', 2)")
             .await;
         home.wait(2 * HOURS);
         let what = format!("POST /v1/me/playback/{}/pass", pass["id"].as_str().unwrap());

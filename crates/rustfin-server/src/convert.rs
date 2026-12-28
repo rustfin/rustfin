@@ -2137,7 +2137,6 @@ mod tests {
         let several = "The file has more than one sound track, and not every browser would play the right one.";
         let dolby = "Not every browser plays Dolby Digital sound, which the picked track has.";
         for (language, sound, way, reason) in [
-            // Chromium would play the fourth by itself, which the file prefers.
             (Value::Null, 1, "sound", several),
             (json!("de"), 2, "sound", several),
             (json!("fr"), 3, "sound", dolby),
@@ -2154,6 +2153,10 @@ mod tests {
             assert_eq!(why(started), reason);
             player.server.app.conversions.end(&player.id).await;
         }
+        let is_commentary = |sound: &Value| sound["is_commentary"].as_bool().unwrap();
+        let sounds = player.started["sounds"].as_array().unwrap().iter();
+        let commentaries: Vec<bool> = sounds.map(is_commentary).collect();
+        assert_eq!(commentaries, [false, false, false, true]);
         // What they pick counts more, also the commentary.
         speaks(&player, json!("de")).await;
         for sound in [1, 4, 2] {
