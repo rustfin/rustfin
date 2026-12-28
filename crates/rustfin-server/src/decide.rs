@@ -45,7 +45,7 @@ pub enum ReasonCode {
     Hdr,
     /// The picture can't be cut in parts as it is.
     Keyframes,
-    /// The form of the sound, such as DTS, or that it isn't the first in the file.
+    /// The form of the sound, such as DTS, or that some browsers would play another one of the file.
     SoundFormat,
 }
 
@@ -75,6 +75,8 @@ pub fn decide(
     let is_first = sound.map(|sound| sound.index) == first.map(|first| first.index);
     // Then the choice is why.
     let is_picked = !is_first && first.is_some_and(plays);
+    // Chromium plays the one that the file prefers, Firefox and WebKit the first.
+    let is_everywhere = is_first && sound.is_none_or(|sound| tracks.is_main(sound.index));
     let unplayable = sound.filter(|sound| !plays(sound));
     reasons.extend(unplayable.map(|sound| sound_reason(sound, is_picked)));
     if !is_mp4 {
@@ -87,11 +89,11 @@ pub fn decide(
         return (Way::Both, reasons);
     }
     if reasons.is_empty() {
-        if is_first {
+        if is_everywhere {
             return (Way::AsIs, reasons);
         }
         reasons.push(ReasonCode::SoundFormat.because(
-            "Browsers only play the first sound track of a file, and another one is picked.",
+            "The file has more than one sound track, and not every browser would play the right one.",
         ));
     }
     // What a player gets then has no place to say these.
@@ -369,7 +371,7 @@ mod tests {
         ] {
             assert_eq!(way(container, change), expected);
         }
-        // The film's own choice counts, and browsers take the first.
+        // As it is only with the one that every browser takes.
         let second = |tracks: &mut Tracks| {
             let another = tracks.audio[0].clone();
             tracks.audio.push(Audio {
@@ -383,6 +385,15 @@ mod tests {
             tracks.audio[1].is_default = true;
         };
         assert_eq!(way(MP4, chosen), (Sound, vec![SoundFormat]));
+        let mut tracks = Film::default().tracks;
+        chosen(&mut tracks);
+        let first = decide(&tracks, tracks.numbered(1), MP4, Device::AnyBrowser);
+        assert_eq!(first.0, Sound, "Chromium would play the second");
+        tracks.audio[0].is_default = true;
+        for (sound, expected) in [(1, AsIs), (2, Sound)] {
+            let way = decide(&tracks, tracks.numbered(sound), MP4, Device::AnyBrowser);
+            assert_eq!(way.0, expected);
+        }
         // Someone picks the second, which would have to be converted in any file. Then that is why.
         let mut tracks = Film::default().tracks;
         second(&mut tracks);
