@@ -61,7 +61,7 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2-
 zxcvbn = { version = "3", default-features = false }
 
 [dev-dependencies]
-jsonschema = { version = "0.67.0", default-features = false }
+jsonschema = { version = "0.68.0", default-features = false }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3"
