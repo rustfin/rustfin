@@ -26,14 +26,14 @@
     "@axe-core/playwright": "4.14.1",
     "@inlang/paraglide-js": "3.5.1",
     "@inlang/plugin-message-format": "4.6.4",
-    "@playwright/test": "1.66.0",
-    "@sveltejs/adapter-static": "4.0.1",
-    "@sveltejs/kit": "3.5.3",
+    "@playwright/test": "1.66.1",
+    "@sveltejs/adapter-static": "4.0.2",
+    "@sveltejs/kit": "3.7.0",
     "@sveltejs/vite-plugin-svelte": "7.4.0",
     "@types/bun": "1.5.0",
     "svelte": "5.63.0",
     "svelte-check": "4.8.2",
     "typescript": "6.0.3",
-    "vite": "8.4.5"
+    "vite": "8.4.6"
   }
 }
