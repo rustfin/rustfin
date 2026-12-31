@@ -35,7 +35,7 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["sha2"] }
 qrcode = { version = "0.15", default-features = false }
 regex = { version = "1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
-rpassword = "7"
+rpassword = "8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 secrecy = { version = "0.10", features = ["serde"] }
